@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next';
 import { useWorkerStore } from '../../store/workerStore';
 import {
   fetchRecentLogs,
-  getRustLogLevel,
   setRustLogLevel,
   type RustLogLevel,
 } from '../../api/workerApi';
@@ -31,9 +30,6 @@ const { Option } = Select;
 
 // 日志级别（与 NautilusTrader 实际输出保持一致）；着色收敛到 .qc-term-lv-*（§2.3 语义变量）
 const LOG_LEVELS = ['DEBUG', 'INFO', 'WARN', 'ERROR'] as const;
-
-// Rust 引擎日志级别（进程级全局，与 GET/POST /workers/rust-log-level 契约一致）
-const RUST_LOG_LEVELS: RustLogLevel[] = ['error', 'warn', 'info', 'debug'];
 
 // 级别 → qc-term-lv 类（未知级别回退 debug 的中性灰）
 const LEVEL_CLS: Record<string, string> = {
@@ -66,9 +62,6 @@ const WorkerLogsPanel: React.FC<WorkerLogsPanelProps> = ({
 
   // message/modal 走 App.useApp()（antd v6 静态方法在 App 包裹下有 context 警告）
   const { message } = App.useApp();
-
-  // Rust 引擎日志级别（进程级全局，会话态；后端重启回退 warn）
-  const [rustLevel, setRustLevel] = useState<RustLogLevel>('warn');
 
   // 使用 ref 存储 connectLogStream/disconnectLogStream 避免引用变化触发无限循环
   const connectLogStreamRef = useRef(connectLogStream);
@@ -129,15 +122,6 @@ const WorkerLogsPanel: React.FC<WorkerLogsPanelProps> = ({
     }
   }, [workerId, initialLogsLoaded, clearLogs]);
 
-  // 挂载时拉取引擎当前日志级别（失败非致命，保持 warn 显示）
-  useEffect(() => {
-    getRustLogLevel()
-      .then((res) => setRustLevel(res.level))
-      .catch((error) => {
-        console.warn('[WorkerLogsPanel] read rust log level failed (non-fatal):', error);
-      });
-  }, []);
-
   // 智能自动滚动逻辑
   useEffect(() => {
     if (autoScroll && !isPaused && listRef.current && logs.length > prevLogsLength.current) {
@@ -174,16 +158,20 @@ const WorkerLogsPanel: React.FC<WorkerLogsPanelProps> = ({
     clearLogs();
   }, [clearLogs]);
 
-  // 切换 Rust 引擎日志级别：以后端返回值为准回填（进程级全局，重启回退 warn）
-  const handleRustLevelChange = useCallback(
-    (level: RustLogLevel) => {
-      setRustLogLevel(level)
+  // 多选级别变更：显示白名单立即生效（filteredLogs 过滤）；同时把选中集合 POST
+  // 给后端，由后端聚合为 Rust 引擎单门限（选中最详细档，超集语义——未选级别
+  // 可能仍产出，显示精确性由本白名单保证）。空选受控回滚，门限永远有定义。
+  const handleLevelsChange = useCallback(
+    (values: string[]) => {
+      if (values.length === 0) return; // 受控守卫：不 setState，antd 自动回滚（禁止清空）
+      setSelectedLevels(values);
+      const levels = values.map((v) => v.toLowerCase()) as RustLogLevel[];
+      setRustLogLevel(levels)
         .then((res) => {
-          setRustLevel(res.level);
           message.success(`${t('rust_log_level_applied')}: ${res.level}`);
         })
         .catch((error) => {
-          console.error('[WorkerLogsPanel] set rust log level failed:', error);
+          console.error('[WorkerLogsPanel] set rust log levels failed:', error);
           message.error(t('rust_log_level_failed'));
         });
     },
@@ -220,38 +208,22 @@ const WorkerLogsPanel: React.FC<WorkerLogsPanelProps> = ({
 
       {/* 控制按钮组 - 第二行 */}
       <div className="flex items-center justify-between mb-4">
-        {/* 左侧：显示过滤 + Rust 引擎日志级别 */}
+        {/* 左侧：显示过滤（下拉联动为 Rust 引擎日志门限） */}
         <div className="flex items-center gap-2" style={{ minWidth: 0 }}>
-          <Select
-            mode="multiple"
-            placeholder={t('filter_by_level')}
-            value={selectedLevels}
-            onChange={setSelectedLevels}
-            style={{ width: 300, maxWidth: '100%' }}
-            size="small"
-            maxTagCount='responsive'
-            popupMatchSelectWidth={false}
-          >
-            {LOG_LEVELS.map((level) => (
-              <Option key={level} value={level}>
-                <span className={`qc-term-lv qc-term-lv-${LEVEL_CLS[level] ?? 'debug'}`}>{level}</span>
-              </Option>
-            ))}
-          </Select>
-
-          {/* Rust 引擎级别切换（进程级全局：影响所有 live/paper worker，后端重启回退 warn） */}
-          <Tooltip title={t('rust_log_level_tip')}>
+          <Tooltip title={t('rust_levels_tip')}>
             <Select
-              value={rustLevel}
-              onChange={handleRustLevelChange}
+              mode="multiple"
+              placeholder={t('filter_by_level')}
+              value={selectedLevels}
+              onChange={handleLevelsChange}
+              style={{ width: 300, maxWidth: '100%' }}
               size="small"
-              style={{ width: 168 }}
+              maxTagCount='responsive'
               popupMatchSelectWidth={false}
-              prefix={t('rust_log_level_prefix')}
             >
-              {RUST_LOG_LEVELS.map((level) => (
+              {LOG_LEVELS.map((level) => (
                 <Option key={level} value={level}>
-                  <span className="qc-mono">{level}</span>
+                  <span className={`qc-term-lv qc-term-lv-${LEVEL_CLS[level] ?? 'debug'}`}>{level}</span>
                 </Option>
               ))}
             </Select>

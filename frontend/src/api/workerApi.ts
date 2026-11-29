@@ -255,11 +255,12 @@ export const getRustLogLevel = (): Promise<{ level: RustLogLevel }> => {
 };
 
 /**
- * 切换 Rust 引擎日志级别（进程级全局生效，影响所有 live/paper worker，后端重启回退 warn）
- * @param level 目标级别
+ * 切换 Rust 引擎日志级别（前端多选集合，后端聚合为单门限；
+ * 进程级全局生效，影响所有 live/paper worker，后端重启回退 warn）
+ * @param levels 选中级别集合（至少一个）
  */
-export const setRustLogLevel = (level: RustLogLevel): Promise<{ level: RustLogLevel }> => {
-  return apiRequest.post('/workers/rust-log-level', { level });
+export const setRustLogLevel = (levels: RustLogLevel[]): Promise<{ level: RustLogLevel }> => {
+  return apiRequest.post('/workers/rust-log-level', { levels });
 };
 
 /**
