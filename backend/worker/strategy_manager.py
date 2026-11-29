@@ -549,6 +549,13 @@ class StrategyManager:
                     f"\n  数据库 name={worker.name}"
                 )
 
+                # Rust 日志桥按需上电（幂等）：initialize()（桥的原安装点）是泳道测试
+                # 遗留路径，生产不调用——若不在此处装桥，paper/live 的 Rust WARN+ 告警
+                # （订单被拒、断线重连等）永远不会进入 Python 日志面。axon 侧
+                # try_init 抢占式幂等：已装时返回 False，静默跳过
+                if axon_worker.install_rust_logging():
+                    logger.info("[StrategyManager] Rust 日志桥已安装（WARN+ 转发至 axon_quant.rust logger）")
+
                 await worker_state_manager.transition(worker_id, "starting")
                 return await self._do_start_strategy(worker_id, worker, db, ref_price=ref_price)
         except WorkerNotFoundException as e:
@@ -2399,11 +2406,18 @@ _VALID_RUST_LEVELS = ("error", "warn", "info", "debug")
 
 
 def set_rust_log_level(level: str) -> str:
-    """切换 Rust 引擎日志级别（进程级全局，重启后端回退 warn）"""
+    """切换 Rust 引擎日志级别（进程级全局，重启后端回退 warn）
+
+    幂等预装日志桥：StrategyManager.initialize()（桥的原安装点）是泳道测试
+    遗留路径，生产不调用——空闲后端桥未装时 axon 侧 set 会报"日志桥未安装"。
+    install 本身抢占式幂等（未装时装上，已装返回 False 无副作用），每次 set
+    前补一次 install 让切级别在任意时刻可用并顺带上电 WARN+ 转发。
+    """
     global _rust_log_level
     normalized = level.strip().lower()
     if normalized not in _VALID_RUST_LEVELS:
         raise ValueError(f"不支持的日志级别: {level}")
+    axon_worker.install_rust_logging()
     axon_worker.set_rust_log_level(normalized)
     _rust_log_level = normalized
     logger.warning(f"Rust 日志级别切换为 {normalized}（进程级生效，后端重启回退 warn）")

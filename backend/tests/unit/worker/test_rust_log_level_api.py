@@ -46,3 +46,31 @@ def test_set_level_ok(client, monkeypatch):
 def test_set_rejects_unknown_enum(client):
     resp = client.post("/api/v1/workers/rust-log-level", json={"level": "verbose"})
     assert resp.status_code == 422
+
+
+def test_set_level_preinstalls_bridge(monkeypatch):
+    """set_rust_log_level 幂等预装日志桥：生产不跑 initialize()，
+    空闲后端桥未装时 axon set 会报"桥未安装"，set 前补一次 install
+    确保 paper/live 启动前也能随时切级别并顺带上电 WARN+ 转发"""
+    calls = []
+
+    class FakeAxonWorker:
+        # 桥未装（install 返回 True 也走同一逻辑，这里模拟"首次安装"）
+        def install_rust_logging(self) -> bool:
+            calls.append("install")
+            return True
+
+        def set_rust_log_level(self, level: str) -> None:
+            calls.append(("set", level))
+
+    monkeypatch.setattr(sm, "axon_worker", FakeAxonWorker())
+    assert sm.set_rust_log_level("info") == "info"
+    assert calls[0] == "install"  # set 前必须先预装桥
+    assert calls[1] == ("set", "info")
+    assert sm.get_rust_log_level() == "info"
+
+    # 非法级别在 install 之前即被拒绝，不触碰 axon
+    calls.clear()
+    with pytest.raises(ValueError, match="不支持的日志级别"):
+        sm.set_rust_log_level("verbose")
+    assert calls == []
