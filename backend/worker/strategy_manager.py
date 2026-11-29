@@ -2428,6 +2428,18 @@ def get_rust_log_level() -> str:
     return _rust_log_level
 
 
+def set_rust_log_levels(levels: list[str]) -> str:
+    """多选级别集合聚合为单门限（选中最详细档），委托 set_rust_log_level 生效。
+
+    聚合规则：verbosity 序数取 max。tracing LevelFilter 是最低门槛语义（>= 门限
+    的事件全部产出），取最详细档保证每个选中级别都可达产出；未选级别可能仍
+    产出（超集），显示精确性由前端白名单过滤保证（会话已确认的显示语义）。
+    """
+    verbosity = {"error": 0, "warn": 1, "info": 2, "debug": 3}
+    target = max(levels, key=lambda lv: verbosity[lv.strip().lower()])
+    return set_rust_log_level(target)
+
+
 def _register_to_state() -> None:
     """将实例注册到 state.py 的全局单例"""
     import worker.state as _state

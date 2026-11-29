@@ -74,3 +74,29 @@ def test_set_level_preinstalls_bridge(monkeypatch):
     with pytest.raises(ValueError, match="不支持的日志级别"):
         sm.set_rust_log_level("verbose")
     assert calls == []
+
+
+def test_set_levels_aggregates_to_most_verbose(monkeypatch):
+    """多选聚合契约：门限 = 选中最详细档（verbosity 最大），未选级别允许产出（显示语义）。
+
+    显示精确性由前端白名单保证；后端只需保证每个选中级别都可达产出。
+    """
+    calls = []
+
+    class FakeAxonWorker:
+        def install_rust_logging(self) -> bool:
+            return False
+
+        def set_rust_log_level(self, level: str) -> None:
+            calls.append(level)
+
+    monkeypatch.setattr(sm, "axon_worker", FakeAxonWorker())
+    # {info, error}：门限须容纳 info → info
+    assert sm.set_rust_log_levels(["info", "error"]) == "info"
+    assert calls == ["info"]
+    # 单元素恒等
+    assert sm.set_rust_log_levels(["debug"]) == "debug"
+    assert calls == ["info", "debug"]
+    # 三元素 → 最详细档 debug
+    assert sm.set_rust_log_levels(["error", "warn", "debug"]) == "debug"
+    assert calls == ["info", "debug", "debug"]
