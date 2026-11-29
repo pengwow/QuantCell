@@ -163,6 +163,44 @@ def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, A
     )
 
 
+def _resolve_exchange_proxy(exchange: str) -> str | None:
+    """读取系统配置的交易所代理，拼成 axon ExchangeConfig.proxy 所需的 URL。
+
+    与 _resolve_live_credentials 同口径读 exchange.{exchange}.* 配置
+    （带认证的代理用 proxy_username/proxy_password 拼 scheme://user:pass@host）。
+    未启用/未配置/读取失败一律返回 None——None 时 axon 侧仍会回退
+    https_proxy 环境变量，两条路都留。
+
+    2026-11-29：testnet LiveDriver 此前从不传 proxy，币安 WS 域名
+    （stream.binancefuture.com）直连被网络阻断，握手 15s 超时反复重试，
+    worker 起不来。交易所设置里配了代理的用户期望它对该档位同样生效。
+    """
+    try:
+        from settings.models import SystemConfigBusiness
+
+        # 与 _resolve_live_credentials 相同：避免 settings.models 在模块导入期
+        # 拉起 DB 元数据造成环形导入，运行期才导入
+        config_map = SystemConfigBusiness.get_all()
+    except Exception:  # ponytail: 无 DB 等异常统一按未配置代理处理
+        return None
+
+    prefix = f"exchange.{exchange}."
+    enabled = str(config_map.get(f"{prefix}proxy_enabled", config_map.get("proxy_enabled", "0"))).strip().lower()
+    url = str(config_map.get(f"{prefix}proxy_url", config_map.get("proxy_url", "")) or "").strip()
+    if not url or enabled not in ("1", "true", "yes"):
+        return None
+
+    username = str(config_map.get(f"{prefix}proxy_username", config_map.get("proxy_username", "")) or "").strip()
+    password = str(config_map.get(f"{prefix}proxy_password", config_map.get("proxy_password", "")) or "").strip()
+    if username and "@" not in url:
+        # url 里没带认证信息时才拼；密码按 RFC 3986 转义，代理域名区分 http/https 段
+        from urllib.parse import quote
+
+        scheme, _, rest = url.partition("://")
+        url = f"{scheme}://{quote(username, safe='')}:{quote(password, safe='')}@{rest}"
+    return url
+
+
 class StrategyManager:
     """
     统一策略执行引擎（单例）
@@ -1038,6 +1076,7 @@ class StrategyManager:
             rest_base_url="https://testnet.binancefuture.com",
             ws_url="wss://stream.binancefuture.com/ws",
             testnet=True,
+            proxy=_resolve_exchange_proxy(exchange),
         )
 
         # spec 需在 driver 构造前就位：fee_rate 取自训练产物 meta
@@ -1161,6 +1200,7 @@ class StrategyManager:
             rest_base_url="https://testnet.binancefuture.com",
             ws_url="wss://stream.binancefuture.com/ws",
             testnet=True,
+            proxy=_resolve_exchange_proxy(exchange),
         )
 
         initial_cash = float(params.get("initial_capital", 100_000.0))
