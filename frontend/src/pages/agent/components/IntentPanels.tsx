@@ -86,9 +86,11 @@ function deriveRoleTheme(roleName: string, token: ReturnType<typeof theme.useTok
     '策略工程师': { color: token.colorInfo,        bg: token.colorInfoBg },
     '回测分析师': { color: token.colorSuccess,     bg: token.colorSuccessBg },
     '风控顾问':   { color: token.colorWarning,     bg: token.colorWarningBg },
-    '交易助手':   { color: '#722ed1',              bg: '#f9f0ff' },  // O2: 特殊装饰色，保留（紫色/粉色行业配色）
-    '数据分析师': { color: token.colorInfo,        bg: '#e6fffb' },  // O2: 特殊装饰色，保留（cyan bg 无对应 token）
-    'AI 训练师':  { color: '#eb2f96',              bg: '#fff0f6' },  // O2: 特殊装饰色，保留（粉色行业配色）
+    // 三个装饰色角色改用 antd 预设色板 token（原值就是浅色主题下 purple/cyan/magenta 的 1/6 号，
+    // 深色主题下 algorithm 会生成对应的暗色变体，避免"浅底浅字"不可读）
+    '交易助手':   { color: token.purple,   bg: token.purple1 },
+    '数据分析师': { color: token.cyan,     bg: token.cyan1 },
+    'AI 训练师':  { color: token.magenta,  bg: token.magenta1 },
     'AI 助手':    { color: token.colorInfo,        bg: token.colorInfoBg },
   };
   const pair = bgMap[roleName] ?? bgMap['AI 助手'];
