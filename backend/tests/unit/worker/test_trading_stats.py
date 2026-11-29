@@ -471,7 +471,7 @@ class TestPositionQuery:
 
         positions = crud.get_worker_positions_filtered(db_session, worker_id)
         assert len(positions) == 1
-        assert positions[0].status == "OPEN"
+        assert positions[0]["status"] == "OPEN"
 
     def test_get_worker_positions_filtered_by_status(self, db_session):
         """按状态筛选"""
@@ -502,7 +502,7 @@ class TestPositionQuery:
 
         positions = crud.get_worker_positions_filtered(db_session, worker_id, status="CLOSED")
         assert len(positions) == 1
-        assert positions[0].status == "CLOSED"
+        assert positions[0]["status"] == "CLOSED"
 
     def test_get_worker_positions_filtered_by_symbol(self, db_session):
         """按交易对筛选"""
@@ -533,7 +533,7 @@ class TestPositionQuery:
 
         positions = crud.get_worker_positions_filtered(db_session, worker_id, symbol="ETHUSDT")
         assert len(positions) == 1
-        assert positions[0].symbol == "ETHUSDT"
+        assert positions[0]["symbol"] == "ETHUSDT"
 
     def test_get_worker_positions_filtered_by_side(self, db_session):
         """按方向筛选"""
@@ -565,7 +565,7 @@ class TestPositionQuery:
         # 筛选参数条件性保留大写：验证 crud 对查询参数大小写不敏感（vocab 归一）
         positions = crud.get_worker_positions_filtered(db_session, worker_id, side="SHORT")
         assert len(positions) == 1
-        assert positions[0].position_side == "short"
+        assert positions[0]["position_side"] == "short"
 
     def test_get_worker_positions_filtered_empty(self, db_session):
         """无持仓返回空列表"""

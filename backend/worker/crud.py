@@ -1208,7 +1208,7 @@ def get_worker_positions_filtered(
     status: str | None = "OPEN",
     symbol: str | None = None,
     side: str | None = None,
-) -> list[WorkerPosition]:
+) -> list[dict]:
     query = db.query(WorkerPosition).filter(WorkerPosition.worker_id == worker_id)
 
     if status:
@@ -1219,7 +1219,7 @@ def get_worker_positions_filtered(
         # positions 的 "side" 参数语义=持仓方向（long/short/both），与 buy/sell 不同值域
         query = query.filter(WorkerPosition.position_side == normalize_position_side(side))
 
-    return query.order_by(desc(WorkerPosition.updated_at)).all()
+    return [p.to_dict() for p in query.order_by(desc(WorkerPosition.updated_at)).all()]
 
 
 def get_trading_summary_optimized(
