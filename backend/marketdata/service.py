@@ -117,11 +117,13 @@ _KLINES_INTERVALS = ("1m", "5m", "15m", "1h", "4h", "1d")
 _KLINES_DEFAULT_LIMIT = 120
 _KLINES_MAX_LIMIT = 500
 
-# 30s 微缓存：只缓存成功结果，失败不缓存（重试继续打交易所如实暴露问题）。
-# ponytail: 进程内 dict 无淘汰——调用方是人工打开弹窗时的预览，key 组合
-# （exchange|symbol|market_type）有限不会膨胀；将来若变高频再换 LRU。
+# 3s 微缓存：只缓存成功结果，失败不缓存（重试继续打交易所如实暴露问题）。
+# 注：这个缓存的真实作用是**交易所友好节流**，而非性能：binance ticker/price 端点本身
+# 很轻（~50ms），但高频轮询仍需要；TTL=3s 与前端 2-3s 轮询配合，既能让价格计划档位图
+# 的"当前价虚线"每 2-3s 更新一次（实时感），又不把交易所打挂；
+# 将来若切 WS 订阅，可直接把这个缓存降级为 WS 重连兜底。
 _PRICE_CACHE: dict[str, tuple[float, dict]] = {}
-_PRICE_CACHE_TTL_SECONDS = 30.0
+_PRICE_CACHE_TTL_SECONDS = 3.0
 
 
 class UnsupportedExchangeError(ValueError):

@@ -45,6 +45,19 @@ export default function WorkerPricePlanTab({ workerId }: { workerId: number }) {
     };
   }, [workerId, currentSymbol]);
 
+  // 运行态轮询（Worker 还在跑时 10s 刷新 triggered_count / next_trigger / triggered_indexes）：
+  // 档位触发会随价格跨越实时发生，K 线图里已触发档要改实线加粗，进度卡的触发计数/下一档距离同步；
+  // worker 停掉后端点会回状态已停止或不再推进，继续轮询无害（请求量 ≈ 1次/10s/worker）。
+  useEffect(() => {
+    if (!workerId) return;
+    const h = window.setInterval(() => {
+      getWorkerPlan(workerId, currentSymbol ?? undefined)
+        .then((r) => setResp(r))
+        .catch(() => {}); // 失败静默，不覆盖已显示数据
+    }, 10_000);
+    return () => window.clearInterval(h);
+  }, [workerId, currentSymbol]);
+
   if (error) return <Alert type="error" message={error} />;
   if (!resp) return <Spin />;
 
@@ -97,6 +110,7 @@ export default function WorkerPricePlanTab({ workerId }: { workerId: number }) {
           plan={resp.plan ?? null}
           refPrice={resp.ref_price ?? null}
           triggeredIndexes={resp.triggered_indexes}
+          currentPrice={resp.last_price ?? null}
         />
       )}
       {isFixed && (

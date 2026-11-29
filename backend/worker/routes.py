@@ -415,7 +415,12 @@ def _plan_runtime_progress(plan: dict, snapshot: dict | None) -> dict:
     # last_price 未就绪（None）或非法（<=0，如刚启动快照尚未收到行情）时无运行态增量可算；
     # 0 值放行会在 distance_pct 除零炸 500（2026-11-28 多标的启动冒烟踩坑）
     if last_price is None or last_price <= 0 or not levels:
-        return {"triggered_count": 0, "triggered_indexes": [], "next_trigger": None}
+        return {
+            "triggered_count": 0,
+            "triggered_indexes": [],
+            "next_trigger": None,
+            "last_price": last_price,
+        }
     triggered = [
         lv for lv in levels if (lv["price"] > last_price if lv["action"] == "buy" else lv["price"] < last_price)
     ]
@@ -428,6 +433,7 @@ def _plan_runtime_progress(plan: dict, snapshot: dict | None) -> dict:
     return {
         "triggered_count": len(triggered),
         "triggered_indexes": [lv["index"] for lv in triggered],
+        "last_price": last_price,
         "next_trigger": None
         if nxt is None
         else {
@@ -543,9 +549,24 @@ async def get_worker_state(
                 "description": worker.strategy.description,
                 "strategy_type": worker.strategy.strategy_type,
                 "version": worker.strategy.version,
-                # 能力位：registry 探测失败回退 False，详情接口不因探测炸掉
+                # has_price_plan：registry AST 探测（方法声明），失败回退 False
                 "has_price_plan": _strategy_has_price_plan(worker.strategy.name),
             }
+            # has_decision 双来源合并：registry 侧 has_decision_layer（源码显式 import
+            # decision_service → cascade_signal 类）OR strategy_type==RL（启动链路
+            # 硬编码 wrap_rl_predict 插桩）。探测失败均回退 False，详情接口不因探测炸掉。
+            try:
+                from strategy.routes import get_strategy_service
+
+                registry = get_strategy_service().get_strategy(worker.strategy.name)
+                reg_map = registry if isinstance(registry, dict) else {}
+                has_layer = bool(reg_map.get("has_decision_layer"))
+            except Exception as exc:
+                logger.debug(f"has_decision_layer 探测失败，回退 False: name={worker.strategy.name}, err={exc}")
+                has_layer = False
+            st = worker.strategy.strategy_type
+            st_value = getattr(st, "value", st)
+            strategy_info["has_decision"] = bool(has_layer or st_value == "rl")
         result["strategy_info"] = strategy_info
 
     logger.debug(f"获取Worker {worker_id} 状态: {state.status}")

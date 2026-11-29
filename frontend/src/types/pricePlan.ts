@@ -65,4 +65,6 @@ export interface WorkerPlanResponse {
   triggered_count?: number;
   triggered_indexes?: number[];
   next_trigger?: PlanNextTrigger | null;
+  /** worker runtime 最新价（后端 paper/live 泵循环每次 tick 更新；停机/未启动时为 null） */
+  last_price?: number | null;
 }

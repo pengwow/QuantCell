@@ -39,6 +39,8 @@ interface LevelDraw {
 interface PlanDrawState {
   levels: LevelDraw[];
   refPrice: number | null;
+  /** worker runtime 最新价（画虚线，表达"当前价在第几档之间"） */
+  currentPrice: number | null;
 }
 
 // draw 回调只能按 chart.id 取业务快照（见文件头说明）
@@ -96,6 +98,28 @@ function ensureLevelIndicator(): void {
         }
       }
 
+      // 当前价虚线（表达"当前价在第几档之间"，与档位线同色体系）：
+      // worker 运行时每 tick 更新，后端 last_price 经 plan 快照透传；
+      // 停机/未启动时 currentPrice=null，不画
+      if (state.currentPrice != null && state.currentPrice > 0) {
+        const y = yAxis.convertToPixel(state.currentPrice);
+        if (isFinite(y)) {
+          ctx.strokeStyle = '#000';
+          ctx.lineWidth = 1.0;
+          ctx.setLineDash([6, 3]);
+          ctx.stroke();
+          // 价签（右侧黑灰底+白字，与档位 ref_price 的蓝签视觉区分）
+          const label = state.currentPrice.toFixed(2);
+          ctx.fillStyle = 'rgba(0,0,0,0.72)';
+          ctx.fillRect(bounding.width - 52, y - 7, 52, 14);
+          ctx.fillStyle = '#fff';
+          ctx.font = '10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, bounding.width - 26, y);
+        }
+      }
+
       return true;
     },
   });
@@ -133,6 +157,8 @@ export interface PricePlanKlineChartProps {
   refPrice?: number | null;
   /** 已触发档：index 命中画实线加粗 */
   triggeredIndexes?: number[];
+  /** worker runtime 当前价（画虚线，表达"当前价在第几档之间"；null 时不画） */
+  currentPrice?: number | null;
   /** 画布高，默认 320 */
   height?: number;
 }
@@ -144,6 +170,7 @@ export default function PricePlanKlineChart({
   plan,
   refPrice,
   triggeredIndexes,
+  currentPrice,
   height = 320,
 }: PricePlanKlineChartProps) {
   const { t } = useTranslation();
@@ -170,8 +197,9 @@ export default function PricePlanKlineChart({
         triggered: triggeredIndexes?.includes(lv.index) ?? false,
       })),
       refPrice: refPrice ?? null,
+      currentPrice: currentPrice ?? null,
     }),
-    [plan, refPrice, triggeredIndexes],
+    [plan, refPrice, triggeredIndexes, currentPrice],
   );
 
   const syncIndicator = useCallback(() => {
@@ -288,6 +316,20 @@ export default function PricePlanKlineChart({
     // 只依赖拉数入参；防抖 run 引用稳定
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [symbol, exchangeValue, marketTypeValue, interval]);
+
+  // 实时化（pricePlan 档位线要跟随当前价：K 线动 → yAxis 价格轴自适应 → 档位线相对位置动）。
+  // 简单轻轮询（10s）：
+  // - 后端 /marketdata/klines 直拉 binance REST，100-200ms，无启动成本；
+  // - 最后一根 bar 的 close/high/low 会随行情更新，到时自动新 bar；
+  // - setBars → setDataLoader → getBars 每次重喂重算 indicator，档位线和参考价线同步重绘；
+  // - 失败静默（不重置 bars），等下一轮。
+  useEffect(() => {
+    if (!symbol) return;
+    const h = window.setInterval(() => {
+      void doFetch(symbol, exchangeValue, marketTypeValue, interval);
+    }, 10_000);
+    return () => window.clearInterval(h);
+  }, [symbol, exchangeValue, marketTypeValue, interval, doFetch]);
 
   const retry = useCallback(() => {
     if (symbol) void doFetch(symbol, exchangeValue, marketTypeValue, interval);
