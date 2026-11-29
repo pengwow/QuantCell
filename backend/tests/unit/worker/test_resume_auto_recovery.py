@@ -267,37 +267,80 @@ def _journal_file(tmp_path: Path) -> Path:
 
 
 def test_live_thread_falls_back_to_error_when_gate_rejects(hooked_manager, tmp_path, monkeypatch):
+    """守卫拒绝且自动恢复失败：连败达上限后熔断落「…已熔断」error 并清运行态。
+
+    监督自愈语义（P0-2026-11-29）后恢复失败不再一次即终态，而是退避重试到
+    熔断上限；退避常量按用例缩短。线程方式等待熔断效应，避免同步调用被
+    30s 级退避卡死。
+    """
     manager, errors = hooked_manager
     journal = _journal_file(tmp_path)
     monkeypatch.setattr(sm_module.resume_auto_recovery, "try_auto_recover", lambda *a, **k: False)
+    monkeypatch.setattr(sm_module, "_LIVE_SELFHEAL_STREAK_LIMIT", 3)
+    monkeypatch.setattr(sm_module, "_LIVE_SELFHEAL_BACKOFF_S", 0.02)
 
-    driver = SimpleNamespace(connect=lambda: None, resume=_guard_error, start=lambda p: None)
-    manager._driver_live_thread_main(930, driver, str(journal), threading.Event(), None)
+    driver = SimpleNamespace(connect=lambda: None, resume=_guard_error, start=lambda p: None, tick=lambda: None)
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=manager._driver_live_thread_main, args=(930, driver, str(journal), stop, None), daemon=True
+    )
+    thread.start()
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and not errors:
+            time.sleep(0.01)
+        assert len(errors) == 1
+        assert "已熔断" in errors[0], f"熔断错误应注明已停止重试: {errors}"
+        assert rar.RESUME_GUARD_PREFIX in errors[0], "熔断错误应带出守卫拒绝的原始文案"
+        assert 930 not in manager._kernel_runs
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+    assert not thread.is_alive(), "熔断落 error 后监督线程应退出"
 
-    assert len(errors) == 1
-    assert "实盘连接/恢复失败" in errors[0]
-    assert 930 not in manager._kernel_runs
 
+def test_live_thread_restarts_fresh_after_auto_recover_archives(hooked_manager, tmp_path, monkeypatch):
+    """自动恢复归档成功：观察窗后重跑整轮，journal 已归档走 fresh start 恢复。
 
-def test_live_thread_retries_start_after_auto_recover_then_errors(hooked_manager, tmp_path, monkeypatch):
-    """自动恢复已归档但 fresh start 失败：落「自动恢复后启动失败」并退出线程。"""
+    新语义下恢复成功不再调 _restart_after_auto_recover（已删除），而是监督
+    循环 continue 重跑 once；mock 模拟真实现的归档效果（journal 移走），验证
+    重跑后走 start 分支且不落 error。
+    """
     manager, errors = hooked_manager
     journal = _journal_file(tmp_path)
-    monkeypatch.setattr(
-        sm_module.resume_auto_recovery,
-        "try_auto_recover",
-        lambda *a, **k: True,  # 归档/撤单/审计已由 Task 5 单测覆盖
+    calls = {"resume": 0, "start": 0}
+
+    def _fake_try(*a, **k):
+        journal.unlink(missing_ok=True)  # 归档效果：journal 离位
+        return True
+
+    monkeypatch.setattr(sm_module.resume_auto_recovery, "try_auto_recover", _fake_try)
+    monkeypatch.setattr(sm_module, "_LIVE_SELFHEAL_RESTART_DELAY_S", 0.01)
+
+    def _resume(_path: str) -> None:
+        calls["resume"] += 1
+        _guard_error(_path)
+
+    def _start(_path: str) -> None:
+        calls["start"] += 1
+
+    driver = SimpleNamespace(connect=lambda: None, resume=_resume, start=_start, tick=lambda: None)
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=manager._driver_live_thread_main, args=(931, driver, str(journal), stop, None), daemon=True
     )
-
-    def _start_boom(_path: str) -> None:
-        raise RuntimeError("start 失败：交易所不可达")
-
-    driver = SimpleNamespace(connect=lambda: None, resume=_guard_error, start=_start_boom)
-    manager._driver_live_thread_main(931, driver, str(journal), threading.Event(), None)
-
-    assert len(errors) == 1
-    assert "自动恢复后启动失败" in errors[0]
-    assert 931 not in manager._kernel_runs
+    thread.start()
+    try:
+        deadline = time.time() + 5
+        while time.time() < deadline and calls["start"] == 0:
+            time.sleep(0.01)
+        assert calls["start"] == 1, "归档后重跑应以 fresh start 恢复"
+        assert calls["resume"] == 1, "守卫拒绝只应发生一次（归档后 journal 已离位）"
+        assert errors == [], "自愈成功不得落 error 终态"
+    finally:
+        stop.set()
+        thread.join(timeout=2)
+    assert not thread.is_alive(), "stop_event 应打断 tick 循环待机并退出线程"
 
 
 def test_live_thread_passes_archive_fn_from_manager(hooked_manager, tmp_path, monkeypatch):
@@ -305,14 +348,27 @@ def test_live_thread_passes_archive_fn_from_manager(hooked_manager, tmp_path, mo
     manager, _ = hooked_manager
     journal = _journal_file(tmp_path)
     captured: dict[str, object] = {}
+    recovered = threading.Event()
 
     def _fake_try(worker_id, error_message, trade_sync, wlog, *, archive_fn, journal_path=None, now=None):
         captured["archive_fn"] = archive_fn
         captured["journal_path"] = journal_path
+        recovered.set()
         return False
 
     monkeypatch.setattr(sm_module.resume_auto_recovery, "try_auto_recover", _fake_try)
-    driver = SimpleNamespace(connect=lambda: None, resume=_guard_error, start=lambda p: None)
-    manager._driver_live_thread_main(932, driver, str(journal), threading.Event(), None)
-    assert captured["archive_fn"] == manager.archive_journal_files
-    assert captured["journal_path"] == str(journal)
+    monkeypatch.setattr(sm_module, "_LIVE_SELFHEAL_BACKOFF_S", 0.02)
+    driver = SimpleNamespace(connect=lambda: None, resume=_guard_error, start=lambda p: None, tick=lambda: None)
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=manager._driver_live_thread_main, args=(932, driver, str(journal), stop, None), daemon=True
+    )
+    thread.start()
+    try:
+        assert recovered.wait(timeout=5), "守卫拒绝应在首轮触发 auto-recover 挂钩"
+        assert captured["archive_fn"] == manager.archive_journal_files
+        assert captured["journal_path"] == str(journal)
+    finally:
+        stop.set()  # 打断随后的自愈退避等待，线程立即退出
+        thread.join(timeout=2)
+    assert not thread.is_alive()

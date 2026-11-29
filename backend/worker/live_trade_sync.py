@@ -15,6 +15,15 @@ fetch_my_trades 增量轮询交易所成交明细，直接按 WorkerTrade 契约
 WorkerTrade 落库，crud.create_trade_if_not_exists 侧与 worker_fill_evidence
 同事务双写（venue_trade_id 幂等主锚）；孤立成交观测走 find_orphan_fill_client_ids。
 
+数据隔离（P0-03，多 worker 共享账户）：testnet / 实盘同 API key 下多个 worker
+共享同一账户，fetch_my_trades / fetch_positions 返回的都是账户级数据。归属
+锚点 = 引擎影子账本 LocalSnapshot（driver.snapshot()）：
+- 成交：fill_ids 是本 worker 引擎已记账的交易所 trade id（Rust 归一
+  "binfut:{SYMBOL}:{tid}"，WS 与 REST 同源——见 axon_exchange binance
+  adapter 注释）。无法证明归属的成交一律不落库、不进订单表（游标照常推进）。
+- 仓位：positions 是本 worker 净持仓（影子账本为 per-worker 权威源），
+  账户级 fetch_positions 数值退出归属链路，只做杠杆/两平价/强平价等富化。
+
 同步游标（P0-02）：since 游标按 (worker_id, account_id) 持久化到
 worker_sync_cursor，进程重启后从上次提交位置续拉，不再漏停机期间成交；
 启动回补检查 backfill_from_cursor 负责告警与超长 gap 截断。
@@ -197,8 +206,29 @@ class LiveTradeSync:
             )
         return gap_hours, gap_ms > CURSOR_WARN_GAP_MS, truncated
 
-    def sync_once(self) -> int:
+    def _venue_fill_id(self, trade: dict) -> str | None:
+        """ccxt myTrades 成交 → 引擎影子账本同口径 fill_id。
+
+        Rust 侧 WS 与 REST 的 trade id 同源，归一为 "binfut:{SYMBOL}:{tid}"
+        （SYMBOL 无斜杠无结算后缀，如 ETHUSDT），可与 LocalSnapshot.fill_ids
+        直接集合比对。v1 边界仅 binance USDT-M 永续，前缀写死。
+        """
+        tid = str(trade.get("id") or "").strip()
+        if not tid:
+            return None
+        base, _, rest = self._ccxt_symbol.partition("/")
+        quote = rest.split(":")[0]
+        return f"binfut:{base}{quote}:{tid}"
+
+    def sync_once(self, local_fill_ids: set[str] | None = None) -> int:
         """拉取新增成交并落库，返回新落库笔数（查重跳过不计）。
+
+        Args:
+            local_fill_ids: 本 worker 引擎影子账本的 fill_id 集合
+                （driver.snapshot()["fill_ids"]，Rust 归一口径）。归属过滤的
+                唯一锚点：不在集合内的成交属于共享账户的其他 worker，不落库；
+                None（调用方拿不到影子账本）时从严全跳过——宁可漏记也不把
+                别人的成交记到本 worker 头上。
 
         仅在驱动线程 tick 循环内被调用（外部调用方已做异常兜底）；
         单笔落库失败即中断本轮：本轮不再推进持久化游标，下轮从该笔重试，
@@ -211,11 +241,24 @@ class LiveTradeSync:
             return 0
 
         inserted = 0
+        skipped = 0
         max_seen_ts: int | None = None
         max_seen_id: str | None = None
         with get_db_session() as db:
             for t in trades:
                 if not t.get("id"):
+                    continue
+                # 数据隔离（P0-03）：共享账户下 fetch_my_trades 拉回的是账户级
+                # 成交，先按影子账本归属过滤；无法证明归属的一律不落库。
+                # 游标照常推进（跳过分支不推进会导致每轮空转重拉同一批）。
+                anchor = self._venue_fill_id(t)
+                if local_fill_ids is None or anchor not in local_fill_ids:
+                    if t.get("timestamp"):
+                        ts = int(t["timestamp"])
+                        self._since = max(self._since, ts)
+                        max_seen_ts = ts
+                        max_seen_id = str(t["id"])
+                    skipped += 1
                     continue
                 try:
                     data = self._to_trade_data(t)
@@ -275,31 +318,48 @@ class LiveTradeSync:
         if inserted:
             logger.info(
                 f"LiveTradeSync: worker_id={self.worker_id} {self.symbol} "
-                f"新落库 {inserted} 笔成交（本轮共 {len(trades)} 笔回报）"
+                f"新落库 {inserted} 笔成交（本轮共 {len(trades)} 笔回报，"
+                f"归属他人/无法归属跳过 {skipped} 笔）"
             )
         return inserted
 
-    def sync_positions(self) -> int:
-        """交易所 fetch_positions 对账式落 worker_positions（live 持仓权威源）。
+    def sync_positions(self, local_positions: dict[str, float] | None = None) -> int:
+        """本 worker 影子账本持仓对账式落 worker_positions（per-worker 权威源）。
 
-        此前 live 无常态持仓写入口，get_positions 在表空时退化为未配对 fill
-        净额推导——跨重启/跨 round-trip 聚合出幻影持仓（交易所实际已平仓，
-        本地仍显示残仓）。现在与成交同步同节拍轮询：交易所持仓是唯一事实源，
-        数值漂移一律以它收口；交易所已不再持有的 OPEN 行标 CLOSED 留痕。
+        Args:
+            local_positions: 影子账本净值（driver.snapshot()["positions"]，
+                {"BASE/QUOTE": 净持仓数量，正多负空}）。None=拿不到影子账本，
+                本轮保守跳过（不落新行不收口旧行）；{}=引擎确认无仓。
 
-        ponytail: 多 worker 同账户同 symbol 时，账户级持仓无法按 worker 归属
-        （按 symbol 过滤即尽力归属）；升级路径是 binance user-data position 流。
+        数据隔离（P0-03，多 worker 共享账户）：账户级 fetch_positions 无法按
+        worker 归属——共享账户下每个 worker 都会把别人的仓位写进自己的表，
+        页面持仓将与其它策略实例互换。数量/方向以影子账本 local_positions
+        （driver.snapshot()["positions"]，{"BASE/QUOTE": 净额}）为唯一归属
+        事实；账户级 fetch_positions 数值退出归属链路，只作杠杆/两平价/
+        强平价/保证金比率等展示富化（同 symbol 账户口径近似）。
+
+        None 与空 dict 语义不同：None=调用方拿不到影子账本，本轮保守跳过
+        （不落新行也不收口旧行）；{}=引擎确认无仓，OPEN 行照常收口，
+        幻影持仓仍被根治。此前 live 缺口：get_positions 表空时退化为未配对
+        fill 净额推导，会跨重启聚合出幻影持仓。
+
+        ponytail: 富化列在账户被共享时对不上本 worker 实际，升级路径是
+        binance 逐账户仓位模式（positionSide 隔离）或按 fill 重放算本 worker 均价。
         """
         from .models import WorkerPosition  # 同包 models 顶层无环，与 sync_once 的 crud 口径一致
 
+        if local_positions is None:
+            # 拿不到影子账本（如 driver snapshot 失败）：无法归属，本轮不动任何行
+            return 0
+
+        # 富化数据源：账户级持仓（同 symbol），拉不到时富化列显示缺省，不阻断落库
+        venue_map: dict[str, dict] = {}
         try:
             raw = self.exchange.exchange.fetch_positions([self._ccxt_symbol]) or []
         except Exception as e:
-            logger.warning(f"LiveTradeSync: fetch_positions 失败 (worker_id={self.worker_id}): {e}")
-            return 0
+            logger.warning(f"LiveTradeSync: fetch_positions(富化) 失败 (worker_id={self.worker_id}): {e}")
+            raw = []
 
-        # 统一 DB symbol 口径 "BASE/QUOTE"（去 :结算后缀），只留非零仓
-        venue: dict[str, dict] = {}
         for p in raw:
             try:
                 qty = abs(float(p.get("contracts") or 0.0))
@@ -332,9 +392,7 @@ class LiveTradeSync:
                 except TypeError, ValueError:
                     return None
 
-            venue[symbol] = {
-                "position_side": "short" if p.get("side") == "short" else "long",
-                "quantity": qty,
+            venue_map[symbol] = {
                 "entry_price": _to_f(p.get("entryPrice")) or 0.0,
                 "current_price": _to_f(p.get("markPrice")) or 0.0,
                 "unrealized_pnl": _to_f(p.get("unrealizedPnl")) or 0.0,
@@ -343,6 +401,30 @@ class LiveTradeSync:
                 "breakeven_price": _to_f(info.get("breakEvenPrice")),
                 "liquidation_price": _to_f(p.get("liquidationPrice")),
                 "margin_ratio": (_to_f(info.get("marginRatio")) * 100) if _to_f(info.get("marginRatio")) else None,
+            }
+
+        # 影子账本持仓 → 落库行模型：数量/方向 per-worker 权威；富化列账户近似
+        active: dict[str, dict] = {}
+        for key, qty_raw in (local_positions or {}).items():
+            try:
+                qty = float(qty_raw)
+            except TypeError, ValueError:
+                continue
+            if abs(qty) <= 1e-12:
+                continue
+            symbol = str(key).split(" ")[0]  # "BASE/QUOTE"（已是 DB 口径）
+            enrich = venue_map.get(symbol) or {}
+            active[symbol] = {
+                "position_side": "short" if qty < 0 else "long",
+                "quantity": abs(qty),
+                "entry_price": enrich.get("entry_price") or 0.0,
+                "current_price": enrich.get("current_price") or 0.0,
+                "unrealized_pnl": enrich.get("unrealized_pnl") or 0.0,
+                "margin_used": enrich.get("margin_used") or 0.0,
+                "leverage": enrich.get("leverage"),
+                "breakeven_price": enrich.get("breakeven_price"),
+                "liquidation_price": enrich.get("liquidation_price"),
+                "margin_ratio": enrich.get("margin_ratio"),
             }
 
         written = 0
@@ -359,7 +441,7 @@ class LiveTradeSync:
             )
             rows_by_symbol = {r.symbol: r for r in rows}
             now = datetime.now()
-            for symbol, data in venue.items():
+            for symbol, data in active.items():
                 row = rows_by_symbol.get(symbol)
                 if row is None:
                     db.add(
@@ -381,9 +463,11 @@ class LiveTradeSync:
                         row.closed_at = None
                     row.updated_at = now
                 written += 1
-            # 交易所已不再持有的 OPEN 行收口（幻影持仓的根治点）
+            # 影子账本已不再持有的 OPEN 行收口（幻影持仓与脏数据收口的共同根治点；
+            # 账户级 fetch_positions 中其他 worker 的仓位不会进 active，
+            # 据此收口/落库天然只反映本 worker）
             for symbol, row in rows_by_symbol.items():
-                if symbol not in venue and row.status == "OPEN":
+                if symbol not in active and row.status == "OPEN":
                     row.status = "CLOSED"
                     row.closed_at = now
                     row.updated_at = now

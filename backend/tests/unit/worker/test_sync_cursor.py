@@ -89,6 +89,11 @@ def _trade(tid: str, ts: int):
     }
 
 
+def _anchors(*tids: str) -> set[str]:
+    """构造影子账本 fill_id 锚点集（归属过滤钥匙，口径同 _venue_fill_id）"""
+    return {f"binfut:BTCUSDT:{tid}" for tid in tids}
+
+
 def test_account_id_for_key_is_stable_and_masked():
     expect = sha1(b"key-1").hexdigest()[:8]
     assert lts.account_id_for_key("key-1") == expect
@@ -140,7 +145,7 @@ def test_sync_once_persists_cursor(engine_session, monkeypatch):
         _trade("b", NOW_MS - 1000),
     ]
 
-    inserted = s.sync_once()
+    inserted = s.sync_once(local_fill_ids=_anchors("a", "b"))
 
     assert inserted == 2
     assert engine_session["session"].query(WorkerTrade).count() == 2
@@ -150,7 +155,7 @@ def test_sync_once_persists_cursor(engine_session, monkeypatch):
     # 二轮重拉同一批（模拟重启）：fill_id 查重跳过，游标不回退
     s2 = _make_sync()
     assert s2._since == NOW_MS - 1000
-    assert s2.sync_once() == 0
+    assert s2.sync_once(local_fill_ids=_anchors("a", "b")) == 0
     assert engine_session["session"].query(WorkerTrade).count() == 2
     assert lts.load_cursor(1, lts.account_id_for_key("key-1")) == (NOW_MS - 1000, "b")
 
@@ -161,7 +166,7 @@ def test_sync_once_cursor_disabled_no_write(engine_session, monkeypatch):
     s = _make_sync()
     s.exchange.exchange._trades = [_trade("a", NOW_MS - 5000)]
 
-    assert s.sync_once() == 1
+    assert s.sync_once(local_fill_ids=_anchors("a")) == 1
     assert engine_session["session"].query(WorkerSyncCursor).count() == 0
 
 

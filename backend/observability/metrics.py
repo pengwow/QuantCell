@@ -16,11 +16,15 @@ from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, ge
 __all__ = [
     "CONTENT_TYPE_LATEST",
     "generate_latest",
+    "inc_pump_exception",
+    "inc_self_heal",
     "inc_sync_failure",
     "inc_worker_restart",
     "metrics_enabled",
+    "observe_process_resources",
     "observe_pump_round",
     "render_metrics",
+    "set_pump_success",
 ]
 
 # ---------- HTTP 埋点（ObservabilityAPI 的 MetricsMiddleware 使用） ----------
@@ -64,6 +68,31 @@ WORKER_QUEUE_DEPTH = Gauge(
     "qc_worker_queue_depth",
     "运行中的 worker 泵数量（任务队列深度的代理口径，当前无独立任务队列）",
 )
+# P0 健壮性（2026-11-29）：驱动线程监督自愈与异常观测
+WORKER_SELF_HEALS = Counter(
+    "qc_worker_self_heal_total",
+    "worker 驱动线程自愈重启次数（监督循环捕获异常退避后重连）",
+    ["worker_id"],
+)
+WORKER_PUMP_EXCEPTIONS = Counter(
+    "qc_worker_pump_exceptions_total",
+    "worker 泵线程异常计数（phase: connect=连接阶段 / run=运行阶段）",
+    ["worker_id", "phase"],
+)
+WORKER_PUMP_LAST_SUCCESS = Gauge(
+    "qc_worker_pump_last_success_timestamp_seconds",
+    "worker 泵最近一次成功轮的 unix 时间戳（心跳口径，长期不涨=疑似卡死）",
+    ["worker_id", "pump"],
+)
+# 进程资源采样（worker 监护线程周期写入，指标开关开启才采）
+PROCESS_MEMORY_BYTES = Gauge(
+    "qc_process_memory_bytes",
+    "后端进程 RSS 内存占用（字节）",
+)
+PROCESS_CPU_PERCENT = Gauge(
+    "qc_process_cpu_percent",
+    "后端进程 CPU 使用率（%，psutil 相邻采样均值）",
+)
 
 
 def _install_running_pumps_gauge() -> None:
@@ -99,6 +128,27 @@ def inc_sync_failure(worker_id: int, kind: str) -> None:
 def inc_worker_restart(worker_id: int) -> None:
     """worker 重启收口计数 +1（lifespan 启动恢复扫描处）"""
     WORKER_RESTARTS.labels(str(worker_id)).inc()
+
+
+def inc_self_heal(worker_id: int) -> None:
+    """驱动线程自愈重启计数 +1（监督循环异常退避重试处）"""
+    WORKER_SELF_HEALS.labels(str(worker_id)).inc()
+
+
+def inc_pump_exception(worker_id: int, phase: str) -> None:
+    """泵线程异常计数 +1（phase: 'connect' / 'run'）"""
+    WORKER_PUMP_EXCEPTIONS.labels(str(worker_id), phase).inc()
+
+
+def set_pump_success(worker_id: int, pump: str) -> None:
+    """泵成功轮心跳：记录当前 unix 时间戳（live tick / paper 泵轮成功路径调用）"""
+    WORKER_PUMP_LAST_SUCCESS.labels(str(worker_id), pump).set(time.time())
+
+
+def observe_process_resources(memory_bytes: int, cpu_percent: float) -> None:
+    """写入进程资源采样（worker 监护线程周期调用）"""
+    PROCESS_MEMORY_BYTES.set(memory_bytes)
+    PROCESS_CPU_PERCENT.set(cpu_percent)
 
 
 # ---------- 开关与渲染（端点 / 中间件使用） ----------

@@ -1,4 +1,8 @@
-"""LiveTradeSync 最小自检：ccxt 符号推导 + trade 字段映射 + sync_once 订单落库（sqlite 内存 DB）。"""
+"""LiveTradeSync 最小自检：ccxt 符号推导 + trade 字段映射 + sync_once 订单落库（sqlite 内存 DB）
++ P0-03 数据隔离（影子账本 fill_ids / positions 归属锚点）。
+
+锚点口径：symbol "BTC/USDT" → fill_id 归一 "binfut:BTCUSDT:{trade_id}"（同 Rust 影子账本）。
+"""
 
 from datetime import datetime
 
@@ -10,7 +14,10 @@ import strategy.models
 import worker.live_trade_sync as lts
 from collector.db.database import Base
 from worker.live_trade_sync import LiveTradeSync
-from worker.models import WorkerOrder, WorkerTrade
+from worker.models import WorkerOrder, WorkerPosition, WorkerTrade
+
+# 本文件 fake 成交对应的影子账本锚点集（两笔都归属本 worker）
+_ANCHORS = {"binfut:BTCUSDT:373270969", "binfut:BTCUSDT:373270970"}
 
 
 @pytest.fixture(autouse=True)
@@ -114,7 +121,7 @@ def test_sync_once_persists_order_rows(monkeypatch):
     s = _make_sync()
     monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
 
-    assert s.sync_once() == 2
+    assert s.sync_once(local_fill_ids=_ANCHORS) == 2
     with factory() as db:
         orders = {o.client_order_id: o for o in db.scalars(select(WorkerOrder)).all()}
     assert set(orders) == {"c1", "o2"}
@@ -131,25 +138,25 @@ def test_sync_once_persists_order_rows(monkeypatch):
     assert len(db.scalars(select(WorkerTrade)).all()) == 2
 
     # 同批重拉：trade 查重命中 → 订单 upsert 不触发，无重复行
-    assert s.sync_once() == 0
+    assert s.sync_once(local_fill_ids=_ANCHORS) == 0
     with factory() as db:
         assert len(db.scalars(select(WorkerOrder)).all()) == 2
 
 
 def test_sync_positions_upsert_and_close(monkeypatch):
-    """持仓对账落库：交易所为权威源——OPEN 行 upsert，平仓后 CLOSE（幻影持仓根治点）。"""
+    """持仓对账落库：影子账本净额为权威源，账户级 fetch_positions 仅做富化——
+    OPEN 行 upsert，影子账本清零后 CLOSE（幻影持仓根治点）。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(lts, "get_db_session", factory)
-    from worker.models import WorkerPosition
 
     s = _make_sync()
     venue_long = [
         {
             "symbol": "BTC/USDT:USDT",
             "side": "long",
-            "contracts": 0.5,
+            "contracts": 3.0,  # 账户级数量（共享账户下含他人）不得进入归属链路
             "entryPrice": 60000.0,
             "markPrice": 61000.0,
             "unrealizedPnl": 500.0,
@@ -164,7 +171,7 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     ]
     monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue_long)
 
-    assert s.sync_positions() == 1
+    assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
     with factory() as db:
         rows = db.scalars(select(WorkerPosition)).all()
     assert len(rows) == 1
@@ -173,6 +180,7 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     assert row.symbol == "BTC/USDT"
     assert row.status == "OPEN"
     assert row.position_side == "long"
+    # 数量/方向取影子账本净额，不是账户级 contracts
     assert row.quantity == pytest.approx(0.5)
     assert row.entry_price == pytest.approx(60000.0)
     assert row.current_price == pytest.approx(61000.0)
@@ -184,21 +192,67 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     assert row.liquidation_price == pytest.approx(55000.0)
     assert row.margin_ratio == pytest.approx(1.98)
 
-    # 交易所平仓（空回报）→ OPEN 行收口 CLOSED
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: [])
-    assert s.sync_positions() == 1
+    # 影子账本清零（引擎确认无仓）→ OPEN 行收口 CLOSED；
+    # 注意此时账户级 fetch_positions 仍回报持仓（共享账户他人仓位），不得阻挠收口
+    assert s.sync_positions(local_positions={}) == 1
     with factory() as db:
         row = db.scalars(select(WorkerPosition)).one()
     assert row.status == "CLOSED"
     assert row.closed_at is not None
 
     # 重启重演重新持仓 → CLOSED 行复活为 OPEN（position_id 稳定，与 paper 同语义）
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue_long)
-    assert s.sync_positions() == 1
+    assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
     with factory() as db:
         rows = db.scalars(select(WorkerPosition)).all()
     assert len(rows) == 1  # 不另起新行
     assert rows[0].status == "OPEN"
+
+
+def test_sync_positions_none_anchor_is_conservative_skip(monkeypatch):
+    """local_positions=None（拿不到影子账本）→ 本轮保守跳过：不落新行、不收口旧行。"""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(lts, "get_db_session", factory)
+
+    s = _make_sync()
+    monkeypatch.setattr(
+        s.exchange.exchange,
+        "fetch_positions",
+        lambda symbols=None: [{"symbol": "BTC/USDT:USDT", "contracts": 1.0, "side": "long"}],
+    )
+
+    # 先落一行 OPEN
+    assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
+
+    # None：既不改数也不收口（宁留旧行也不把账户级脏仓位写进来）
+    assert s.sync_positions() == 0
+    with factory() as db:
+        row = db.scalars(select(WorkerPosition)).one()
+    assert row.status == "OPEN"
+    assert row.quantity == pytest.approx(0.5)
+
+
+def test_sync_positions_venue_position_never_attributed(monkeypatch):
+    """P0-03 数据隔离核心：账户级 fetch_positions 里其他 worker 的仓位不得落本 worker 行。"""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(lts, "get_db_session", factory)
+
+    s = _make_sync()
+    venue = [
+        # 本 worker 的 BTC 仓（供富化）
+        {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 0.5, "entryPrice": 60000.0},
+        # 共享账户里其他 worker 的 ETH 仓——影子账本不含它，绝不能落行
+        {"symbol": "ETH/USDT:USDT", "side": "long", "contracts": 1.217, "entryPrice": 1642.0},
+    ]
+    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue)
+
+    assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
+    with factory() as db:
+        rows = db.scalars(select(WorkerPosition)).all()
+    assert {r.symbol for r in rows} == {"BTC/USDT"}, "ETH 仓位属其他 worker，禁止混入"
 
 
 def test_sync_positions_leverage_inferred_when_missing(monkeypatch):
@@ -207,7 +261,6 @@ def test_sync_positions_leverage_inferred_when_missing(monkeypatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(lts, "get_db_session", factory)
-    from worker.models import WorkerPosition
 
     s = _make_sync()
     venue = [
@@ -222,7 +275,7 @@ def test_sync_positions_leverage_inferred_when_missing(monkeypatch):
         }
     ]
     monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue)
-    assert s.sync_positions() == 1
+    assert s.sync_positions(local_positions={"ETH/USDT": 2.0}) == 1
     with factory() as db:
         row = db.scalars(select(WorkerPosition)).one()
     assert row.leverage == pytest.approx(5.0)
@@ -232,11 +285,95 @@ def test_sync_positions_leverage_inferred_when_missing(monkeypatch):
 
 
 def test_sync_positions_fetch_failure_is_harmless(monkeypatch):
-    """fetch_positions 抛错不反噬 tick 循环：记日志返回 0"""
+    """fetch_positions(富化) 抛错不反噬 tick 循环：行照常落库，富化列取缺省"""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(lts, "get_db_session", factory)
+
     s = _make_sync()
 
     def _boom(symbols=None):
         raise RuntimeError("network down")
 
     monkeypatch.setattr(s.exchange.exchange, "fetch_positions", _boom)
-    assert s.sync_positions() == 0
+    # 影子账本仍是归属权威：富化拿不到只损失展示列，不损失仓位事实
+    assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
+    with factory() as db:
+        row = db.scalars(select(WorkerPosition)).one()
+    assert row.status == "OPEN"
+    assert row.quantity == pytest.approx(0.5)
+    assert row.entry_price == 0.0
+    assert row.leverage is None
+
+
+def test_sync_once_fill_id_isolation(monkeypatch):
+    """P0-03 数据隔离：锚点未命中的账户级成交一律不落库（含订单行），命中的照常落。
+
+    共享账户下 fetch_my_trades 会拉回其他 worker 的成交，本测试模拟两笔回报
+    （一笔本 worker 的 fill、一笔别人的），只有锚点命中的那笔可落库。
+    """
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(lts, "get_db_session", factory)
+
+    ts = 1750000000000
+    trades = [
+        {
+            "id": "373270969",  # 本 worker（锚点命中）
+            "side": "buy",
+            "amount": 0.5,
+            "price": 60000.0,
+            "timestamp": ts,
+            "fee": {"cost": 0.03, "currency": "USDT"},
+            "orderType": "market",
+            "info": {"clientOrderId": "c1", "orderId": "o1"},
+        },
+        {
+            "id": "373270977",  # 其他 worker（锚点未命中）
+            "side": "sell",
+            "amount": 1.0,
+            "price": 61000.0,
+            "timestamp": ts + 1000,
+            "fee": {"cost": 0.03, "currency": "USDT"},
+            "orderType": "market",
+            "info": {"clientOrderId": "c-other", "orderId": "o-other"},
+        },
+    ]
+    s = _make_sync()
+    monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
+
+    assert s.sync_once(local_fill_ids={"binfut:BTCUSDT:373270969"}) == 1
+    with factory() as db:
+        fill_ids = {t.fill_id for t in db.scalars(select(WorkerTrade)).all()}
+        order_ids = {o.client_order_id for o in db.scalars(select(WorkerOrder)).all()}
+    assert fill_ids == {"373270969"}, "锚点未命中的账户级成交不得落本 worker 的成交表"
+    assert order_ids == {"c1"}, "被隔离成交连带产生的订单行同样不得落库"
+
+
+def test_sync_once_none_anchor_never_writes(monkeypatch):
+    """local_fill_ids=None（拿不到影子账本）→ 宁可漏记也不把别人的成交记到本 worker 头上。"""
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine)
+    monkeypatch.setattr(lts, "get_db_session", factory)
+
+    s = _make_sync()
+    trades = [
+        {
+            "id": "373270969",
+            "side": "buy",
+            "amount": 0.5,
+            "price": 60000.0,
+            "timestamp": 1750000000000,
+            "fee": {"cost": 0.0, "currency": "USDT"},
+            "info": {"clientOrderId": "c1", "orderId": "o1"},
+        }
+    ]
+    monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
+
+    assert s.sync_once() == 0
+    with factory() as db:
+        assert len(db.scalars(select(WorkerTrade)).all()) == 0
+        assert len(db.scalars(select(WorkerOrder)).all()) == 0

@@ -77,6 +77,32 @@ _LIVE_RECONCILE_INTERVAL_S = 6 * 3600
 # 宁宽勿窄——窄窗口会把"上次窗口已结算、本次窗口恰好空档"误判成 venue_absent
 _FUNDING_WINDOW_S = 30 * 3600
 
+# ---
+# 实盘驱动线程健壮性（P0-2026-11-29：worker 因网络故障意外停止的根治补强）
+#
+# 现场根因：Rust connect_wss 无握手超时 + 行情 WS 假活，网络闪断时一次 connect
+# 失败即线程终态停机。Rust 侧已补握手超时与 fail-fast；Python 侧从「一次失败即死」
+# 改为「监督自愈」：connect 秒级快速重试 → 上层慢退避重跑整轮 → 连败熔断落 error。
+#
+# 两层退避覆盖两个故障时间尺度：connect 层扛秒级抖动（5/10s），监督层扛分钟级
+# 断网（30s 起 ×2 到 480s 封顶）。总恢复窗约 connect 15s + 监督 5 轮 ≈ 15 分钟，
+# 覆盖常见的路由切换/交易所短维护；再长的故障属持久故障，熔断交人工处置。
+_LIVE_CONNECT_ATTEMPTS = 3
+_LIVE_CONNECT_BACKOFF_S = 5.0
+_LIVE_SELFHEAL_STREAK_LIMIT = 5
+_LIVE_SELFHEAL_BACKOFF_S = 30.0
+_LIVE_SELFHEAL_BACKOFF_CAP_S = 480.0
+# 自动恢复归档成功后重启整轮前的观察窗：给交易所侧撤单/归案留缓冲，
+# 避免刚归档完立刻重连撞上同一笔挂单
+_LIVE_SELFHEAL_RESTART_DELAY_S = 5.0
+# 监护线程节拍：死线程扫描 + 资源采样共用
+_WORKER_MONITOR_INTERVAL_S = 10.0
+
+
+class _TerminalDriverError(Exception):
+    """驱动线程终态故障标记：失败路径已落 worker error 并清理运行态，
+    监督循环收到此异常必须直接退出，不得再自愈重试（重试会与已落终态矛盾）。"""
+
 
 def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, Any]) -> tuple[str, str]:
     """解析 live/testnet 装配所需凭证，返回 (api_key, api_secret)。
@@ -163,6 +189,8 @@ class StrategyManager:
         # 规则/LLM paper、RL paper、RL live 三类运行共用，停机统一走 stop_strategy；
         # live 额外带 journal_path，paper 无持久化
         self._kernel_runs: dict[int, dict[str, Any]] = {}
+        # 监护线程启动标志（initialize 幂等之外的二道闸：泳道测试会重复调 initialize）
+        self._monitor_started = False
 
     async def initialize(self) -> None:
         """初始化系统，从数据库恢复策略状态"""
@@ -187,7 +215,82 @@ class StrategyManager:
 
         await self._load_workers_from_db()
 
+        # P0 健壮性：监护线程（死驱动线程兜底清理 + 进程资源采样），随单例常驻
+        self._start_worker_monitor()
+
         logger.info("[StrategyManager] 初始化完成")
+
+    def _start_worker_monitor(self) -> None:
+        """启动进程内 worker 监护线程（幂等，daemon 不阻塞退出）。
+
+        职责：
+        1. 死线程兜底扫描：驱动线程意外死亡且未走任何正常收口路径时，
+           「条目在 + 线程死 + 状态 running」是唯一可判据的僵尸态，补落 error
+           并清运行态，防止页面永远显示 running 而实际已停机；
+        2. 进程资源采样（内存 RSS / CPU%）：metrics 开关开启才采，写 Prometheus
+           gauge 供告警规则使用。
+        """
+        if self._monitor_started:
+            return
+        self._monitor_started = True
+        threading.Thread(target=self._worker_monitor_loop, daemon=True, name="worker-monitor").start()
+
+    def _worker_monitor_loop(self) -> None:
+        # 监护循环永不退出（daemon 进程退出回收）；单轮内的任何异常只记日志，
+        # 监护线程自身死亡是比被监护对象故障更严重的事故，不允许发生
+        while True:
+            time.sleep(_WORKER_MONITOR_INTERVAL_S)
+            try:
+                self._sweep_dead_driver_threads()
+            except Exception as e:
+                logger.error(f"[StrategyManager] 监护扫描失败: {e}")
+            try:
+                if obs_metrics.metrics_enabled():
+                    self._sample_process_resources()
+            except Exception as e:
+                logger.debug(f"[StrategyManager] 资源采样失败: {e}")
+
+    def _sweep_dead_driver_threads(self) -> None:
+        """清理「条目存在 + 线程已死 + 未请求停止 + 状态仍 running」的僵尸运行态。
+
+        正常路径（监督循环熔断 / stop_strategy / auto-recover 失败）都会显式
+        pop + 落状态；本扫描是防御性兜底，专门接住未来新增代码路径漏扔的意外
+        死亡。不满足四条件一律跳过（线程活着=运行中；stop_event 已设=停止
+        流程进行中，stop_strategy 的 join 会收口；状态非 running=已有人落账）。
+        """
+        from .state import strategy_registry
+
+        for worker_id, run in list(self._kernel_runs.items()):
+            thread = run.get("thread")
+            if thread is None or thread.is_alive():
+                continue
+            stop_event = run.get("stop_event")
+            if stop_event is not None and stop_event.is_set():
+                continue
+            runtime = strategy_registry.get(worker_id)
+            if runtime is None or runtime.status != "running":
+                continue
+            logger.error(
+                f"[StrategyManager] 监护扫描发现驱动线程已死但状态仍 running，兜底落 error: worker_id={worker_id}"
+            )
+            try:
+                obs_metrics.inc_pump_exception(worker_id, "run")
+            except Exception:
+                pass
+            self._mark_rl_live_error(worker_id, "驱动线程意外退出且未自愈（监护线程兜底清理）")
+            self._kernel_runs.pop(worker_id, None)
+
+    @staticmethod
+    def _sample_process_resources() -> None:
+        """进程资源采样写入指标（监护线程调用，metrics_enabled 已在调用方把关）。"""
+        import psutil
+
+        proc = psutil.Process()
+        # cpu_percent(None) 非阻塞：返回自上次调用以来的均值；首次调用返回 0，无碍
+        obs_metrics.observe_process_resources(
+            memory_bytes=proc.memory_info().rss,
+            cpu_percent=proc.cpu_percent(None),
+        )
 
     def _validate_worker_config(self, worker, db=None) -> None:
         """验证 worker 配置是否合法，不合法抛出 ValueError"""
@@ -1157,10 +1260,18 @@ class StrategyManager:
         trade_sync: Any | None = None,
         risk_enabled: bool = False,
     ) -> None:
-        """实盘驱动线程（RL / 规则 / LLM LiveDriver 共用）：connect → resume/start → 1s 轮询 tick。
+        """实盘驱动线程监督入口（RL / 规则 / LLM LiveDriver 共用）。
 
-        线程内没有调用方可接异常，连接失败统一降级为 worker error 状态
-        （registry + DB），线程自身退出；单次 tick 异常只记日志继续。
+        一轮 = _driver_live_thread_once（connect → resume/start → 1s 轮询 tick）。
+        三层容错：
+        - 轮内 connect 秒级快速重试（扛最常见的秒级网络抖动），全失败上抛；
+        - 监督层捕获任意阶段的异常逃逸：先判定是否恢复守卫拒绝（走 auto-recover
+          归档 fresh start，复用既有语义），否则退避后重跑整轮——Rust 侧 connect
+          有同 Driver 实例重入保护、resume 对账幂等，重入安全；
+        - 连续自愈失败达 _LIVE_SELFHEAL_STREAK_LIMIT 熔断，落 worker error 终态并
+          清运行态，防止持久故障下的无限重启循环。成功进入 tick 循环即清零连败。
+
+        线程只有两条退出路径：监督正常返回（用户停止）/ 熔断终态。
         trade_sync 非空时按窗口节流轮询交易所成交并落库，失败只记日志。
         risk_enabled 时按 DB 当日已实现盈亏回灌风控（每轮检查跨日清零）。
         execution_lock_enabled 开（P0-03，默认关）时按 10s 节拍争/续执行锁，
@@ -1171,37 +1282,117 @@ class StrategyManager:
         # 线程内日志统一 bind worker_id，经 log_utils 的 per-worker sink 分流到
         # logs/worker/worker_{id}.log + 内存环，供前端日志面板读取
         wlog = logger.bind(worker_id=worker_id)
-        journal = Path(journal_path)
-        try:
-            driver.connect()
-            if journal.is_file() and journal.stat().st_size > 0:
-                # 崩溃恢复：重演 journal + 对账，报告仅记日志
-                report = driver.resume(str(journal))
-                wlog.info(f"[StrategyManager] 实盘恢复完成: worker_id={worker_id}, report={report}")
-            else:
-                driver.start(str(journal))
-        except Exception as e:
-            # P-恢复：对账守卫拒绝（恢复守卫拒绝继续交易）走自动恢复——归档旧
-            # journal 并以交易所为准 fresh start；其余异常/总闸拒绝保持原失败路径
-            if not resume_auto_recovery.try_auto_recover(
-                worker_id,
-                str(e),
-                trade_sync,
-                wlog,
-                archive_fn=self.archive_journal_files,
-                journal_path=str(journal),
-            ):
-                wlog.error(
-                    f"[StrategyManager] 实盘连接/恢复失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}"
+        # 可变容器：once 成功进入 tick 循环时清零（熔断计数复位）
+        streak = {"count": 0}
+        while not stop_event.is_set():
+            try:
+                self._driver_live_thread_once(
+                    worker_id, driver, journal_path, stop_event, trade_sync, risk_enabled, streak
                 )
-                self._mark_rl_live_error(worker_id, f"实盘连接/恢复失败: {e}")
-                # 线程已死，原地清掉运行态，避免残留条目让后续 stop/restart 摸到僵尸驱动
-                self._kernel_runs.pop(worker_id, None)
+                return  # 正常退出：stop_event 置位让 tick 循环结束
+            except Exception as e:
+                # P-恢复：对账守卫拒绝（恢复守卫拒绝继续交易）走自动恢复——归档旧
+                # journal 并以交易所为准 fresh start；守卫拒绝不计连败（它是账务
+                # 一致性处置，不是连接故障）
+                if resume_auto_recovery.try_auto_recover(
+                    worker_id,
+                    str(e),
+                    trade_sync,
+                    wlog,
+                    archive_fn=self.archive_journal_files,
+                    journal_path=str(journal_path),
+                ):
+                    streak["count"] = 0
+                    wlog.warning(
+                        f"[StrategyManager] 自动恢复归档完成，5s 后以交易所为事实源重启整轮: worker_id={worker_id}"
+                    )
+                    if stop_event.wait(_LIVE_SELFHEAL_RESTART_DELAY_S):
+                        return
+                    continue
+                streak["count"] += 1
+                try:
+                    obs_metrics.inc_pump_exception(worker_id, "connect")
+                    obs_metrics.inc_self_heal(worker_id)
+                except Exception:
+                    pass
+                if streak["count"] >= _LIVE_SELFHEAL_STREAK_LIMIT:
+                    wlog.error(
+                        f"[StrategyManager] 实盘驱动线程自愈连续失败 {streak['count']} 轮，熔断停止重试: "
+                        f"worker_id={worker_id}, last_error={e}\n{traceback.format_exc()}"
+                    )
+                    self._mark_rl_live_error(worker_id, f"实盘连接/恢复连续 {streak['count']} 轮自愈失败，已熔断: {e}")
+                    # 线程已死，原地清掉运行态，避免残留条目让后续 stop/restart 摸到僵尸驱动
+                    self._kernel_runs.pop(worker_id, None)
+                    return
+                delay = min(_LIVE_SELFHEAL_BACKOFF_S * 2 ** (streak["count"] - 1), _LIVE_SELFHEAL_BACKOFF_CAP_S)
+                wlog.warning(
+                    f"[StrategyManager] 实盘驱动线程异常退出，自愈重启 "
+                    f"{streak['count']}/{_LIVE_SELFHEAL_STREAK_LIMIT}: worker_id={worker_id}, "
+                    f"error={e}，{delay:.0f}s 后重试"
+                )
+                # wait 而非 sleep：停止请求可立即打断退避，直接结束监督循环
+                if stop_event.wait(delay):
+                    return
+
+    def _driver_live_thread_once(
+        self,
+        worker_id: int,
+        driver: Any,
+        journal_path: str,
+        stop_event: threading.Event,
+        trade_sync: Any | None,
+        risk_enabled: bool,
+        streak: dict[str, int],
+    ) -> None:
+        """单轮驱动：connect（秒级快速重试）→ resume/start → setup → tick 循环。
+
+        任何阶段异常一律上抛监督层（_driver_live_thread_main）决策自愈或熔断，
+        本方法不再就地写终态——"一次连接失败即线程死亡"是本次修复前的生产行为，
+        已由监督层取代。
+        """
+        wlog = logger.bind(worker_id=worker_id)
+        journal = Path(journal_path)
+        # connect 快速重试：启动期网络抖动常在秒级恢复，监督层 30s 起步的慢退避
+        # 不适用于这个时间尺度；全失败再上抛，决策权交监督层
+        last_err: Exception | None = None
+        for attempt in range(1, _LIVE_CONNECT_ATTEMPTS + 1):
+            if stop_event.is_set():
                 return
-            if not self._restart_after_auto_recover(worker_id, driver, journal, wlog):
-                return
+            try:
+                driver.connect()
+                last_err = None
+                break
+            except Exception as e:
+                last_err = e
+                try:
+                    obs_metrics.inc_pump_exception(worker_id, "connect")
+                except Exception:
+                    pass
+                if attempt < _LIVE_CONNECT_ATTEMPTS:
+                    delay = _LIVE_CONNECT_BACKOFF_S * 2 ** (attempt - 1)
+                    wlog.warning(
+                        f"[StrategyManager] 实盘连接失败（{attempt}/{_LIVE_CONNECT_ATTEMPTS}）: "
+                        f"worker_id={worker_id}, error={e}，{delay:.0f}s 后重试"
+                    )
+                    if stop_event.wait(delay):
+                        return
+        if last_err is not None:
+            wlog.error(
+                f"[StrategyManager] 实盘连接连续 {_LIVE_CONNECT_ATTEMPTS} 次失败，上抛监督层: "
+                f"worker_id={worker_id}, error={last_err}"
+            )
+            raise last_err
+
+        if journal.is_file() and journal.stat().st_size > 0:
+            # 崩溃恢复：重演 journal + 对账，报告仅记日志
+            report = driver.resume(str(journal))
+            wlog.info(f"[StrategyManager] 实盘恢复完成: worker_id={worker_id}, report={report}")
+        else:
+            driver.start(str(journal))
 
         wlog.info(f"[StrategyManager] 实盘 tick 循环启动: worker_id={worker_id}")
+        # 成功进入 tick 循环 = 本轮自愈成功，清零监督层熔断连败计数
+        streak["count"] = 0
         # 启动观测（P0-01/P0-02）：孤立成交与同步游标 gap 只告警不阻断，放线程
         # 起步处是因为两者都需要 DB/网络而 start 路径不承受 IO；history 表此前
         # 无写入方，本处为首个写入方（old/new 均为当前运行态 running）。
@@ -1349,6 +1540,11 @@ class StrategyManager:
                 _tick_t0 = time.perf_counter()
                 driver.tick()
                 last_risk_reject = None
+                # 成功 tick 心跳（P1 监控）：Prometheus 侧据「长期不涨」判 worker 卡死
+                try:
+                    obs_metrics.set_pump_success(worker_id, "live")
+                except Exception:
+                    pass
             except Exception as e:
                 msg = str(e)
                 if msg.startswith("risk rejected: "):
@@ -1383,29 +1579,42 @@ class StrategyManager:
             # live 成交落库轮询按窗口节流，失败只记日志（同 snapshot：观测性不反噬交易循环）
             if trade_sync is not None and now_s - last_trade_sync >= LIVE_TRADE_SYNC_INTERVAL_S:
                 last_trade_sync = now_s
+                # 影子账本是成交/仓位 worker 归属的唯一锚点（P0-03 多 worker 共享
+                # 账户隔离）：sync_once 只落 fill_ids 命中的成交，sync_positions 以
+                # positions 净额为权威。snapshot 失败时整体跳过本轮且不推进任何
+                # 游标——宁可漏记一轮，也不把共享账户里别人的成交/仓位记到本 worker
                 try:
-                    inserted = trade_sync.sync_once()
+                    local_snap = driver.snapshot()
                 except Exception as e:
-                    inserted = 0
-                    # P2-01：同步失败计数（指标直方图挂了也不影响交易循环）
+                    local_snap = None
+                    wlog.warning(
+                        f"[StrategyManager] live 影子账本快照失败，本轮跳过成交/仓位同步: "
+                        f"worker_id={worker_id}, error={e}"
+                    )
+                if local_snap is not None:
                     try:
-                        obs_metrics.inc_sync_failure(worker_id, "live")
-                    except Exception:
-                        pass
-                    wlog.warning(f"[StrategyManager] live 成交落库轮询失败: worker_id={worker_id}, error={e}")
-                # 有新成交才查当日汇总：回灌是风控额度更新，不能靠旧值漂移
-                if inserted and pnl_feeder is not None:
-                    try:
-                        pnl_feeder.feed(trade_sync.daily_realized_pnl())
+                        inserted = trade_sync.sync_once(local_fill_ids=set(local_snap.get("fill_ids") or []))
                     except Exception as e:
-                        wlog.warning(f"[StrategyManager] live 当日盈亏回灌失败: worker_id={worker_id}, error={e}")
-                # live 持仓对账落库：交易所 fetch_positions 为权威源，幻影持仓
-                # （未配对 fill 净额推导）就此根治。失败只记日志（同 trade_sync：
-                # 观测性不反噬交易循环）
-                try:
-                    trade_sync.sync_positions()
-                except Exception as e:
-                    wlog.warning(f"[StrategyManager] live 持仓对账失败: worker_id={worker_id}, error={e}")
+                        inserted = 0
+                        # P2-01：同步失败计数（指标直方图挂了也不影响交易循环）
+                        try:
+                            obs_metrics.inc_sync_failure(worker_id, "live")
+                        except Exception:
+                            pass
+                        wlog.warning(f"[StrategyManager] live 成交落库轮询失败: worker_id={worker_id}, error={e}")
+                    # 有新成交才查当日汇总：回灌是风控额度更新，不能靠旧值漂移
+                    if inserted and pnl_feeder is not None:
+                        try:
+                            pnl_feeder.feed(trade_sync.daily_realized_pnl())
+                        except Exception as e:
+                            wlog.warning(f"[StrategyManager] live 当日盈亏回灌失败: worker_id={worker_id}, error={e}")
+                    # live 持仓对账落库：影子账本净额为权威源（账户级 fetch_positions
+                    # 降级为富化），幻影持仓与跨 worker 脏仓位就此根治。失败只记日志
+                    # （观测性不反噬交易循环）
+                    try:
+                        trade_sync.sync_positions(local_positions=dict(local_snap.get("positions") or {}))
+                    except Exception as e:
+                        wlog.warning(f"[StrategyManager] live 持仓对账失败: worker_id={worker_id}, error={e}")
             # 运行期周期对账（P1-02/P1-05，默认开）：本地影子账 vs 交易所三资，结果与
             # resume 对账落同一套报告文件并写入 worker_logs。fill 快照是覆盖型
             # 窗口，venue ⊇ local 永不产生 extra_fills 误报。失败只记日志
@@ -1606,14 +1815,27 @@ class StrategyManager:
         # 风控拒单（Rust 侧 "risk rejected: {reason}"）是设计内行为（拒开仓放减仓），
         # 按原因去重防逐 bar 刷屏；泵轮恢复后清空再触发才重记（同 live 泵）
         last_risk_reject: str | None = None
-        # 成交落库：内核 fill 只存 Rust 内存，泵轮后增量拉取落库（失败只记日志）
-        trade_sync = PaperTradeSync(worker_id)
+        # 成交落库：内核 fill 只存 Rust 内存，泵轮后增量拉取落库（失败只记日志）。
+        # 构造失败降级 None：paper 泵继续跑（演练循环不受落库通道故障拖累），
+        # sync_once 调用处对 None 短路——修前这里构造抛异常会连带线程死亡
+        try:
+            trade_sync: PaperTradeSync | None = PaperTradeSync(worker_id)
+        except Exception as e:
+            trade_sync = None
+            wlog.error(
+                f"[StrategyManager] PaperTradeSync 构造失败，paper 成交将不落库: worker_id={worker_id}, error={e}"
+            )
         while not stop_event.is_set():
             _round_t0 = time.perf_counter()
             try:
                 self._paper_pump_round(worker_id, driver, symbols, timeframe, seen_open_ms, limit, pnl_feeder, wlog)
                 limit = 2
                 last_risk_reject = None
+                # 成功泵轮心跳（P1 监控）：Prometheus 侧据「长期不涨」判 worker 卡死
+                try:
+                    obs_metrics.set_pump_success(worker_id, "paper")
+                except Exception:
+                    pass
             except Exception as e:
                 msg = str(e)
                 if msg.startswith("risk rejected: "):
@@ -1649,7 +1871,8 @@ class StrategyManager:
                 except Exception:
                     pass
             try:
-                trade_sync.sync_once(driver)
+                if trade_sync is not None:
+                    trade_sync.sync_once(driver)
             except Exception as e:
                 # P2-01：同步失败计数（指标挂了也不影响交易循环）
                 try:
@@ -1782,22 +2005,6 @@ class StrategyManager:
                 db.commit()
         except Exception as e:
             logger.error(f"[StrategyManager] RL 循环错误状态落库失败: worker_id={worker_id}, error={e}")
-
-    def _restart_after_auto_recover(self, worker_id: int, driver: Any, journal: Path, wlog: Any) -> bool:
-        """自动恢复后的 fresh start（journal 已归档，Rust 走 start+adopt 以
-        交易所持仓与现金重锚）。返回 False 表示重启失败已落 error，线程退出。"""
-        try:
-            driver.start(str(journal))
-        except Exception as e:
-            wlog.error(
-                f"[StrategyManager] 自动恢复后 fresh start 失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}"
-            )
-            self._mark_rl_live_error(worker_id, f"实盘自动恢复后启动失败: {e}")
-            self._kernel_runs.pop(worker_id, None)
-            return False
-        # 前端事件文案（spec §前端呈现）：per-worker 日志面板 + 错误日志通道可见
-        wlog.warning("[StrategyManager] 对账不一致，已归档并按交易所为准自动重建（fresh start adopt）")
-        return True
 
     def _rl_live_journal_path(self, worker_id: int) -> str:
         """RL 实盘 journal 文件路径：backend/data/rl_live/worker_{id}.jsonl。

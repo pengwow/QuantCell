@@ -47,6 +47,10 @@ def _patch_db(monkeypatch) -> None:
 
     monkeypatch.setattr("worker.strategy_manager.get_db_session", lambda: _FakeSession())
     monkeypatch.setattr("worker.crud.update_worker_status", lambda *args, **kwargs: None)
+    # per-worker 日志 sink / 错误日志通道同样进程内替换：不往真实 logs/worker/ 写文件，
+    # 也不污染开发机的 worker_8.log（修前测试会往真实日志目录喷 connect 失败记录）
+    monkeypatch.setattr("worker.strategy_manager.start_worker_log_sink", lambda *a, **k: None)
+    monkeypatch.setattr("worker.strategy_manager.append_worker_error_log", lambda *a, **k: None)
     # 构造入口在 start_crypto_live / start_rl_live 里，直接替换构造器返回 None
     # （业务语义：None = 同步器缺失，线程内跳过成交轮询，不阻断启动）
     monkeypatch.setattr(
@@ -155,12 +159,18 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
         strategy_registry.unregister(7)
 
 
-def test_start_crypto_live_connect_failure_degrades_to_error(monkeypatch, tmp_path):
-    """connect 抛异常时线程内降级为 worker error 状态（registry），不向外抛。"""
+def test_start_crypto_live_connect_failure_trips_breaker(monkeypatch, tmp_path):
+    """connect 持续失败：监督循环退避自愈到上限后熔断，终态 error + 运行态清空。
+
+    监督自愈语义（P0-2026-11-29）之后：一次 connect 失败不再立即终态（那是
+    生产行为），而是退避重试；持久故障由熔断兜底收敛到显式 error，不无限重启。
+    退避常量按用例缩短，真实等待压缩到百毫秒级。
+    """
     axon_quant = pytest.importorskip("axon_quant")
     if not hasattr(axon_quant, "worker"):
         pytest.skip("axon_quant.worker 不可用")
 
+    import worker.strategy_manager as sm
     from worker.state import StrategyRuntime, strategy_registry
     from worker.strategy_manager import StrategyManager
 
@@ -185,6 +195,11 @@ def test_start_crypto_live_connect_failure_degrades_to_error(monkeypatch, tmp_pa
     monkeypatch.setattr("credentials.service.CredentialsService", FakeCredentials)
     monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path))
     _patch_db(monkeypatch)
+    # 加速：connect 1 次即上抛，自愈 3 轮熔断，退避 20ms 起
+    monkeypatch.setattr(sm, "_LIVE_CONNECT_ATTEMPTS", 1)
+    monkeypatch.setattr(sm, "_LIVE_CONNECT_BACKOFF_S", 0.01)
+    monkeypatch.setattr(sm, "_LIVE_SELFHEAL_STREAK_LIMIT", 3)
+    monkeypatch.setattr(sm, "_LIVE_SELFHEAL_BACKOFF_S", 0.02)
 
     mgr = StrategyManager(max_workers=1)
     runtime = StrategyRuntime(worker_id=8, strategy_id=0, name="live-err-test", status="starting")
@@ -193,12 +208,13 @@ def test_start_crypto_live_connect_failure_degrades_to_error(monkeypatch, tmp_pa
         mgr.start_crypto_live(
             8, {"credentials_account": "acct-1"}, {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "swap"
         )
+        # 熔断前会经历 3 轮 connect 重试 + 2 次退避（0.02 + 0.04），远小于 10s
         deadline = time.time() + 10
-        while time.time() < deadline and runtime.status != "error":
-            time.sleep(0.05)
-        assert runtime.status == "error", "connect 失败必须降级为 error 状态"
+        while time.time() < deadline and 8 in mgr._kernel_runs:
+            time.sleep(0.02)
+        assert 8 not in mgr._kernel_runs, "熔断后必须清空运行态"
+        assert runtime.status == "error", "持久 connect 失败熔断后必须落 error 终态"
         assert "network down" in (runtime.error_message or "")
-        assert 8 not in mgr._kernel_runs, "驱动线程失败退出后不应残留运行态"
     finally:
         live = mgr._kernel_runs.pop(8, None)
         if live is not None:
