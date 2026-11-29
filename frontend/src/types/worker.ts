@@ -95,6 +95,9 @@ export interface StrategyInfo {
   updated_at?: string;
   /** 后端 /strategy/list 注入（Task 4）：策略是否声明 price_plan 方法 */
   has_price_plan?: boolean;
+  /** 决策能力：cascade_signal 类（源码 import decision_service）OR strategy_type==RL
+   * （启动链路硬编码 wrap_rl_predict 插桩）。显式 false 才隐藏决策 tab；缺失=显示 */
+  has_decision?: boolean;
 }
 
 // Worker基础信息

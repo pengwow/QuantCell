@@ -153,11 +153,15 @@ const WorkerDetail = () => {
   // 找到当前查看的 worker
   const currentWorker = workers.find((w) => w.id === parseInt(workerId || '0')) || null;
 
-  // 能力回退：策略无 price_plan（strategy_info.has_price_plan === false）而当前停在 plan
-  // tab 时，回退到默认 tab。照 handleTabChange 的 hash 口径（replaceState），避免 URL
-  // 残留该 worker 已不存在的 #plan。字段缺失（旧后端/registry 探测失败）不隐藏
+  // 能力回退：策略无 price_plan / 无 decision 而当前停在对应 tab 时，回退默认 tab。
+  // 照 handleTabChange 的 hash 口径（replaceState），避免 URL 残留该 worker 已不存在的 hash。
+  // 字段缺失（旧后端/registry 探测失败）不隐藏——只有显式 false 才回退
   useEffect(() => {
-    if (activeTab === 'plan' && currentWorker?.strategy_info?.has_price_plan === false) {
+    const info = currentWorker?.strategy_info;
+    if (
+      (activeTab === 'plan' && info?.has_price_plan === false) ||
+      (activeTab === 'decisions' && info?.has_decision === false)
+    ) {
       setActiveTab(DEFAULT_TAB);
       window.history.replaceState(null, '', `#${DEFAULT_TAB}`);
     }
@@ -270,11 +274,15 @@ const WorkerDetail = () => {
       label: t('trades'),
       children: <WorkerOrderTab workerId={currentWorker.id} active={activeTab === 'trades'} />,
     },
-    {
-      key: 'decisions',
-      label: t('decisions'),
-      children: <WorkerDecisionsTab workerId={currentWorker.id} active={activeTab === 'decisions'} />,
-    },
+    ...(currentWorker.strategy_info?.has_decision === false
+      ? []
+      : [
+          {
+            key: 'decisions',
+            label: t('decisions'),
+            children: <WorkerDecisionsTab workerId={currentWorker.id} active={activeTab === 'decisions'} />,
+          },
+        ]),
     {
       key: 'risk',
       label: t('risk_tab'),

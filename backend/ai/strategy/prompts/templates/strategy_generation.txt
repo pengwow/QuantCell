@@ -123,11 +123,39 @@ class {{strategy_name}}(BaseStrategy):
 - 可用构件（从 `strategy.price_plan` 导入）：`grid_plan` / `martingale_plan` / `linear_levels`，以及 `PricePlan` 结果模型（仅当平台公式覆盖不了需求时才自行拼装 levels）。
 - 信号型策略（趋势 / 动量 / 均值回归等）不需要实现该方法，忽略本节即可。
 
+#### 6. 决策层协议（可选：仅 LLM 两阶段决策策略实现）
+
+当用户需求是 **LLM 两阶段决策**（先方向判断再执行，如"先判断市场情绪再决定买/卖/hold"），需要显式 import `decision_service` 并在 `on_start` 里调用 `build_cascade_layer`，引擎据此自动装配决策录制层（平台详情页会显示「决策」tab 并记录每笔决策的 reasoning）：
+
+```python
+from strategy import Action, BaseStrategy, StrategyConfig, StrategyContext
+from strategy.decision_service import build_cascade_layer
+
+
+class {{strategy_name}}(BaseStrategy):
+    _cascade = None
+
+    def on_start(self, config: StrategyConfig):
+        # 构建两阶段 cascade 层：direction → execution
+        self._cascade = build_cascade_layer(
+            direction_model=config.params.get("direction_model", "deepseek"),
+            execution_model=config.params.get("execution_model", "deepseek"),
+        )
+
+    def on_bar(self, bar: dict, ctx: StrategyContext | None = None) -> Action:
+        assert self._cascade is not None
+        return self._cascade.decide(bar, ctx)
+```
+
+- **不实现就没有决策 tab**：如果策略源码没有 import `decision_service`，平台 AST 探测返回 `has_decision_layer=False`，详情页决策 tab 会被隐藏（纯规则 / 计划型 / RL 策略本来就没有决策录制，忽略本节即可）。
+- RL 训练产物的决策录制由启动链路硬编码插桩（`wrap_rl_predict`），不需要在策略源码里 import `decision_service`——但 AI 生成策略不会产生 RL 训练产物，故不在此覆盖。
+- 决策录制走独立 JSONL（`worker_{id}.jsonl`），不污染策略代码。
+
 ### 输出要求（严格）
 
 1. **只输出代码**：直接输出 Python 代码，不要解释，不要 markdown 代码块标记。
 2. **完整可运行**：代码必须是完整的、可运行的策略类。
-3. **导入完整**：一行 `from strategy import Action, BaseStrategy, StrategyConfig, StrategyContext` 即可（实现价格计划时另加一行 `from strategy.price_plan import ...`）。
+3. **导入完整**：一行 `from strategy import Action, BaseStrategy, StrategyConfig, StrategyContext` 即可；实现价格计划时另加一行 `from strategy.price_plan import ...`；实现决策层时另加一行 `from strategy.decision_service import build_cascade_layer`（详见协议 6）。
 4. **命名规范**：策略类名使用 PascalCase。
 5. **参数通过 config.params**：不要在 `__init__` 里直接接收策略参数。
 
