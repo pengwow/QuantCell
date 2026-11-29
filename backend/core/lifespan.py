@@ -15,6 +15,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 
 from collector.db import init_db
+from observability.memory_sentinel import memory_sentinel_loop
 from observability.metrics import inc_worker_restart
 from utils.logger import LogType, get_logger
 
@@ -431,6 +432,10 @@ async def lifespan(app: FastAPI):
     app.state.indicator_alert_task = asyncio.create_task(_indicator_alert_loop())
     logger.info("[Lifespan] 指标信号提醒评估循环已启动")
 
+    # 内存哨兵（2026-11-29 内存爆掉事故加固）：RSS 采样留证据，CRIT 时 WS 应急泄压
+    app.state.memory_sentinel_task = asyncio.create_task(memory_sentinel_loop())
+    logger.info("[Lifespan] 内存哨兵已启动")
+
     # 安装关停看门狗：链式包装 uvicorn 信号处理器，保证一次 Ctrl+C 即可有界退出
     # （uvicorn 默认会无限等待浏览器持有的 SSE/WebSocket 连接关闭）
     shutdown_watchdog = _ShutdownWatchdog(timeout=_stop_timeout(_LEGACY_WATCHDOG, shutdown_watchdog_timeout()))
@@ -584,6 +589,14 @@ async def lifespan(app: FastAPI):
             logger.info("[Lifespan] 已取消指标信号提醒评估循环")
     except Exception as e:
         logger.warning(f"[Lifespan] 取消指标提醒循环失败: {e}")
+
+    # 步骤 8.55: 取消内存哨兵
+    try:
+        if hasattr(app.state, "memory_sentinel_task") and not app.state.memory_sentinel_task.done():
+            app.state.memory_sentinel_task.cancel()
+            logger.info("[Lifespan] 已取消内存哨兵")
+    except Exception as e:
+        logger.warning(f"[Lifespan] 取消内存哨兵失败: {e}")
 
     # 步骤 8.6: 关闭多进程作业池（回测 / RL 训练 / HPO trial）
     # 必须在本函数末尾的 os._exit(0) 之前显式关闭：spawn worker 是独立子进程，

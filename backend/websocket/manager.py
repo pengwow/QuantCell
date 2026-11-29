@@ -59,6 +59,10 @@ class ConnectionManager:
         self.queue_maxsize: int = 1024
         # 消息处理任务
         self.processing_task: asyncio.Task | None = None
+        # 死连接巡检任务：半死 WS（对端半开、谢了 FIN 不走 close 握手）收不到任何
+        # 消息，process_messages 的"顺带巡检"在队列为空时永远轮不到它们，
+        # 广播会持续往死 socket 缓冲里灌水（2026-11-29 内存爆掉的主通道之一）
+        self.stale_evict_task: asyncio.Task | None = None
         # 消息批处理配置
         self.batch_size: int = 10  # 批处理大小
         self.batch_interval: float = 0.1  # 批处理间隔（秒）
@@ -78,6 +82,7 @@ class ConnectionManager:
             logger.info("消息队列已初始化")
 
         self.processing_task = asyncio.create_task(self.process_messages())
+        self.stale_evict_task = asyncio.create_task(self._stale_evictor_loop())
         logger.info("WebSocket连接管理器已启动")
 
     async def process_messages(self):
@@ -111,10 +116,6 @@ class ConnectionManager:
                     # 标记所有消息为已处理
                     for _ in messages_batch:
                         self.message_queue.task_done()
-
-                    # 顺带巡检死连接：超过心跳超时未响应的连接主动踢除，
-                    # 避免 TCP 半开连接永久占据广播列表
-                    await self._evict_stale_connections()
                 else:
                     await asyncio.sleep(0.01)  # 减少等待时间
             except asyncio.CancelledError:
@@ -155,6 +156,28 @@ class ConnectionManager:
 
     # ponytail: 90s 为协议 ping 间隔（30s）的 3 倍容错；更精确可改为指数退避探测
     _STALE_TIMEOUT_SECONDS = 90
+    # 死连接巡检周期：独立性优先于人盯的实时性，15s 足够
+    _STALE_SWEEP_INTERVAL = 15
+    # 单连接发送缓冲上限：uvicorn 的 asgi_send 直接 transport.write，无 drain
+    # 背压（2026-11-29 事故根因：depth 高频广播 + 半死连接 → 缓冲无界堆积 →
+    # RSS 15G → 全机换页假死）。送出前查挂起字节，超限断连让前端自愈重连。
+    # uvloop transport 默认高水位 64KB，8MB 足够容纳正常网络抖动。
+    _MAX_PENDING_BYTES = 8 * 1024 * 1024
+
+    async def _stale_evictor_loop(self):
+        """独立周期巡检死连接。
+
+        历史教训（2026-11-29）：原先只在 process_messages 收到消息后"顺带"巡检，
+        队列长期为空时半死连接永远得不到清理，广播持续往死 socket 灌水。
+        """
+        while True:
+            try:
+                await asyncio.sleep(self._STALE_SWEEP_INTERVAL)
+                await self._evict_stale_connections()
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error(f"死连接巡检异常: {e}")
 
     async def _evict_stale_connections(self):
         """踢除超时未心跳的死连接（TCP 半开/客户端假死）"""
@@ -170,10 +193,11 @@ class ConnectionManager:
 
     async def stop(self):
         """停止消息处理任务"""
-        if self.processing_task:
-            self.processing_task.cancel()
-            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(self.processing_task, timeout=2.0)
+        for task in (self.processing_task, self.stale_evict_task):
+            if task:
+                task.cancel()
+                with contextlib.suppress(TimeoutError, asyncio.CancelledError):
+                    await asyncio.wait_for(task, timeout=2.0)
 
         logger.info("WebSocket连接管理器已停止")
 
@@ -268,9 +292,13 @@ class ConnectionManager:
             client_id: 客户端ID
             topic: 主题名称
         """
+        # 幂等短路：重复订阅零成本跳过，不打日志、不发 ack。
+        # 前端全库不处理 subscribe_ack，重发只是白白灌事件循环。
+        if client_id in self.subscriptions.get(topic, set()):
+            return
+
         # ponytail: 不要在事件循环线程上做 dict 全表序列化 + 同步日志 IO
-        # uvloop 下 logger.debug 默认是阻塞 syscall，每条订阅两次全表 str(dict)
-        # 会让后续 HTTP 请求全部排队直到超时（2026-11-29 后端假活踩坑）
+        # uvloop 下 logger.debug 默认是阻塞 syscall，会让 HTTP 请求全部排队
         if topic not in self.subscriptions:
             self.subscriptions[topic] = set()
 
@@ -280,7 +308,7 @@ class ConnectionManager:
         if client_id in self.client_info:
             self.client_info[client_id]["topics"].add(topic)
 
-        logger.debug(f"subscribe: client={client_id} topic={topic} total_topics={len(self.subscriptions)}")
+        logger.debug(f"subscribe: client={client_id} topic={topic}")
 
         # 发送订阅确认
         await self.send_personal_message(
@@ -319,11 +347,26 @@ class ConnectionManager:
             client_id: 客户端ID
         """
         if client_id in self.active_connections:
+            ws = self.active_connections[client_id]
+            # 背压闸门：读 uvloop transport 挂起字节数（starlette WebSocket 不暴露
+            # transport，但 _send 是绑定方法，__self__ 即 uvicorn 协议实例）。
+            # 取不到 transport 时静默跳过检查——检查只是自保手段，不能挡发送。
+            send = getattr(ws, "_send", None)
+            transport = getattr(getattr(send, "__self__", None), "transport", None)
+            if transport is not None:
+                pending = transport.get_write_buffer_size()
+                if pending > self._MAX_PENDING_BYTES:
+                    logger.warning(
+                        f"客户端 {client_id} 发送缓冲堆积 {pending // 1024}KB 超过 "
+                        f"{self._MAX_PENDING_BYTES // 1024}KB，断连保命（前端会自动重连）"
+                    )
+                    await self.disconnect(client_id)
+                    return
             try:
                 # 单次序列化：DateTimeEncoder 处理完直接 send_text，
                 # 不再 dumps→loads→send_json 双重编码
                 payload = json.dumps(message, cls=DateTimeEncoder)
-                await self.active_connections[client_id].send_text(payload)
+                await ws.send_text(payload)
             except Exception as e:
                 logger.error(f"发送消息到客户端 {client_id} 失败: {e}")
                 # 尝试断开连接
@@ -353,6 +396,19 @@ class ConnectionManager:
                 # 使用 asyncio.gather 并发发送消息
                 tasks = [self.send_personal_message(message, client_id) for client_id in client_ids]
                 await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def emergency_drain(self):
+        """应急泄压：踢除全部连接并清空订阅（内存哨兵 CRIT 时调用）
+
+        背景（2026-11-29）：uvicorn WS send 无背压，半死连接 + 广播风暴把
+        进程 RSS 灌到 15G。主动断连让 uvloop 释放 socket 缓冲，比等 OOM 可靠；
+        前端有自动重连，健康连接会恢复，死连接由巡检挡在门外。
+        """
+        drained = list(self.active_connections.keys())
+        for cid in drained:
+            with contextlib.suppress(Exception):
+                await self.disconnect(cid)
+        logger.warning(f"应急泄压完成：踢除 {len(drained)} 个连接")
 
 
 # 创建全局连接管理器实例
