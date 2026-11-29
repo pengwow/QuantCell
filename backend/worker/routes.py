@@ -10,7 +10,7 @@ import contextlib
 import json
 import time
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from fastapi import (
     APIRouter,
@@ -23,6 +23,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from pydantic import BaseModel
 from sqlalchemy import func
 
 from config.capabilities import require_live_trading
@@ -358,6 +359,44 @@ async def get_pnl_overview(
             "prev_pnl_pct": round(prev_realized / capital * 100, 4) if capital > 0 else None,
         },
     )
+
+
+class RustLogLevelRequest(BaseModel):
+    """Rust 引擎日志级别切换请求体（Literal 兜死枚举，非法值 422）"""
+
+    level: Literal["error", "warn", "info", "debug"]
+
+
+@router.get(
+    "/rust-log-level",
+    response_model=schemas.ApiResponse,
+    summary="读取 Rust 引擎日志级别",
+)
+@handle_worker_exceptions("获取Rust日志级别")
+async def get_rust_log_level() -> schemas.ApiResponse:
+    """读取 axon 日志桥当前级别（进程级全局，重启回退 warn）"""
+    # 函数内 import：worker/__init__ 顺序加载 manager→routes→strategy_manager，
+    # routes 顶部反向 import 会撞上注册未完成的 worker 包形成导入环
+    from worker import strategy_manager as sm
+
+    return schemas.ApiResponse(code=0, message="success", data={"level": sm.get_rust_log_level()})
+
+
+@router.post(
+    "/rust-log-level",
+    response_model=schemas.ApiResponse,
+    summary="切换 Rust 引擎日志级别",
+    description="进程级全局生效（同时影响所有 live/paper worker 的 Rust 日志输出），后端重启后回退 warn",
+    dependencies=[Depends(require_permission(Permission.WORKER_WRITE))],
+)
+@handle_worker_exceptions("切换Rust日志级别")
+async def set_rust_log_level(req: RustLogLevelRequest) -> schemas.ApiResponse:
+    """动态切换 axon 日志桥级别，live/paper 排障用，O(1) 生效无需重启"""
+    # 函数内 import 原因同上（worker 包导入环）
+    from worker import strategy_manager as sm
+
+    level = sm.set_rust_log_level(req.level)
+    return schemas.ApiResponse(code=0, message="success", data={"level": level})
 
 
 @router.get(

@@ -2390,6 +2390,30 @@ class StrategyManager:
 worker_system = StrategyManager()
 
 
+# axon 日志桥当前级别的 Python 镜像（初始化为 WARN 与 Rust 侧默认一致）；
+# 仅经 set_rust_log_level 写入，GET 端点读这里，不需要 Rust 侧暴露 getter。
+# 进程级全局：影响本进程内所有 live/paper worker 的 Rust 日志输出
+_rust_log_level: str = "warn"
+
+_VALID_RUST_LEVELS = ("error", "warn", "info", "debug")
+
+
+def set_rust_log_level(level: str) -> str:
+    """切换 Rust 引擎日志级别（进程级全局，重启后端回退 warn）"""
+    global _rust_log_level
+    normalized = level.strip().lower()
+    if normalized not in _VALID_RUST_LEVELS:
+        raise ValueError(f"不支持的日志级别: {level}")
+    axon_worker.set_rust_log_level(normalized)
+    _rust_log_level = normalized
+    logger.warning(f"Rust 日志级别切换为 {normalized}（进程级生效，后端重启回退 warn）")
+    return normalized
+
+
+def get_rust_log_level() -> str:
+    return _rust_log_level
+
+
 def _register_to_state() -> None:
     """将实例注册到 state.py 的全局单例"""
     import worker.state as _state
