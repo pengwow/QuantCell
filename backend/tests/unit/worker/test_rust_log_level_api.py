@@ -29,22 +29,33 @@ def test_get_default_level(client):
     assert resp.json()["data"]["level"] in ("error", "warn", "info", "debug")
 
 
-def test_set_level_ok(client, monkeypatch):
+def test_set_levels_ok(client, monkeypatch):
     called = {}
 
-    def fake_set(level: str) -> str:
-        called["level"] = level
-        return level  # 与真实契约一致：返回归一化后的级别，端点据此回显 data
+    def fake_set_levels(levels: list[str]) -> str:
+        called["levels"] = levels
+        return max(levels, key=lambda lv: {"error": 0, "warn": 1, "info": 2, "debug": 3}[lv])
 
-    monkeypatch.setattr(sm, "set_rust_log_level", fake_set)
-    resp = client.post("/api/v1/workers/rust-log-level", json={"level": "info"})
+    monkeypatch.setattr(sm, "set_rust_log_levels", fake_set_levels)
+    resp = client.post("/api/v1/workers/rust-log-level", json={"levels": ["info", "error"]})
     assert resp.status_code == 200
     assert resp.json()["data"]["level"] == "info"
-    assert called["level"] == "info"
+    assert called["levels"] == ["info", "error"]
 
 
-def test_set_rejects_unknown_enum(client):
-    resp = client.post("/api/v1/workers/rust-log-level", json={"level": "verbose"})
+def test_set_levels_rejects_unknown_enum(client):
+    resp = client.post("/api/v1/workers/rust-log-level", json={"levels": ["verbose"]})
+    assert resp.status_code == 422
+
+
+def test_set_levels_rejects_empty_selection(client):
+    """空选集 422：min_length=1 拒绝，门限永远有定义（禁止清空的前端守卫兜底）"""
+    resp = client.post("/api/v1/workers/rust-log-level", json={"levels": []})
+    assert resp.status_code == 422
+
+
+def test_set_levels_rejects_missing_levels(client):
+    resp = client.post("/api/v1/workers/rust-log-level", json={"level": "info"})
     assert resp.status_code == 422
 
 

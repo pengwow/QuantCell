@@ -23,7 +23,7 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import func
 
 from config.capabilities import require_live_trading
@@ -362,9 +362,9 @@ async def get_pnl_overview(
 
 
 class RustLogLevelRequest(BaseModel):
-    """Rust 引擎日志级别切换请求体（Literal 兜死枚举，非法值 422）"""
+    """Rust 引擎日志级别切换请求体（多选集合，Literal 兜死枚举，min_length=1 拒绝空选）"""
 
-    level: Literal["error", "warn", "info", "debug"]
+    levels: list[Literal["error", "warn", "info", "debug"]] = Field(min_length=1)
 
 
 @router.get(
@@ -386,7 +386,7 @@ async def get_rust_log_level() -> schemas.ApiResponse:
     "/rust-log-level",
     response_model=schemas.ApiResponse,
     summary="切换 Rust 引擎日志级别",
-    description="进程级全局生效（同时影响所有 live/paper worker 的 Rust 日志输出），后端重启后回退 warn",
+    description="前端多选级别集合，后端聚合取最详细档作为 Rust 单门限；进程级全局生效（同时影响所有 live/paper worker 的 Rust 日志输出），后端重启后回退 warn",
     dependencies=[Depends(require_permission(Permission.WORKER_WRITE))],
 )
 @handle_worker_exceptions("切换Rust日志级别")
@@ -395,7 +395,7 @@ async def set_rust_log_level(req: RustLogLevelRequest) -> schemas.ApiResponse:
     # 函数内 import 原因同上（worker 包导入环）
     from worker import strategy_manager as sm
 
-    level = sm.set_rust_log_level(req.level)
+    level = sm.set_rust_log_levels(req.levels)
     return schemas.ApiResponse(code=0, message="success", data={"level": level})
 
 
