@@ -22,6 +22,7 @@
 | E3 | 选择一个模板创建策略 | 编辑器载入策略代码；右上保存可用（若执行写操作，用测试名如 `zz_test_doc` 并删除） | L2 |
 | E3a | 模板选择弹窗选 grid 模板，看参数表单 | 价格计划配置项完整渲染：lower / upper / levels / position_limit 四项（默认 60000 / 70000 / 20，与 `GET /api/v1/ai-models/strategy/templates` 该模板 `variables[]` 逐条一致）；填参创建后（用测试名并删除）`POST /strategy/upload` 落盘的 `params` 与表单填写一致，worker 页价格计划预览档位数 = levels+1（W32-W36） | L2 |
 | E3b | 同法选 martingale 模板 | direction 为下拉且 options 恰为 long/short/both；价格计划配置项齐全：direction / base_position / multiplier / max_multiplier / spacing_pct / spacing_multiplier / layer_count / take_profit_pct（默认 0.1 / 2.0 / 4.0 / 2.0 / 1.5 / 5 / 1.0）；**同名参数只渲染一次，不出现重复字段**（回归哨）；创建后 worker 页 plan 预览层价符合闭式公式（entry=100 → 100/98/95/90.5/83.75，满层仓位超上限出警告） | L2 |
+| E3c | 同法选 market_maker 模板，看参数表单 | 12 项参数齐全渲染（direction / half_spread_pct / quote_levels / level_step_pct / quote_size / position_limit / skew_factor / vol_window / vol_multiplier / slippage_pct / initial_inventory / daily_loss_limit_pct / daily_reset_bars，见 `/api/v1/ai-models/strategy/templates` 该模板 `variables[]`）；direction 为下拉且 options 恰为 both/short/long，其余为数值输入；**该模板无价格计划**（选后创建的 worker 详情页不出现价格计划 tab，仅出现于马丁/网格类）；创建后（用测试名并删除）`POST /strategy/upload` 落盘 `params` 与表单一致 | L2 |
 | E4a | 点"AI生成策略"，弹窗内输入"创建一个双均线策略"，发送 | — 若数据目录**已配 AI 提供商**：思维链步骤开始渲染，network 出现 `POST /api/v1/ai-models/strategy/generate`（SSE）即算过，**不等待生成完成**，点击停止/关闭弹窗 | L1 |
 | E4b | — 若**未配 AI 提供商**（400 分支） | 气泡出现**可读中文文案**（如"未配置默认AI模型"），绝不出现 `[object Object]` 或裸状态码 | L1 |
 | E5 | "优化当前代码"页签 | 输入框可切换，提交按钮可点击（不要求真实优化完成） | L2 |

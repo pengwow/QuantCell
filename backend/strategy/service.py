@@ -107,6 +107,20 @@ _PARAM_DESC_MAP: dict[str, str] = {
     "spacing_multiplier": "间距递增倍数：每层间距 = 上一层间距 × 该倍数",
     "layer_count": "计划总层数（含建仓层）",
     "take_profit_pct": "篮子止盈幅度（%）：加权均价上浮该百分比触发全平",
+    # —— 做市商参数（market_maker；direction 不在此列：该名被
+    #    grid/martingale 等多模板共用且语义各异，全局按名匹配会相互污染，
+    #    方向说明由 select options 与策略文档承载）——
+    "half_spread_pct": "基础半价差（%）：双边报价与中心的距离底值，随波动自动放大",
+    "quote_levels": "每侧挂单档位数",
+    "level_step_pct": "档间距（%）：相邻档位报价线的距离",
+    "quote_size": "单档挂单数量（占权益比），即单笔挂单限额",
+    "skew_factor": "库存偏移系数：持仓越满报价中心越向减仓方向偏移的强度",
+    "vol_window": "波动率窗口（bar 数）：ATR 统计窗口",
+    "vol_multiplier": "波动放大系数：半价差 × (1 + 该系数 × ATR%)",
+    "slippage_pct": "滑点控制（%）：并入报价带下限，并用于成交价估计",
+    "initial_inventory": "启动基准库存（占权益比）：自动初始开仓的目标仓位",
+    "daily_loss_limit_pct": "单日亏损熔断阈值（%权益），触发全平并停机；0=禁用",
+    "daily_reset_bars": "bar 无时间戳时的日窗口换算根数（如 1m bar 用 1440）",
 }
 
 
@@ -179,6 +193,26 @@ def _has_price_plan_method(path) -> bool:
         if isinstance(node, ast.ClassDef):
             for item in node.body:
                 if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "price_plan":
+                    return True
+    return False
+
+
+def _has_decision_layer(path) -> bool:
+    """AST 静态探测：策略源码显式 import 了 decision_service → 有 cascade 决策层装配需求。
+
+    注意：RL 策略的决策录制不是源码里写的（启动链路 strategy_manager 硬编码 wrap_rl_predict
+    插桩），strategy_type=='rl' 分支由上层合并入 has_decision 一并消费。
+    """
+    try:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    except OSError, SyntaxError, ValueError:
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module and "decision_service" in node.module:
+            return True
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if "decision_service" in alias.name:
                     return True
     return False
 
@@ -841,6 +875,12 @@ class StrategyService:
             "strategy_type": strategy_type,
             "strategy_class": strategy_class,
             "has_price_plan": _has_price_plan_method(self.strategy_dir / f"{name}.py"),
+            # has_decision：三种策略有决策录制——① cascade_signal 类（源码显式 import decision_service，
+            # AST 探测命中）；② RL 训练产物（strategy_type 枚举值为 StrategyType.RL，启动链路硬编码
+            # wrap_rl_predict 插桩）；③ 用户自定义规则策略若自行调用 decision_service.build_cascade_layer
+            # 也会被探测命中；其余纯规则策略（grid / dual_ma / martingale 等）无决策 tab。
+            # registry 层只探测源码 import，RL 分支在 worker/routes 组装 strategy_info 时补上
+            "has_decision_layer": _has_decision_layer(self.strategy_dir / f"{name}.py"),
         }
 
     @staticmethod

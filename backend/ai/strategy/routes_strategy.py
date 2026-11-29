@@ -770,6 +770,7 @@ _TEMPLATE_META: dict[str, dict[str, Any]] = {
     "sma_crossover": {"name": "SMA 交叉", "category": "trend_following", "tags": ["SMA", "金叉死叉"]},
     "factor_timing": {"name": "因子择时", "category": "factor", "tags": ["因子", "择时"]},
     "martingale": {"name": "马丁格尔", "category": "martingale", "tags": ["马丁", "加仓", "做多做空"]},
+    "market_maker": {"name": "做市商", "category": "market_making", "tags": ["做市", "双边报价", "网格挂单"]},
     "llm_signal": {"name": "LLM 信号策略", "category": "ai", "tags": ["LLM", "AI"]},
 }
 
