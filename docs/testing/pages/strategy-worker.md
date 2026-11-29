@@ -27,7 +27,7 @@
 | W13 | 详情页切到「风控」页签 | 「风控状态」「风控参数」两张 `.qc-card` 可见；「风控状态」右上角来源为语义 chip（人工管控=info 蓝、继承策略参数=quiet 灰），无彩色 Tag；「风控参数」卡头为盾形图标（非 emoji），启用时带 ok chip「风控管控已启用」；未配风控时分别显示「风控未装配：策略参数未配置 risk，且无人工管控」与「继承策略参数配置」；`GET /api/v1/workers/<id>/risk-status` 与 `GET /api/v1/workers/<id>/risk-control` 均 200（激活期 30 秒轮询属预期） | L2 |
 | W14 | 详情页切到「参数」页签 | 「策略参数」卡可见；无可配置参数时显示「该策略没有可配置参数」；worker 存在按标的参数覆盖（`config.strategy_params_by_symbol` 非空）时，卡下方出现「覆盖参数」只读卡，逐标的列出覆盖键值（`BTC/USDT：{"lower": …}` 形态）；`GET /api/v1/workers/<id>/strategy/parameters` 与 `GET /api/v1/workers/<id>/strategy/param-overrides` 均 200（worker 带策略元信息时另显示「策略信息」卡） | L2 |
 | W15 | 详情页切到「日志」页签 | 「实时日志」区与「最近对账」卡同屏；无对账数据时显示「暂无对账记录（resume 或运行期对账后展示）」；`GET /api/v1/workers/<id>/logs/recent` 与 `GET /api/v1/workers/<id>/reconciliation/summary` 均 200 | L2（外部依赖：SSE 日志流按需） |
-| W15a | 详情页「日志」页签控制行（级别筛选右侧）的「Rust」前缀引擎级别下拉 | 下拉默认 warn，四档 error/warn/info/debug；切到「info」→ 提示成功且下拉值以后端返回为准回填，`POST /api/v1/workers/rust-log-level` 与 `GET /api/v1/workers/rust-log-level` 均 200 且 GET 读到 info；后端日志出现「Rust 日志级别切换为 info」warning；再切回 warn 可恢复；**进程级全局**：重开日志弹窗/其他 worker 日志面板挂载后读到同一值；后端进程重启后再进页面读回 warn（会话态，不落盘） | L2 |
+| W15a | 详情页「日志」页签控制行的级别多选 | 多选默认全选四档；尝试清空被受控回滚（至少保留一档）；改选如 {INFO, ERROR} → 提示「Rust 引擎日志门限已生效: info」，`POST {levels:[...]}` 与 `GET /api/v1/workers/rust-log-level` 均 200 且 GET 读到聚合门限 info（取最详细档）；**进程级全局**：其他 worker 日志面板生效同一门限；后端进程重启后多选复位全选（页面态）、Rust 门限回退 warn（会话态，不落盘） | L2 |
 | W16 | 点「分享」 | 弹窗标题为「分享策略：<worker 名>」；**不要点「生成链接」**（会真实落库生成分享 token） | L2（只读断言） |
 | W17 | 悬浮/查看「归档重锚」按钮 | 非 stopped/error 状态下按钮不可点；交易模式为「本地模拟」(paper) 时悬浮提示「paper 模拟盘不产生 journal 文件，启动即全新开始，无需归档」 | L2（只读断言） |
 | W18 | 打开 `/strategy-worker/<id>#performance` | 提示「该视图已合并到 总览」，随后 hash 变为 `#overview` 且「总览」页签激活（旧分享链接兼容） | L2 |
