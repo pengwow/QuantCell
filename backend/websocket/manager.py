@@ -268,12 +268,11 @@ class ConnectionManager:
             client_id: 客户端ID
             topic: 主题名称
         """
-        logger.debug(f"订阅方法被调用: client_id={client_id}, topic={topic}, manager_id={id(self)}")
-        logger.debug(f"订阅前状态: subscriptions={dict((k, list(v)) for k, v in self.subscriptions.items())}")
-
+        # ponytail: 不要在事件循环线程上做 dict 全表序列化 + 同步日志 IO
+        # uvloop 下 logger.debug 默认是阻塞 syscall，每条订阅两次全表 str(dict)
+        # 会让后续 HTTP 请求全部排队直到超时（2026-11-29 后端假活踩坑）
         if topic not in self.subscriptions:
             self.subscriptions[topic] = set()
-            logger.debug(f"创建新主题: {topic}")
 
         self.subscriptions[topic].add(client_id)
 
@@ -281,8 +280,7 @@ class ConnectionManager:
         if client_id in self.client_info:
             self.client_info[client_id]["topics"].add(topic)
 
-        logger.debug(f"客户端 {client_id} 订阅了主题 {topic}")
-        logger.debug(f"订阅后状态: subscriptions={dict((k, list(v)) for k, v in self.subscriptions.items())}")
+        logger.debug(f"subscribe: client={client_id} topic={topic} total_topics={len(self.subscriptions)}")
 
         # 发送订阅确认
         await self.send_personal_message(

@@ -55,8 +55,7 @@ async def websocket_endpoint(
 
     # 处理连接
     client_id = await manager.connect(websocket, client_id, topic_set)
-    logger.debug(f"WebSocket连接已建立: client_id={client_id}")
-    logger.debug(f"当前所有订阅: {dict((k, list(v)) for k, v in manager.subscriptions.items())}")
+    logger.debug(f"WebSocket连接已建立: client_id={client_id}, topics={len(topic_set)}")
 
     try:
         while True:
