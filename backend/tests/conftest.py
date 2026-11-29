@@ -86,7 +86,7 @@ def _isolate_worker_log_files(monkeypatch, tmp_path):
 
     worker/log_utils.py 把 worker_{id}.log 路径按 __file__ 写死在 backend/logs/worker/，
     而 pytest 与 uvicorn 同根运行：凡走驱动线程起停的测试（如 test_rule_live_driver
-    以 worker_id=7 起线程），都会把「实盘 tick 循环启动 / snapshot 推送失败 /
+    以 worker_id=7 起线程），都会把「testnet tick 循环启动 / snapshot 推送失败 /
     策略已停止」等假记录追加进生产日志——2026-10-28 起在 worker_7.log 累积了上千行
     测试噪音，前端日志面板看起来像 worker 一直在启动失败，还曾把 FakeLiveDriver
     报错误判成线上故障。monkeypatch 路径函数统一重定向根治；驱动线程若在测试结束后

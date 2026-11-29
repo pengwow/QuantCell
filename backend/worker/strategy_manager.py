@@ -740,7 +740,7 @@ class StrategyManager:
                 trading_config.get("market_type", "spot"),
             )
             await self._finalize_start(worker_id, runtime, db)
-            logger.info(f"[StrategyManager] 规则/LLM 实盘循环已启动: worker_id={worker_id}")
+            logger.info(f"[StrategyManager] 规则/LLM testnet 驱动循环已启动: worker_id={worker_id}")
             return True
 
         # 规则/LLM paper 演练统一挂 PaperDriver（testnet 公共行情 + 内置撮合，
@@ -1317,16 +1317,18 @@ class StrategyManager:
                     pass
                 if streak["count"] >= _LIVE_SELFHEAL_STREAK_LIMIT:
                     wlog.error(
-                        f"[StrategyManager] 实盘驱动线程自愈连续失败 {streak['count']} 轮，熔断停止重试: "
+                        f"[StrategyManager] testnet 驱动线程自愈连续失败 {streak['count']} 轮，熔断停止重试: "
                         f"worker_id={worker_id}, last_error={e}\n{traceback.format_exc()}"
                     )
-                    self._mark_rl_live_error(worker_id, f"实盘连接/恢复连续 {streak['count']} 轮自愈失败，已熔断: {e}")
+                    self._mark_rl_live_error(
+                        worker_id, f"testnet 连接/恢复连续 {streak['count']} 轮自愈失败，已熔断: {e}"
+                    )
                     # 线程已死，原地清掉运行态，避免残留条目让后续 stop/restart 摸到僵尸驱动
                     self._kernel_runs.pop(worker_id, None)
                     return
                 delay = min(_LIVE_SELFHEAL_BACKOFF_S * 2 ** (streak["count"] - 1), _LIVE_SELFHEAL_BACKOFF_CAP_S)
                 wlog.warning(
-                    f"[StrategyManager] 实盘驱动线程异常退出，自愈重启 "
+                    f"[StrategyManager] testnet 驱动线程异常退出，自愈重启 "
                     f"{streak['count']}/{_LIVE_SELFHEAL_STREAK_LIMIT}: worker_id={worker_id}, "
                     f"error={e}，{delay:.0f}s 后重试"
                 )
@@ -1371,14 +1373,14 @@ class StrategyManager:
                 if attempt < _LIVE_CONNECT_ATTEMPTS:
                     delay = _LIVE_CONNECT_BACKOFF_S * 2 ** (attempt - 1)
                     wlog.warning(
-                        f"[StrategyManager] 实盘连接失败（{attempt}/{_LIVE_CONNECT_ATTEMPTS}）: "
+                        f"[StrategyManager] testnet 连接失败（{attempt}/{_LIVE_CONNECT_ATTEMPTS}）: "
                         f"worker_id={worker_id}, error={e}，{delay:.0f}s 后重试"
                     )
                     if stop_event.wait(delay):
                         return
         if last_err is not None:
             wlog.error(
-                f"[StrategyManager] 实盘连接连续 {_LIVE_CONNECT_ATTEMPTS} 次失败，上抛监督层: "
+                f"[StrategyManager] testnet 连接连续 {_LIVE_CONNECT_ATTEMPTS} 次失败，上抛监督层: "
                 f"worker_id={worker_id}, error={last_err}"
             )
             raise last_err
@@ -1386,11 +1388,11 @@ class StrategyManager:
         if journal.is_file() and journal.stat().st_size > 0:
             # 崩溃恢复：重演 journal + 对账，报告仅记日志
             report = driver.resume(str(journal))
-            wlog.info(f"[StrategyManager] 实盘恢复完成: worker_id={worker_id}, report={report}")
+            wlog.info(f"[StrategyManager] testnet 崩溃恢复完成: worker_id={worker_id}, report={report}")
         else:
             driver.start(str(journal))
 
-        wlog.info(f"[StrategyManager] 实盘 tick 循环启动: worker_id={worker_id}")
+        wlog.info(f"[StrategyManager] testnet tick 循环启动: worker_id={worker_id}")
         # 成功进入 tick 循环 = 本轮自愈成功，清零监督层熔断连败计数
         streak["count"] = 0
         # 启动观测（P0-01/P0-02）：孤立成交与同步游标 gap 只告警不阻断，放线程
@@ -1556,7 +1558,7 @@ class StrategyManager:
                         )
                 else:
                     last_risk_reject = None
-                    wlog.error(f"[StrategyManager] 实盘 tick 异常: worker_id={worker_id}, error={e}")
+                    wlog.error(f"[StrategyManager] testnet tick 异常: worker_id={worker_id}, error={e}")
             finally:
                 # P2-01：live tick 节拍耗时（轮询延迟指标）；观测路径异常不影响交易循环
                 try:
@@ -1661,7 +1663,7 @@ class StrategyManager:
             # wait 而非 sleep：stop 可即时唤醒
             stop_event.wait(_LIVE_TICK_INTERVAL_S)
 
-        wlog.info(f"[StrategyManager] 实盘 tick 循环退出: worker_id={worker_id}")
+        wlog.info(f"[StrategyManager] testnet tick 循环退出: worker_id={worker_id}")
 
         # 正常退出（stop_strategy 的 join 等待期间到达）让出执行锁；kill -9 到不了
         # 这里，残留锁靠 TTL 过期换主自愈。release 幂等且非持锁方无副作用
