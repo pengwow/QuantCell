@@ -243,6 +243,26 @@ export const clearWorkerLogs = (workerId: number): Promise<unknown> => {
 };
 
 /**
+ * Rust 引擎日志级别（进程级全局，live/paper 排障用）
+ */
+export type RustLogLevel = 'error' | 'warn' | 'info' | 'debug';
+
+/**
+ * 读取 Rust 引擎日志级别
+ */
+export const getRustLogLevel = (): Promise<{ level: RustLogLevel }> => {
+  return apiRequest.get('/workers/rust-log-level');
+};
+
+/**
+ * 切换 Rust 引擎日志级别（进程级全局生效，影响所有 live/paper worker，后端重启回退 warn）
+ * @param level 目标级别
+ */
+export const setRustLogLevel = (level: RustLogLevel): Promise<{ level: RustLogLevel }> => {
+  return apiRequest.post('/workers/rust-log-level', { level });
+};
+
+/**
  * 获取 Worker 交易记录
  * @param workerId Worker ID
  * @param params 查询参数
@@ -951,6 +971,8 @@ export const workerApi = {
   getMetricsHistory,
   getWorkerLogs,
   clearWorkerLogs,
+  getRustLogLevel,
+  setRustLogLevel,
   getWorkerTrades,
 
   // Strategy
