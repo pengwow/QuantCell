@@ -101,23 +101,6 @@
   margin-bottom: 12px;
 }
 
-/* 回放时间胶囊（mono 值 + bd 边） */
-.bt-timebox {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 12px;
-  border: 1px solid var(--qc-border);
-  border-radius: 6px;
-  background: var(--qc-surface);
-}
-
-/* 主播放钮光环：primary tint，不写死色值。
-   双类提升特异性：antd .ant-btn-primary 的默认 box-shadow 同权重但注入更晚 */
-.ant-btn.bt-play-glow {
-  box-shadow: 0 2px 8px color-mix(in srgb, var(--qc-primary) 35%, transparent);
-}
-
 /* ========================================
    回测配置页（/backtest/config）—— design-spec §5 page-head / §6.3 卡片 /
    §6.9 segmented / demo #view-backtest-config (bc-grid / mfield / m2col / mHint)
