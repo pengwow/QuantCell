@@ -157,7 +157,8 @@ def notify_task_event(
         # 四域统一默认：named 模板，用户输入 name 原样透传（不翻译），name 缺省用 task_id
         display = {"key": f"notifications.{task_type}.detail.named", "params": {"name": name or task_id}}
         if error:
-            display["params"]["error"] = error
+            # 与下方 content 的截断对齐，防长堆栈刷屏收件箱 JSON 列与 WS payload
+            display["params"]["error"] = error[:500]
 
     display_name = name or task_id
     content = display_name

@@ -128,6 +128,14 @@ class TestNotifyTaskEvent:
         item = list_inbox_notifications(limit=10, db_session=db_session)["items"][0]
         assert item["display"] == {"key": "notifications.research.detail.named", "params": {"name": "42"}}
 
+    def test_error_truncated_in_display_params(self, patched_sessions, db_session):
+        """失败通知的 error 进 display.params 时与 content 同步截断 500 字"""
+        long_error = "x" * 800
+        task_notices.notify_task_event("backtest", "b-10", task_notices.TASK_STATUS_FAILED, name="n", error=long_error)
+        item = list_inbox_notifications(limit=10, db_session=db_session)["items"][0]
+        assert item["content"].split("\n", 1)[1] == "x" * 500
+        assert item["display"]["params"]["error"] == "x" * 500
+
 
 class TestDispatch:
     """实时投递调度：无 loop 静默降级 / 绑定 loop 后经 WebSocketChannel 到 broadcast"""
