@@ -1,28 +1,24 @@
-import { useQuantColors } from '@/utils/colors';
 /**
  * 回测回放页面组件
  * 功能：回放回测过程，展示K线图表和交易信号
  */
-import { useState, useEffect, useRef, useMemo } from 'react';
+import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useParams, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { useTheme } from 'ahooks';
 import {
   Card,
-  Button,
   Select,
-  Slider,
   Space,
-  Row,
-  Col,
   Spin,
   Alert,
   App,
-  Divider,
   Tooltip,
   Segmented,
   Switch,
 } from 'antd';
+import { StockOutlined, GlobalOutlined } from '@ant-design/icons';
+import { registerLocale } from 'klinecharts';
+import type { KLineData } from 'klinecharts';
 import TradeTable, { type Trade as TradeTableTrade } from '../../components/TradeTable';
 import { usePricePlan } from '../../hooks/usePricePlan';
 import {
@@ -30,21 +26,12 @@ import {
   clearPricePlanOverlays,
   planToOverlayLevels,
 } from '../../components/chart/pricePlanOverlays';
-// registerSignalTagOverlay：signalTag 模板注册在 ChartShell 模块里（全局注册表），回放页需自行注册
-import { registerSignalTagOverlay } from '../../components/chart/ChartShell';
-import {
-  CaretRightOutlined,
-  PauseOutlined,
-  FastForwardOutlined,
-  StopOutlined,
-  StepForwardOutlined,
-  ClockCircleOutlined,
-  StockOutlined,
-  GlobalOutlined,
-} from '@ant-design/icons';
-import { init, dispose, registerLocale, registerOverlay } from 'klinecharts';
-import type { Chart, DataLoaderGetBarsParams, KLineData, PeriodType } from 'klinecharts';
-import jsonAnnotation from '../../utils/klineAnnotations';
+import ChartShell from '../../components/chart/ChartShell';
+import type { ChartShellHandle } from '../../components/chart/ChartShell';
+import type { FillPoint } from '../../components/chart/orderbook/fillMarkers';
+import ReplayControlBar from '@/components/replay/ReplayControlBar';
+import { useReplayClock } from '@/hooks/useReplayClock';
+import { feedReplayChart } from '@/utils/feedReplayChart';
 import { backtestApi } from '../../api';
 import type { ReplayData, ReplayKline, SymbolInfo } from '../../types/backtest';
 import { buildLeverageMap } from '../../types/backtest';
@@ -56,21 +43,8 @@ import './backtest.css';
 import PageContainer from '@/components/PageContainer';
 import { usePageBack } from '@/hooks/usePageBack';
 import { setPageTitle } from '@/utils/pageTitle';
-import { getPalette } from '@/theme';
 
 const { Option } = Select;
-
-// 与全局视角统一的速度枚举：覆盖 1x~128x
-const SPEED_OPTIONS = [
-  { label: '1x', value: 1 },
-  { label: '2x', value: 2 },
-  { label: '4x', value: 4 },
-  { label: '8x', value: 8 },
-  { label: '16x', value: 16 },
-  { label: '32x', value: 32 },
-  { label: '64x', value: 64 },
-  { label: '128x', value: 128 },
-];
 
 // Segmented 视角切换图标放模块级，文案经 i18n 在组件内组装并 useMemo 保引用稳定——
 // 避免每次 render 新引用触发 antd 内部 rebuild
@@ -78,35 +52,6 @@ const SPEED_OPTIONS = [
 const VIEW_MODE_ICONS = {
   symbol: <StockOutlined />,
   portfolio: <GlobalOutlined />,
-};
-
-/**
- * 格式化时间戳为可读的日期时间字符串
- */
-const formatTimestamp = (timestamp: number | string): string => {
-  if (!timestamp) return '';
-
-  const ts = typeof timestamp === 'string' ? parseInt(timestamp) : timestamp;
-  if (isNaN(ts)) return '';
-
-  const date = new Date(ts);
-  return date.toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-};
-
-/**
- * 格式化时间为 mm:ss
- */
-const formatTime = (seconds: number): string => {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
 };
 
 /**
@@ -122,33 +67,6 @@ const toChartKlines = (klines: ReplayKline[]): KLineData[] =>
     volume: Number(k.volume) || 0,
   }));
 
-/**
- * 解析周期字符串为klinecharts需要的格式
- */
-const parseInterval = (interval: string): { span: number; type: PeriodType } => {
-  const match = interval.match(/\d+/);
-  const span = match ? parseInt(match[0]) : 1;
-  const unit = interval.replace(/\d+/, '');
-
-  switch (unit.toLowerCase()) {
-    case 'm':
-      return { span, type: 'minute' as const };
-    case 'h':
-      return { span, type: 'hour' as const };
-    case 'd':
-      return { span, type: 'day' as const };
-    case 'w':
-      return { span, type: 'week' as const };
-    case 'mo':
-    case 'mth':
-      return { span, type: 'month' as const };
-    case 'y':
-      return { span, type: 'year' as const };
-    default:
-      return { span: 15, type: 'minute' as const };
-  }
-};
-
 const BacktestReplay = () => {
   const { backtestId } = useParams<{ backtestId: string }>();
   // 详情页跳转可携带 ?symbol= 指定初始品种
@@ -158,12 +76,6 @@ const BacktestReplay = () => {
   const { message } = App.useApp();
   // 统一返回逻辑：returnUrl 优先（保留列表筛选状态），否则历史返回
   const handleBack = usePageBack();
-
-  // 获取主题
-  const { theme } = useTheme({ localStorageKey: "quantcell-ui-theme" });
-  const isDark = theme === 'dark';
-  // 买卖标记色画进 klinecharts（canvas），必须是可解析色值，用 hook 拿当前主题真实色
-  const quant = useQuantColors();
 
   // 设置页面标题
   useEffect(() => {
@@ -180,11 +92,23 @@ const BacktestReplay = () => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
   const [loadingSymbols, setLoadingSymbols] = useState<boolean>(false);
 
-  // 播放控制状态
-  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  // 推进回调 ref：rAF 引擎要求 onAdvance 引用稳定，实际逻辑每渲染更新
+  const advanceRef = useRef<(n: number) => void>(() => {});
+  const handleAdvance = useCallback((n: number) => {
+    setCurrentIndex((prev) => {
+      const max = (replayData?.klines?.length || 1) - 1;
+      return Math.min(prev + n, max);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  advanceRef.current = handleAdvance;
+
+  // 播放控制状态：useReplayClock 提供 isPlaying/speed；进度仍为 currentIndex
   const [currentIndex, setCurrentIndex] = useState<number>(0);
-  const [playSpeed, setPlaySpeed] = useState<number>(1);
-  const [elapsedTime, setElapsedTime] = useState<number>(0);
+  const { isPlaying, speed, play, pause, setSpeed } = useReplayClock({
+    baseIntervalMs: 500,
+    onAdvance: (n) => advanceRef.current(n),
+  });
 
   // 视角：多品种回测默认进入全局（组合）视角，单品种只有品种视角
   const [viewMode, setViewMode] = useState<'symbol' | 'portfolio'>('symbol');
@@ -212,11 +136,8 @@ const BacktestReplay = () => {
     return () => clearTimeout(t);
   }, [viewMode]);
 
-  // 图表引用
-  const chartRef = useRef<HTMLDivElement>(null);
-  const chartInstance = useRef<Chart | null>(null);
-  const playTimerRef = useRef<number | null>(null);
-  const elapsedTimerRef = useRef<number | null>(null);
+  // 图表引用：宿主组件句柄（init/dispose 生命周期由 ChartShell 自管）
+  const shellRef = useRef<ChartShellHandle>(null);
 
   // ===== 价格计划对照（spec ④）：叠加计划档位线（signalTag, source='pricePlan'），
   // 与回放 fills 标记（jsonAnnotation）同图对照。开关默认关，不新增请求直到用户打开 =====
@@ -235,8 +156,40 @@ const BacktestReplay = () => {
     refPrice: planRefPrice,
   });
 
+  // 播到最后一根自动暂停（原 playTimer updater 内 handlePause 的等价语义）
   useEffect(() => {
-    const chart = chartInstance.current;
+    const total = replayData?.klines?.length || 0;
+    if (isPlaying && total > 0 && currentIndex >= total - 1) {
+      pause();
+    }
+  }, [isPlaying, currentIndex, replayData, pause]);
+
+  // B/S 简洁成交标记（决策②）：round-trip 契约 trades 为秒级 timestamp、
+  // entry_side 为开仓方向。只画 entry 侧标记，转毫秒后交给 ChartShell 的
+  // backtestFills 通道（幂等先清后加）。ponytail: 128x 下逐 bar 全量 filter，
+  // 交易数上千时可改二分；当前量级不做
+  const currentMs = Number(replayData?.klines?.[currentIndex]?.timestamp) || 0;
+  const fillPoints = useMemo<FillPoint[]>(
+    () =>
+      (replayData?.trades ?? [])
+        .filter((trade) => trade.timestamp * 1000 <= currentMs)
+        .map((trade) => ({
+          timestamp: trade.timestamp * 1000,
+          side: (trade.entry_side === 'buy' ? 'buy' : 'sell') as 'buy' | 'sell',
+          price: Number(trade.entry_price) || 0,
+          quantity: Number(trade.quantity) || 0,
+          source: 'backtest' as const,
+        })),
+    [replayData, currentMs]
+  );
+
+  // 回放 K 线频率（唯一项→周期栏只显示、不可切换，决策③）；命名用 interval：
+  // vocab-lint 门禁对 K 线频率语境禁用独立词 period（canonical 词即 interval）
+  const interval = replayData?.interval || '15m';
+  const periodItems = useMemo(() => [{ label: interval, value: interval }], [interval]);
+
+  useEffect(() => {
+    const chart = shellRef.current?.getChart();
     if (!chart) return;
     if (viewMode !== 'symbol' || !planOn) {
       clearPricePlanOverlays(chart);
@@ -244,7 +197,7 @@ const BacktestReplay = () => {
     }
     // 端点铺满回放区间（toChartKlines 已把 klines 统一为 KLineData 形状）
     drawPricePlanOverlays(chart, planToOverlayLevels(planPreview), toChartKlines(replayData?.klines ?? []));
-    // 依赖 viewMode：全局视角下无计划线（jsonAnnotation 只在 symbol 视角画），切回即恢复
+    // 依赖 viewMode：全局视角下无计划线（B/S 标记只在 symbol 视角喂），切回即恢复
   }, [viewMode, planOn, planPreview, replayData]);
 
   // 注册语言包（文案经 i18n 求值，语言切换时重新注册；图表 locale 名保持 'zh-CN' 不变）
@@ -368,280 +321,60 @@ const BacktestReplay = () => {
    */
   const handleSymbolChange = (value: string) => {
     setSelectedSymbol(value);
-    handleStop();
+    handleReset();
     loadReplayData(value);
   };
 
-  /**
-   * 初始化图表
-   */
-  const initChart = () => {
-    if (!chartRef.current || !replayData) return;
-
-    if (chartRef.current) {
-      chartRef.current.style.width = '100%';
-      chartRef.current.style.height = '100%';
-      chartRef.current.style.minHeight = '600px';
-    }
-
-    if (chartInstance.current) {
-      dispose(chartRef.current);
-      chartInstance.current = null;
-    }
-
-    try {
-      // 注册自定义遮盖物组件
-      if (typeof registerOverlay === 'function') {
-        registerOverlay(jsonAnnotation);
-      }
-      // signalTag 模板注册（幂等）：价格计划档位线 overlay 依赖它，未注册时 createOverlay 静默不画
-      registerSignalTagOverlay();
-
-      const chart = init(chartRef.current, { locale: 'zh-CN' });
-
-      if (chart) {
-        chartInstance.current = chart;
-
-        chart.setStyles({
-          candle: {
-            tooltip: {
-              showRule: 'always',
-              showType: 'standard',
-            },
-          },
-        });
-
-        const symbol = replayData.symbol || 'BTC/USDT';
-        chart.setSymbol({ ticker: symbol.replace('USDT', '/USDT') });
-
-        const interval = replayData.interval || '15m';
-        const periodInfo = parseInterval(interval);
-        chart.setPeriod({ span: periodInfo.span, type: periodInfo.type });
-
-        chart.setDataLoader({
-          getBars: (params: DataLoaderGetBarsParams) => {
-            const currentKlines = replayData.klines.slice(0, currentIndex + 1);
-            params.callback(toChartKlines(currentKlines));
-          },
-        });
-
-        if (replayData.klines && replayData.klines.length > 0) {
-          const initialKlines = replayData.klines.slice(0, 1);
-          chart.setDataLoader({
-            getBars: (params: DataLoaderGetBarsParams) => {
-              params.callback(toChartKlines(initialKlines));
-            },
-          });
-        }
-
-        chart.resize();
-      }
-    } catch (error) {
-      console.error('初始化图表失败:', error);
-    }
-  };
-
-  /**
-   * 更新图表数据
-   */
-  const updateChart = (index: number) => {
-    const chart = chartInstance.current;
-    if (!chart || !replayData || !replayData.klines || replayData.klines.length === 0) return;
-
-    try {
-      const visibleKlineCount = 100;
-      const startIndex = Math.max(0, index - visibleKlineCount + 1);
-      const endIndex = index + 1;
-      const currentKlines = replayData.klines.slice(startIndex, endIndex);
-
-      chart.setDataLoader({
-        getBars: (params: DataLoaderGetBarsParams) => {
-          params.callback(toChartKlines(currentKlines));
-        },
-      });
-
-      chart.resize();
-
-      const currentKline = replayData.klines[index];
-      if (currentKline) {
-        // 回放数据的时间戳可能来自后端字符串或秒级数字，统一转成 number
-        const visibleStartTime = Number(replayData.klines[startIndex]?.timestamp) || 0;
-        const visibleEndTime = Number(replayData.klines[endIndex - 1]?.timestamp) || 0;
-        addTradeMarkers(chart, currentKline, visibleStartTime, visibleEndTime);
-      }
-    } catch (error) {
-      console.error('更新图表数据失败:', error);
-    }
-  };
-
-  /**
-   * 添加交易标记
-   */
-  const addTradeMarkers = (chart: Chart, formattedKline: ReplayKline, visibleStartTime: number, visibleEndTime: number) => {
-    if (!replayData) return;
-
-    const currentTime = formattedKline.timestamp;
-    if (!currentTime || !replayData.trades) return;
-
-    if (typeof chart.removeOverlay === 'function') {
-      const tradeOverlays = chart.getOverlays({ name: 'jsonAnnotation' }) || [];
-      tradeOverlays.forEach((overlay) => {
-        chart.removeOverlay({ id: overlay.id });
-      });
-    }
-
-    // round-trip 契约：秒级 timestamp，标记画在开仓价位置，entry_side 为开仓方向
-    const visibleTrades = replayData.trades.filter((trade) => {
-      const entryTime = trade.timestamp * 1000;
-      return entryTime >= visibleStartTime && entryTime <= visibleEndTime;
-    });
-
-    visibleTrades.forEach((trade) => {
-      const entryTime = trade.timestamp * 1000;
-
-      if (typeof chart.createOverlay === 'function') {
-        try {
-          if (entryTime >= visibleStartTime && entryTime <= visibleEndTime) {
-            const isBuy = trade.entry_side === 'buy';
-            const directionText = isBuy ? t('buy') : t('sell');
-            const color = isBuy ? quant.positive : quant.negative;
-            // 根据主题设置标签颜色
-            // 彩色气泡上的标签字，canvas 绘制需字面色：走 palette chartReplayLabel 槽位（亮 #333333 / 暗 #ffffff，等值迁移）
-            const labelColor = getPalette(isDark ? 'dark' : 'light').chartReplayLabel;
-
-            chart.createOverlay({
-              name: 'jsonAnnotation',
-              extendData: JSON.stringify({
-                lines: [
-                  directionText,
-                  t('backtest_qty_prefix', { v: trade.quantity.toFixed(4) }),
-                  t('backtest_amount_prefix', { v: (trade.entry_price * trade.quantity).toFixed(2) }),
-                ],
-                colors: [color, labelColor, labelColor],
-                fontSize: 12,
-                align: 'left',
-              }),
-              points: [{ timestamp: entryTime, value: trade.entry_price }],
-            });
-          }
-        } catch (err) {
-          console.warn('创建交易标记失败:', err);
-        }
-      }
-    });
-  };
-
-  /**
-   * 播放控制
-   */
-  const handlePlay = () => {
-    if (!replayData || !replayData.klines || replayData.klines.length === 0) return;
-
-    setIsPlaying(true);
-    
-    // 播放进度定时器
-    playTimerRef.current = window.setInterval(() => {
-      setCurrentIndex((prev) => {
-        const maxIndex = replayData.klines?.length || 0;
-        if (prev >= maxIndex - 1) {
-          handlePause();
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 1000 / playSpeed);
-
-    // 计时器
-    elapsedTimerRef.current = window.setInterval(() => {
-      setElapsedTime((prev) => prev + 1);
-    }, 1000);
-  };
-
-  /**
-   * 暂停播放
-   */
-  const handlePause = () => {
-    setIsPlaying(false);
-    if (playTimerRef.current) {
-      window.clearInterval(playTimerRef.current);
-      playTimerRef.current = null;
-    }
-    if (elapsedTimerRef.current) {
-      window.clearInterval(elapsedTimerRef.current);
-      elapsedTimerRef.current = null;
-    }
-  };
-
-  /**
-   * 快进
-   */
-  const handleFastForward = () => {
-    if (!replayData || !replayData.klines || replayData.klines.length === 0) return;
-
-    setCurrentIndex((prev) => {
-      const maxIndex = replayData.klines?.length || 0;
-      return Math.min(prev + 10, maxIndex - 1);
-    });
-  };
-
-  /**
-   * 单步前进
-   */
-  const handleStepForward = () => {
-    if (!replayData || !replayData.klines || replayData.klines.length === 0) return;
-    
-    setCurrentIndex((prev) => {
-      const maxIndex = replayData.klines?.length || 0;
-      return Math.min(prev + 1, maxIndex - 1);
-    });
-  };
-
-  /**
-   * 停止播放并重置
-   */
-  const handleStop = () => {
-    handlePause();
-    setCurrentIndex(0);
-    setElapsedTime(0);
-  };
-
-  /**
-   * 改变播放速度
-   */
-  const handleSpeedChange = (value: number) => {
-    setPlaySpeed(value);
+  const handleTogglePlay = useCallback(() => {
+    if (!replayData?.klines?.length) return;
     if (isPlaying) {
-      handlePause();
-      setTimeout(() => {
-        handlePlay();
-      }, 0);
+      pause();
+    } else {
+      play();
     }
-  };
+  }, [replayData, isPlaying, play, pause]);
 
-  /**
-   * 进度条变化
-   */
-  const handleProgressChange = (value: number) => {
-    setCurrentIndex(value);
-  };
+  // 单步（±1）：先停时钟再推进，语义与行情回放一致
+  const handleStep = useCallback(
+    (delta: number) => {
+      pause();
+      setCurrentIndex((prev) => {
+        const max = (replayData?.klines?.length || 1) - 1;
+        return Math.min(Math.max(prev + delta, 0), max);
+      });
+    },
+    [replayData, pause]
+  );
+
+  // 停止并回到开头（原 handleStop；符号切换也复用）
+  const handleReset = useCallback(() => {
+    pause();
+    setCurrentIndex(0);
+  }, [pause]);
+
+  // 跳滑块：直接设索引（喂数 effect 消费）
+  const handleSeekIndex = useCallback((idx: number) => setCurrentIndex(idx), []);
+
+  // 秒级时间戳 → 已加载 K 线内的最早满足索引（二分；别于行情页同样的 lowerBound）
+  const handleSeekTime = useCallback(
+    (tsMs: number) => {
+      const klines = replayData?.klines ?? [];
+      if (klines.length === 0) return;
+      let lo = 0;
+      let hi = klines.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (Number(klines[mid].timestamp) < tsMs) lo = mid + 1;
+        else hi = mid;
+      }
+      setCurrentIndex(Math.min(lo, klines.length - 1));
+    },
+    [replayData]
+  );
 
   // 组件挂载时加载货币对列表
   useEffect(() => {
     loadSymbols();
-
-    return () => {
-      if (playTimerRef.current) {
-        window.clearInterval(playTimerRef.current);
-      }
-      if (elapsedTimerRef.current) {
-        window.clearInterval(elapsedTimerRef.current);
-      }
-      // chart 实例在 init 后写入 ref，卸载时必须读取最新引用才能释放
-      if (chartRef.current) {
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- 卸载时读取最新 ref 是有意为之
-        dispose(chartRef.current);
-      }
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时一次性初始化
   }, [backtestId]);
 
@@ -654,36 +387,20 @@ const BacktestReplay = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
   }, [viewMode, selectedSymbol]);
 
-  // 数据加载完成后初始化图表
-  // viewChanging 必须进依赖：切视角时数据可能在 300ms 过渡 Spin（图表容器被卸载）期间
-  // 就返回，那次渲染 chartRef 为空会跳过 init；等容器随 viewChanging=false 重新挂载时，
-  // replayData 引用已不会再变——不监听 viewChanging 就永远漏掉这次初始化（图表空白，
-  // 直到切换货币对产生新 replayData 才恢复）
+  // 数据就绪或游标变化 → 统一喂数四连（refreshData / 本地指标 / 后端指标 / scrollToDataIndex）。
+  // viewChanging 进依赖原因同 loadReplayData effect 注释：过渡 Spin 期间容器卸载，
+  // 重新挂载后本 effect 随 viewChanging=false 的渲染自然补跑，覆盖首挂喂数
   useEffect(() => {
-    if (replayData && chartRef.current && !viewChanging) {
-      initChart();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
-  }, [replayData, viewChanging]);
+    if (!replayData || viewMode !== 'symbol' || viewChanging) return;
+    if (!shellRef.current?.getChart()) return;
+    feedReplayChart(shellRef.current, currentIndex);
+  }, [replayData, currentIndex, viewMode, viewChanging]);
 
-  // 当前索引变化时更新图表
-  useEffect(() => {
-    if (replayData && chartInstance.current) {
-      updateChart(currentIndex);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
-  }, [currentIndex, replayData]);
-
-  // 切到全局视角：暂停品种时钟并释放 K 线图实例（其容器将卸载）
+  // 切到全局视角：暂停品种时钟；K 线图实例随容器卸载由 ChartShell 自行释放
   useEffect(() => {
     if (viewMode !== 'portfolio') return;
-    handlePause();
-    if (chartRef.current) {
-      dispose(chartRef.current);
-    }
-    chartInstance.current = null;
-     
-  }, [viewMode]);
+    pause();
+  }, [viewMode, pause]);
 
   // 渲染加载状态：品种列表加载、品种视角下回放数据加载、视角切换过渡统一走整页 Spin
   if (loadingSymbols || (loading && viewMode === 'symbol') || viewChanging) {
@@ -710,13 +427,6 @@ const BacktestReplay = () => {
     );
   }
 
-  // 播放当前 K 线时刻（毫秒），交易过滤与因子快照对齐共用
-  const currentMs = Number(replayData?.klines?.[currentIndex]?.timestamp) || 0;
-
-  const progressPercent = replayData?.klines?.length 
-    ? Math.round((currentIndex / (replayData.klines.length - 1)) * 100) 
-    : 0;
-
   // §5 页头副标只写真实数据：当前品种 · 周期（未加载数据时不渲染）
   const replaySubtitle = [selectedSymbol, replayData?.backtest_config?.interval]
     .filter(Boolean)
@@ -737,211 +447,78 @@ const BacktestReplay = () => {
       {viewMode === 'portfolio' && backtestId ? (
         <PortfolioReplayView backtestId={backtestId} symbols={symbols.map((s) => s.symbol)} />
       ) : (
-      <div className="space-y-3">
-        {/* 控制栏 - 重新设计 */}
-        <Card className="qc-card">
-          {/* 第一行：货币对选择和播放控制 */}
-          <Row align="middle" justify="space-between" gutter={[16, 16]}>
-            {/* 左侧：货币对选择 */}
-            <Col flex="none">
-              <Space align="center">
-                <StockOutlined style={{ fontSize: 18, color: 'var(--qc-info)' }} />
-                <span style={{ fontWeight: 500 }}>{t('symbol')}</span>
-                <Select
-                  value={selectedSymbol}
-                  onChange={handleSymbolChange}
-                  style={{ width: 140 }}
-                  disabled={loadingSymbols || symbols.length === 0}
-                  loading={loadingSymbols}
-                  placeholder={t('select_symbol_placeholder')}
-                  suffixIcon={<StockOutlined />}
-                >
-                  {symbols.map((symbol) => (
-                    <Option key={symbol.symbol} value={symbol.symbol}>
-                      {symbol.symbol}
-                    </Option>
-                  ))}
-                </Select>
-                {/* 价格计划对照开关（spec ④）：叠加计划档位线与回放实际成交对照 */}
-                <Tooltip title={t('pricePlan.chart_replay_switch_tooltip')}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center' }}>
-                    <Switch size="small" checked={planOn} onChange={setPlanOn} />
-                  </span>
-                </Tooltip>
-              </Space>
-            </Col>
-
-            {/* 中间：播放控制按钮组 */}
-            <Col flex="auto" style={{ textAlign: 'center' }}>
-              <Space size="small" align="center">
-                {/* 停止按钮 */}
-                <Tooltip title={t('backtest_stop_reset')}>
-                  <Button
-                    type="text"
-                    shape="circle"
-                    icon={<StopOutlined />}
-                    onClick={handleStop}
-                    disabled={currentIndex === 0 || !replayData}
-                    style={{ 
-                      color: currentIndex === 0 ? undefined : 'var(--qc-error)',
-                      fontSize: 18 
-                    }}
-                  />
-                </Tooltip>
-
-                <Divider orientation="vertical" style={{ margin: '0 8px' }} />
-
-                {/* 播放/暂停按钮 - 主按钮 */}
-                <Button
-                  type="primary"
-                  shape="circle"
-                  size="large"
-                  icon={isPlaying ? <PauseOutlined /> : <CaretRightOutlined />}
-                  onClick={isPlaying ? handlePause : handlePlay}
-                  disabled={!replayData}
-                  className="bt-play-glow"
-                  style={{ 
-                    width: 48, 
-                    height: 48, 
-                    fontSize: 20
-                  }}
-                />
-
-                {/* 单步前进 */}
-                <Tooltip title={t('backtest_step_forward')}>
-                  <Button
-                    type="text"
-                    shape="circle"
-                    icon={<StepForwardOutlined />}
-                    onClick={handleStepForward}
-                    disabled={!replayData || currentIndex >= (replayData?.klines?.length || 0) - 1}
-                    style={{ fontSize: 16 }}
-                  />
-                </Tooltip>
-
-                {/* 快进 */}
-                <Tooltip title={t('backtest_fast_forward_10')}>
-                  <Button
-                    type="text"
-                    shape="circle"
-                    icon={<FastForwardOutlined />}
-                    onClick={handleFastForward}
-                    disabled={!replayData || currentIndex >= (replayData?.klines?.length || 0) - 1}
-                    style={{ fontSize: 16 }}
-                  />
-                </Tooltip>
-
-                <Divider orientation="vertical" style={{ margin: '0 8px' }} />
-
-                {/* 播放速度 */}
-                <Tooltip title={t('play_speed')}>
-                  <Space align="center" style={{ marginLeft: 8 }}>
-                    <ClockCircleOutlined style={{ color: 'var(--qc-text-quaternary)' }} />
-                    <Select
-                      value={playSpeed}
-                      onChange={handleSpeedChange}
-                      style={{ width: 70 }}
-                      disabled={!replayData}
-                      variant="borderless"
-                      popupMatchSelectWidth={false}
-                    >
-                      {SPEED_OPTIONS.map((option) => (
-                        <Option key={option.value} value={option.value}>
-                          {option.label}
-                        </Option>
-                      ))}
-                    </Select>
-                  </Space>
-                </Tooltip>
-              </Space>
-            </Col>
-
-            {/* 右侧：时间显示 */}
-            <Col flex="none">
-              <div className="bt-timebox">
-                <ClockCircleOutlined style={{ color: 'var(--qc-text-tertiary)' }} />
-                <span className="qc-mono" style={{ color: 'var(--qc-text)' }}>{formatTime(elapsedTime)}</span>
-              </div>
-            </Col>
-          </Row>
-
-          <Divider style={{ margin: '12px 0' }} />
-
-          {/* 第二行：进度条 */}
-          <Row align="middle" gutter={[16, 0]}>
-            <Col flex="none">
-              <span className="qc-mono" style={{ fontSize: 12, color: 'var(--qc-text-quaternary)' }}>
-                {currentIndex + 1}
-              </span>
-            </Col>
-            <Col flex="auto" style={{ padding: '0 8px' }}>
-              <Slider
-                min={0}
-                max={(replayData?.klines?.length || 1) - 1}
-                value={currentIndex}
-                onChange={handleProgressChange}
-                disabled={!replayData}
-                tooltip={{
-                  formatter: (value) => (
-                    <div>
-                      <div>{t('backtest_bar_position', { current: value! + 1, total: replayData?.klines?.length || 0 })}</div>
-                      <div style={{ fontSize: 12, opacity: 0.8 }}>
-                        {formatTimestamp(
-                          replayData?.klines?.[value!]?.time || replayData?.klines?.[value!]?.timestamp || ''
-                        )}
-                      </div>
-                    </div>
-                  ),
-                }}
-              />
-            </Col>
-            <Col flex="none">
-              <span className="qc-mono" style={{ fontSize: 12, color: 'var(--qc-text-quaternary)' }}>
-                {replayData?.klines?.length || 0}
-              </span>
-            </Col>
-          </Row>
-
-          {/* 第三行：时间戳和进度百分比 */}
-          <Row justify="center" style={{ marginTop: 4 }}>
-            <Col>
-              <span style={{ fontSize: 13, color: 'var(--qc-text-secondary)', fontWeight: 500 }}>
-                <span className="qc-mono">
-                  {formatTimestamp(
-                    replayData?.klines?.[currentIndex]?.time || replayData?.klines?.[currentIndex]?.timestamp || ''
-                  )}
+      <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
+        <ReplayControlBar
+          isPlaying={isPlaying}
+          speed={speed}
+          totalCount={replayData?.klines?.length || 0}
+          currentIndex={currentIndex}
+          disabled={!replayData}
+          timestampAt={(idx) => Number(replayData?.klines?.[idx]?.timestamp) || 0}
+          onSeekTime={handleSeekTime}
+          onTogglePlay={handleTogglePlay}
+          onStep={handleStep}
+          onReset={handleReset}
+          onChangeSpeed={setSpeed}
+          onSeekIndex={handleSeekIndex}
+          actionsSlot={
+            // 品种切换与价格计划对照开关是回测视角的会话级控制，置于 Row1 右端
+            <Space align="center">
+              <StockOutlined style={{ fontSize: 18, color: 'var(--qc-info)' }} />
+              <span style={{ fontWeight: 500 }}>{t('symbol')}</span>
+              <Select
+                value={selectedSymbol}
+                onChange={handleSymbolChange}
+                style={{ width: 140 }}
+                disabled={loadingSymbols || symbols.length === 0}
+                loading={loadingSymbols}
+                placeholder={t('select_symbol_placeholder')}
+                suffixIcon={<StockOutlined />}
+              >
+                {symbols.map((symbol) => (
+                  <Option key={symbol.symbol} value={symbol.symbol}>
+                    {symbol.symbol}
+                  </Option>
+                ))}
+              </Select>
+              {/* 价格计划对照开关（spec ④）：叠加计划档位线与回放实际成交对照 */}
+              <Tooltip title={t('pricePlan.chart_replay_switch_tooltip')}>
+                <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+                  <Switch size="small" checked={planOn} onChange={setPlanOn} />
                 </span>
-                <span className="qc-mono" style={{ marginLeft: 12, color: 'var(--qc-info)' }}>
-                  {progressPercent}%
-                </span>
-              </span>
-            </Col>
-          </Row>
-        </Card>
+              </Tooltip>
+            </Space>
+          }
+        />
 
-        {/* 图表区域 - 优化布局 */}
-        <Card 
-          styles={{ body: { padding: 0, height: '600px' } }}
-          className="qc-card replay-chart-card"
-        >
-          <div
-            ref={chartRef}
-            className="replay-kline-chart"
+        {/* 图表区域：ChartShell 宿主（周期栏唯一项→只显示不可切换） */}
+        <Card styles={{ body: { padding: 0, height: '600px' } }} className="qc-card replay-chart-card">
+          <ChartShell
+            ref={shellRef}
+            chartId="backtest-replay-kline"
+            symbol={{
+              code: (replayData?.symbol || selectedSymbol || '').replace(/USDT$/, '/USDT'),
+              name: selectedSymbol || replayData?.symbol,
+            }}
+            periods={periodItems}
+            currentPeriod={interval}
+            onChangePeriod={() => {}} // 决策③：回测回放的周期在会话创建时已定，栏位只读
+            getBars={() => toChartKlines((replayData?.klines ?? []).slice(0, currentIndex + 1))}
+            drawingBarLocked
+            indicatorScope="all"
+            showAlerts={false}
+            backtestFills={fillPoints}
           />
         </Card>
 
         {/* 共享资金池提示：品种视角的权益/成交取自共享账户口径，需明确标注（仅共享模式出现） */}
         {replayData?.backtest_config?.capital_mode === 'shared' && (
-          // 用原生 div 包一层由容器 space-y-6 提供间距：antd 组件直接相邻时其 margin-top
-          // 会被 CSS-in-JS 覆盖（项目反复踩坑），故不把 Alert 直接作为 space-y 容器的子元素
-          <div>
-            <Alert
-              type="info"
-              showIcon
-              title={t('backtest_shared_equity_title')}
-              description={t('backtest_shared_equity_desc')}
-            />
-          </div>
+          <Alert
+            type="info"
+            showIcon
+            title={t('backtest_shared_equity_title')}
+            description={t('backtest_shared_equity_desc')}
+          />
         )}
 
         {/* 因子快照：随播放时刻对齐显示当前因子值与信号（无因子数据的回测不渲染） */}
@@ -983,7 +560,7 @@ const BacktestReplay = () => {
             })()}
           </Card>
         )}
-      </div>
+      </Space>
       )}
     </PageContainer>
   );
