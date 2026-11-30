@@ -49,7 +49,9 @@ export function useReplayClock({
     let last = performance.now();
     let accum = 0; // 距上一整步的播放进度余数
     const tick = (now: number) => {
-      const dt = now - last;
+      // 后台标签 rAF 停转，回前台会产生巨大的帧间差：不封顶会一次性跳到数据尽头。
+      // 封顶为两步时长，回台后从原位继续播（后台期间错过的进度不补算）
+      const dt = Math.min(now - last, intervalRef.current * 2);
       last = now;
       accum += (dt * speedRef.current) / intervalRef.current;
       const whole = Math.floor(accum);
