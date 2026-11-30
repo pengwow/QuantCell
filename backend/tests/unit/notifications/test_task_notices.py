@@ -113,6 +113,21 @@ class TestNotifyTaskEvent:
         assert got.display == {"key": "notifications.backtest.detail.named", "params": {"name": "x"}}
         assert got.display["params"]["name"] == "x"
 
+    def test_display_persisted_and_returned(self, patched_sessions, db_session):
+        """显式 display：收件箱落库且 list_inbox_notifications 原样返回"""
+        display = {"key": "notifications.backtest.detail.named", "params": {"name": "BTC回测"}}
+        task_notices.notify_task_event(
+            "backtest", "b-9", task_notices.TASK_STATUS_SUCCEEDED, name="BTC回测", display=display
+        )
+        item = list_inbox_notifications(limit=10, db_session=db_session)["items"][0]
+        assert item["display"] == display
+
+    def test_default_named_display_for_non_collector(self, patched_sessions, db_session):
+        """rl_train/factor_job/backtest/research 不传 display 时自动构造 named 模板（name 缺省用 task_id）"""
+        task_notices.notify_task_event("research", "42", task_notices.TASK_STATUS_SUCCEEDED, name=None)
+        item = list_inbox_notifications(limit=10, db_session=db_session)["items"][0]
+        assert item["display"] == {"key": "notifications.research.detail.named", "params": {"name": "42"}}
+
 
 class TestDispatch:
     """实时投递调度：无 loop 静默降级 / 绑定 loop 后经 WebSocketChannel 到 broadcast"""
@@ -153,6 +168,10 @@ class TestDispatch:
         assert payload["type"] == "notification"
         assert payload["data"]["metadata"]["task_type"] == "rl_train"
         assert payload["data"]["level"] == "success"
+        assert payload["data"]["metadata"]["display"] == {
+            "key": "notifications.rl_train.detail.named",
+            "params": {"name": "m"},
+        }
 
 
 if __name__ == "__main__":

@@ -26,14 +26,16 @@ def _now() -> datetime:
 def record_inbox_notification(
     title: str,
     content: str,
-    level: str,
-    source: str,
-    db_session: typing.Any | None = None,
+    level: str = "info",
+    source: str = "system",
+    *,
+    display: dict | None = None,
+    db_session=None,
 ) -> bool:
     """落库一条站内通知。写库失败仅记日志，不阻塞渠道投递主链路。"""
     try:
         with use_db_session(db_session) as db:
-            db.add(InboxNotification(title=title, content=content, level=level, source=source))
+            db.add(InboxNotification(title=title, content=content, level=level, source=source, display=display))
             db.commit()
         return True
     except Exception as e:  # 不能让落库失败影响通知投递
@@ -51,6 +53,7 @@ def _to_dict(row: InboxNotification) -> dict:
         # 派生布尔：read 由 read_at 推出，任务类过滤与点击跳转依赖 source
         "read": row.read_at is not None,
         "processed": row.processed_at is not None,
+        "display": row.display,
         # sqlite 存的是 naive UTC，按 alerts_routes 惯例补 Z 后缀声明 UTC
         "created_at": row.created_at.isoformat() + "Z" if row.created_at else None,
     }
