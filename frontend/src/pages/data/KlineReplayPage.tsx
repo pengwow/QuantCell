@@ -235,6 +235,9 @@ const KlineReplayPage: React.FC = () => {
         } else {
           void maybePrefetchNext();
         }
+        // 边界分支也要喂数：尽头自动暂停后不会再有后续帧进来刷图，漏 feed 会让
+        // 末根 bar 永不上屏；预取在途期间索引不变，重复喂数是幂等的
+        feed();
         return;
       }
       applyIndex(target);
