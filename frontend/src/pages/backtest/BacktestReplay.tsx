@@ -92,15 +92,17 @@ const BacktestReplay = () => {
   const [selectedSymbol, setSelectedSymbol] = useState<string>('');
   const [loadingSymbols, setLoadingSymbols] = useState<boolean>(false);
 
-  // 推进回调 ref：rAF 引擎要求 onAdvance 引用稳定，实际逻辑每渲染更新
+  // 推进回调 ref：rAF 引擎只认引用稳定的转发通道，实际逻辑每渲染重赋值。
+  // 这里不能用 useCallback 包裹：空依赖会捕获首渲的 replayData（null），
+  // max 恒为 0 导致播放永远停在索引 0；普通函数每渲染重建，rAF 帧内经
+  // advanceRef.current 取到的永远是最新闭包（正是 advanceRef 模式的本意）
   const advanceRef = useRef<(n: number) => void>(() => {});
-  const handleAdvance = useCallback((n: number) => {
+  const handleAdvance = (n: number) => {
     setCurrentIndex((prev) => {
       const max = (replayData?.klines?.length || 1) - 1;
       return Math.min(prev + n, max);
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  };
   advanceRef.current = handleAdvance;
 
   // 播放控制状态：useReplayClock 提供 isPlaying/speed；进度仍为 currentIndex
