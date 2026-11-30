@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { renderNotification, renderDetail } from './notificationDisplay';
+import zhJSON from '../../../i18n/zh-CN.json';
+import enJSON from '../../../i18n/en-US.json';
 
 // 最小 t 实现：查 zh 文案 + {{var}} 插值，缺键返回键名（显式暴露漏键）
 const zh: Record<string, string> = {
@@ -94,5 +96,47 @@ describe('renderNotification', () => {
       display: { key: 'notifications.collector_task.detail.kline', params: { data_type: 'kline', symbols: ['BTCUSDT'] } },
     });
     expect(renderNotification(item, t).title).toBe('数据采集任务已中断'); // level=warning → warning 键
+  });
+});
+
+const SOURCES = ['rl_train', 'factor_job', 'collector_task', 'backtest', 'research'] as const;
+const SUFFIXES = ['success', 'error', 'warning'] as const;
+const TITLE_KEYS = SOURCES.flatMap((s) => SUFFIXES.map((x) => `notifications_title_${s}_${x}`));
+const LABEL_KEYS = [
+  'data_kind_kline',
+  'data_kind_aggTrades',
+  'data_kind_trades',
+  'data_kind_bookDepth',
+  'data_kind_bookTicker',
+  'data_kind_markPriceKlines',
+  'data_kind_indexPriceKlines',
+  'data_kind_premiumIndexKlines',
+  'data_kind_fundingRate',
+  'data_kind_openInterest',
+  'archive_label_archive_agg_trades',
+  'archive_label_archive_trades',
+  'archive_label_archive_book_depth',
+  'archive_label_archive_book_ticker',
+  'archive_label_archive_mark_klines',
+  'archive_label_archive_index_klines',
+  'archive_label_archive_premium_klines',
+  'market_spot',
+  'market_um',
+  'market_cm',
+  'notifications_symbols_more',
+  'notifications_error_line',
+];
+
+const asStrings = (j: object) => j as unknown as Record<string, string>;
+const placeholders = (v: string): string[] => [...v.matchAll(/{{(\w+)}}/g)].map((m) => m[1]).sort();
+
+describe('通知 i18n 资源合同（zh/en）', () => {
+  test.each([...TITLE_KEYS, ...LABEL_KEYS])('%s 双语齐全', (key) => {
+    expect(typeof asStrings(zhJSON)[key]).toBe('string');
+    expect(typeof asStrings(enJSON)[key]).toBe('string');
+  });
+
+  test.each([...TITLE_KEYS, ...LABEL_KEYS])('%s 双语占位符集合一致', (key) => {
+    expect(placeholders(asStrings(zhJSON)[key])).toEqual(placeholders(asStrings(enJSON)[key]));
   });
 });
