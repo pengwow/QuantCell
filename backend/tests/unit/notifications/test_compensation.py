@@ -58,8 +58,8 @@ def _fake_db_session(maker):
 def _patch_notify(monkeypatch, target: str):
     calls = []
 
-    def fake(task_type, task_id, status, *, name=None, error=None, extra=None):
-        calls.append((task_type, task_id, status, name, error))
+    def fake(task_type, task_id, status, *, name=None, error=None, extra=None, display=None):
+        calls.append((task_type, task_id, status, name, error, display))
 
     monkeypatch.setattr(target, fake, raising=False)
     return calls
@@ -132,9 +132,19 @@ class TestCollectorCompensation:
             rows = {r.task_id: r.status for r in db.query(task_manager.Task).all()}
         assert rows == {"c1": "failed", "c2": "failed", "c3": "completed"}
         assert [(c[1], c[2]) for c in calls] == [("c1", "INTERRUPTED"), ("c2", "INTERRUPTED")]
-        assert [c[3] for c in calls] == [
-            "K线数据 · BTCUSDT ETHUSDT SOLUSDT 等 4 个标的 · U本位合约",
-            "crypto_download",
+        assert [c[5] for c in calls] == [
+            {
+                "key": "notifications.collector_task.detail.kline",
+                "params": {
+                    "data_type": "kline",
+                    "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"],
+                    "market": "um",
+                    "interval": None,
+                    "start": None,
+                    "end": None,
+                },
+            },
+            None,  # c2 crypto_download + 空参数：不构造结构化 display，前端回退 content
         ]
 
 

@@ -93,15 +93,50 @@ def _describe_task(task_type: str, params: dict[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def _collector_display(task_type: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    """把任务 params 收敛为语言中立的 display 载荷（前端按界面语言渲染详情）
+
+    全部为机器值 / 原文透传，不做任何翻译或拼装（拼接与截断由前端按语言
+    完成）；未知任务类型返回 None，前端回退 content 中文详情。
+    """
+    common = {
+        "symbols": params.get("symbols"),
+        "market": params.get("market"),
+        "start": params.get("start_date") or params.get("start"),
+        "end": params.get("end_date") or params.get("end"),
+    }
+    if task_type == "download_crypto":
+        return {
+            "key": "notifications.collector_task.detail.kline",
+            "params": {
+                "data_type": params.get("data_type", "kline"),
+                "interval": params.get("interval"),
+                **common,
+            },
+        }
+    if task_type in _ARCHIVE_TASK_LABELS:
+        return {
+            "key": "notifications.collector_task.detail.archive",
+            "params": {"archive_type": task_type, "interval": params.get("interval"), **common},
+        }
+    return None
+
+
 def _notify_terminal(task: dict[str, Any], status: str, *, error: str | None = None) -> None:
     """采集任务终态唯一通知出口；complete_task/fail_task 各调一次
 
-    TaskInfo 没有独立 name 字段，此前直接把内部 task_type 标识（如
-    download_crypto）当通知 content，用户看不出是什么任务；改为从
-    params 拼人类可读的详情行。
+    双轨内容：content 仍由 _describe_task 拼中文详情（企微/飞书外发与
+    display 缺失回退共用），display 是新增的语言中立渲染载荷。
     """
-    name = _describe_task(task.get("task_type", ""), task.get("params") or {})
-    notify_task_event("collector_task", task["task_id"], status, name=name, error=error)
+    params = task.get("params") or {}
+    notify_task_event(
+        "collector_task",
+        task["task_id"],
+        status,
+        name=_describe_task(task.get("task_type", ""), params),
+        error=error,
+        display=_collector_display(task.get("task_type", ""), params),
+    )
 
 
 class TaskManager:
@@ -671,8 +706,9 @@ def compensate_interrupted_tasks() -> int:
         db = _collector_db_session()
         try:
             rows = db.query(Task).filter(Task.status.in_(("pending", "running"))).all()
-            # params 落库为 JSON 字符串，解析后复用 _describe_task 拼可读通知；
-            # 损坏的 JSON 退回空 dict，通知退化为纯类型名
+            # params 落库为 JSON 字符串；事务内只读原文不解析（解析挪到事务外
+            # 循环，统一走 _notify_terminal 出口发通知），损坏的 JSON 退回空 dict，
+            # 通知退化为纯类型名
             stale = [(r.task_id, r.task_type, r.params) for r in rows]
             for row in rows:
                 row.status = "failed"
@@ -687,13 +723,11 @@ def compensate_interrupted_tasks() -> int:
     for task_id, task_type, params_raw in stale:
         try:
             params = json.loads(params_raw) if params_raw else {}
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             params = {}
-        notify_task_event(
-            "collector_task",
-            task_id,
+        _notify_terminal(
+            {"task_id": task_id, "task_type": task_type or "", "params": params},
             TASK_STATUS_INTERRUPTED,
-            name=_describe_task(task_type or "", params),
             error="服务重启，任务被中断",
         )
     return len(stale)

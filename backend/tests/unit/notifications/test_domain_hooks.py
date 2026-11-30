@@ -17,8 +17,8 @@ from research import loop as research_loop
 def _collect_calls(monkeypatch, target: str):
     calls = []
 
-    def fake(task_type, task_id, status, *, name=None, error=None, extra=None):
-        calls.append((task_type, task_id, status, name, error))
+    def fake(task_type, task_id, status, *, name=None, error=None, extra=None, display=None):
+        calls.append((task_type, task_id, status, name, error, display))
 
     monkeypatch.setattr(target, fake)
     return calls
@@ -53,6 +53,17 @@ class TestCollectorHook:
                 "SUCCEEDED",
                 "K线数据 · BTCUSDT ETHUSDT · 现货 · 1h · 2025-11-01 → 2025-11-30",
                 None,
+                {
+                    "key": "notifications.collector_task.detail.kline",
+                    "params": {
+                        "data_type": "kline",
+                        "symbols": ["BTCUSDT", "ETHUSDT"],
+                        "market": "spot",
+                        "interval": ["1h"],
+                        "start": "2025-11-01 00:00:00",
+                        "end": "2025-11-30 00:00:00",
+                    },
+                },
             )
         ]
 
@@ -63,8 +74,8 @@ class TestCollectorHook:
             task_manager.TASK_STATUS_FAILED,
             error="超时",
         )
-        # 未知类型退化为裸标识而非空文案（与旧行为一致的兜底底线）
-        assert calls == [("collector_task", "t-2", "FAILED", "_unknown_type", "超时")]
+        # 未知类型退化为裸标识而非空文案（与旧行为一致的兜底底线）；display=None 前端回退 content
+        assert calls == [("collector_task", "t-2", "FAILED", "_unknown_type", "超时", None)]
 
     def test_wired_into_terminal_exits(self):
         # complete_task / fail_task 是采集任务唯一的两个终态收口，都必须调挂钩
@@ -80,9 +91,12 @@ class TestBacktestHook:
         calls = _collect_calls(monkeypatch, "backtest.routes.notify_task_event")
         backtest_routes.notify_backtest_result("b-1", {"status": "success"}, name="DualMA")
         backtest_routes.notify_backtest_result("b-2", {"status": "completed"}, name="DualMA")
+        # 调用点不传 display：named 兜底发生在 notify_task_event 函数内部，
+        # fake 整体替换该函数看不到兜底产物，第 6 元恒 None（兜底行为由
+        # test_task_notices.py 直接真调通知函数守护）
         assert calls == [
-            ("backtest", "b-1", "SUCCEEDED", "DualMA", None),
-            ("backtest", "b-2", "SUCCEEDED", "DualMA", None),
+            ("backtest", "b-1", "SUCCEEDED", "DualMA", None, None),
+            ("backtest", "b-2", "SUCCEEDED", "DualMA", None, None),
         ]
 
     def test_stopped_is_silent(self, monkeypatch):
@@ -95,8 +109,8 @@ class TestBacktestHook:
         backtest_routes.notify_backtest_result("b-4", {"status": "error", "message": "代理不可用"}, name="DualMA")
         backtest_routes.notify_backtest_result("b-5", {"status": None}, name="DualMA")
         assert calls == [
-            ("backtest", "b-4", "FAILED", "DualMA", "代理不可用"),
-            ("backtest", "b-5", "FAILED", "DualMA", "回测失败"),
+            ("backtest", "b-4", "FAILED", "DualMA", "代理不可用", None),
+            ("backtest", "b-5", "FAILED", "DualMA", "回测失败", None),
         ]
 
     def test_wired_into_run_backtest_async(self):
@@ -115,12 +129,13 @@ class TestResearchHook:
     def test_completed_maps_succeeded(self, monkeypatch):
         calls = _collect_calls(monkeypatch, "research.loop.notify_task_event")
         research_loop._notify_session_terminal(7, "主力因子挖掘", "completed")
-        assert calls == [("research", "7", "SUCCEEDED", "主力因子挖掘", None)]
+        # 同 backtest：调用点不传 display，named 兜底在 notify_task_event 内部，fake 恒见 None
+        assert calls == [("research", "7", "SUCCEEDED", "主力因子挖掘", None, None)]
 
     def test_failed_maps_failed_with_error(self, monkeypatch):
         calls = _collect_calls(monkeypatch, "research.loop.notify_task_event")
         research_loop._notify_session_terminal(8, "主力因子挖掘", "failed", error="LLM 超时")
-        assert calls == [("research", "8", "FAILED", "主力因子挖掘", "LLM 超时")]
+        assert calls == [("research", "8", "FAILED", "主力因子挖掘", "LLM 超时", None)]
 
     def test_cancelled_is_silent(self, monkeypatch):
         # cancel/pause 是用户主动操作，无信息增量（spec §4）
