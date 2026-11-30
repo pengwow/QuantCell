@@ -98,6 +98,21 @@ class TestNotifyTaskEvent:
         task_notices.notify_task_event("rl_train", "u-1", task_notices.TASK_STATUS_SUCCEEDED)
         assert db_session.query(AsyncTaskRecord).filter_by(task_id="u-1").count() == 1
 
+    def test_display_column_round_trip(self, patched_sessions, db_session):
+        """display 列存在且 JSON 可原样落库读出（迁移 50 的模型侧验证）"""
+        row = InboxNotification(
+            title="t",
+            content="c",
+            level="info",
+            source="system",
+            display={"key": "notifications.backtest.detail.named", "params": {"name": "x"}},
+        )
+        db_session.add(row)
+        db_session.commit()
+        got = db_session.query(InboxNotification).filter_by(title="t").one()
+        assert got.display == {"key": "notifications.backtest.detail.named", "params": {"name": "x"}}
+        assert got.display["params"]["name"] == "x"
+
 
 class TestDispatch:
     """实时投递调度：无 loop 静默降级 / 绑定 loop 后经 WebSocketChannel 到 broadcast"""

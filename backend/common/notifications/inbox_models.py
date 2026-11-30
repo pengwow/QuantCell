@@ -35,6 +35,9 @@ class InboxNotification(TimezoneAwareBase):
     # processed_at 语义仅任务类通知使用：单条已读的瞬间置一次，用于「已读即归档任务」
     read_at = Column(DateTime(timezone=True), nullable=True)
     processed_at = Column(DateTime(timezone=True), nullable=True)
+    # 语言中立渲染载荷（迁移 50 起）：{key, params}，前端按界面语言渲染标题/详情。
+    # NULL = 存量行或非结构化通知 → 前端原样回退 title/content 列
+    display = Column(JSON, nullable=True)
 
 
 class NotificationState(TimezoneAwareBase):
