@@ -27,6 +27,22 @@ import type { ArchiveKind, DataKind, MarketType } from '@/types/data';
 // 首屏固定四张水位卡（demo 口径）；接口里没有该 kind 时渲染弱态「无数据」，不补 0
 const WATERMARK_KINDS = ['kline', 'fundingRate', 'markPriceKlines', 'aggTrades'] as const;
 
+// 存储用量行标签：kind → 数据类型下拉同源 i18n key（dm_opt_*，如「聚合成交 (Aggregated Trades)」），
+// 与数据采集页下拉文案风格统一，不再裸显英文 kind 键名；
+// 后端若新增未知 kind，回退显示原始键名（t 键缺失时不让 i18next 把键字面量印上屏）
+const KIND_LABEL_KEY: Record<string, string> = {
+  kline: 'dm_opt_kline',
+  markPriceKlines: 'dm_opt_mark',
+  indexPriceKlines: 'dm_opt_index',
+  premiumIndexKlines: 'dm_opt_premium',
+  aggTrades: 'dm_opt_aggtrades',
+  trades: 'dm_opt_trades',
+  bookDepth: 'dm_opt_bookdepth',
+  bookTicker: 'dm_opt_bookticker',
+  fundingRate: 'dm_opt_funding',
+  openInterest: 'dm_opt_oi',
+};
+
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 
 /** 归档下载端点只认 7 个 ArchiveKind（kline / fundingRate 是数据池路径的 kind） */
@@ -356,10 +372,12 @@ export default function ArchiveWatermarkStrip() {
               <div className="qc-cmp">
                 {storage.map((item) => {
                   const pct = totalBytes > 0 ? (item.bytes / totalBytes) * 100 : 0;
+                  // 行标签与数据类型下拉同源（dm_opt_*）；未知 kind 回退原始键名
+                  const label = KIND_LABEL_KEY[item.kind] ? t(KIND_LABEL_KEY[item.kind]) : item.kind;
                   return (
                     <div className="qc-cmp-row" key={item.kind}>
-                      <span className="cl" title={item.kind}>
-                        {item.kind} · parquet
+                      <span className="cl" title={`${label} · parquet`}>
+                        {label} · parquet
                       </span>
                       <span className="bar" aria-hidden>
                         <i style={{ width: `${Math.max(pct, 1)}%` }} />
