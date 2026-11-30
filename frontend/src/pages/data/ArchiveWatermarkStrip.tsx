@@ -199,7 +199,7 @@ export default function ArchiveWatermarkStrip() {
 
   if (failed) {
     return (
-      <div className="qc-card-sub" style={{ marginBottom: 12 }}>
+      <div className="qc-card-sub">
         {t('dm_wm_load_failed')}
       </div>
     );
@@ -208,7 +208,7 @@ export default function ArchiveWatermarkStrip() {
   // 首屏请求未落地前不渲染「无数据 / 合计 0 B」（那是加载态，不是真实结论）
   if (data === null) {
     return (
-      <div className="qc-card-sub" style={{ marginBottom: 12 }}>
+      <div className="qc-card-sub">
         {t('dm_loading')}
       </div>
     );
@@ -218,8 +218,10 @@ export default function ArchiveWatermarkStrip() {
   const storage = [...data.storage].sort((a, b) => b.bytes - a.bytes);
   const totalBytes = data.total_bytes;
 
+  // 条与下方页签卡的间距由页签卡 marginTop:12 单源提供；PageContainer 是 flex 列，
+  // 子项边距不折叠，这里再挂 marginBottom 会叠成 24px（表现即「存储用量上窄下宽」）
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginBottom: 12 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <div className="qc-kpi-grid">
         {WATERMARK_KINDS.map((kind) => {
           const wm = watermarks.find((item) => item.kind === kind);
