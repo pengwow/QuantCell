@@ -29,7 +29,8 @@
 | N16 | 服务重启后的中断补偿 | 重启前人为留下中断任务（如 rl_train / factor_job 的 `async_task_records` 行留 queued、collector `tasks` 行留 running、`backtest_tasks` 行留 pending、research 会话留 running），重启后日志出现`任务通知补偿扫描`行，各域残留行被置终态，收件箱出现对应`已中断`/`失败`通知 | 按需（需重启场景） |
 | N17 | 悬停页头右上角铃铛，打开预览面板 | 面板标题「消息中心」+ 右上「全部已读」；列表每行**完整**显示色点 + 标题 + 时间（`MM-DD HH:mm`），有正文时正文最多两行截断，行高约 39px —— **不得**出现行被压扁成几像素细条/文字被裁掉（见雷区）；列表最高 360px 内部滚动（15 行时应出现滚动条而非全部铺开）；底部「加载更多 / 查看全部」可见 | L1（需种子；无通知走空态） |
 | N18 | 后端有未读通知时**直接刷新**任一控制台页（不悬停铃铛、不打开收件箱） | 首屏请求里出现 `GET /api/v1/notifications/inbox?limit=1`（布局挂载时的角标冷启动）；铃铛角标**立即**显示未读数并与接口 `unread_count` 一致（>99 显示 `99+`）；之后悬停/打开收件箱数字不跳变。后端未读为 0 时角标不渲染 | L1（需种子） |
-| N19 | 跑一次数据采集至终态（K线或任一归档类型），观察该条通知 | 标题「数据采集任务已完成 / 失败」；正文为**可读详情行**，形态「K线数据 · BTCUSDT ETHUSDT · 现货 · 1h · 2025-11-01 → 2025-11-30」（标的 >3 收敛为「前 3 个 + 等 N 个标的」；K 线类含周期与时间窗，归档类含市场与时间窗）；**不得**出现裸内部标识 `download_crypto` / `archive_*`；服务重启的中断补偿通知（N16 场景）正文同此样式 | L2（需采集终态种子） |
+| N19 | 跑一次数据采集至终态（K线或任一归档类型，zh-CN 界面），观察该条通知 | 标题「数据采集任务已完成 / 失败」；正文为**可读详情行**，形态「K线数据 · BTCUSDT ETHUSDT · 现货 · 1h · 2025-11-01 → 2025-11-30」（标的 >3 收敛为「前 3 个 + 等 N 个标的」；K 线类含周期与时间窗，归档类含市场与时间窗）；**不得**出现裸内部标识 `download_crypto` / `archive_*`；服务重启的中断补偿通知（N16 场景）正文同此样式 | L2（需采集终态种子） |
+| N20 | 同一条采集通知切到 en-US 界面再观察（新产生的任务通知行 + WS toast） | 右上角切 en-US 后：zh-CN 期间产生的存量中文通知标题/正文**原样中文**（display 缺失回退，不空白不出现键名残留）；重新跑一次采集至终态，收件箱行与 toast 标题变英文（如 "Data collection task completed"），正文形态 "Kline · BTCUSDT ETHUSDT · Spot · 1h · 2025-11-01 → 2025-11-30"；切回 zh-CN 后新通知恢复中文 | L2（需采集终态种子） |
 
 ## 历史雷区
 - **预览面板行被压扁成细条（已修）**：预览列表是 `flex flex-col max-h-[360px] overflow-y-auto`，行元素自带 `overflow-hidden`。`overflow:hidden` 会把 flex item 的自动最小高度（`min-height:auto`）置 0，于是 15 行 × 39px 超过 360px 限高时，行被 `flex-shrink` 均摊压缩到 9px —— 浏览器里就是一条条细横条，标题/正文全被裁掉（悬停铃铛看不到任何详细信息）。修法：行加 `shrink-0`。**同类组合排查**：`flex flex-col` + 限高 + 子项 `overflow-hidden`（或 `truncate`）都会踩同一坑，列表项一律要显式 `shrink-0`
@@ -42,3 +43,4 @@
 - **收件箱 REST 行不带 task_id**：task_id 只在 WS 实时推送的 `metadata` 里（后端 InboxNotification 未扩列）。REST 列表行点击跳的是兜底列表页（回测→`/backtest`、研究→`/research`），不要断言跳详情页；只有 WS 实时插入的行才可能跳 `/backtest/detail/{id}`、`/research/{id}`。N14 断言按行来源区分
 - **跳转落点由 taskRoutes.ts 统一注册**：任务域 → 路径映射在 `frontend/src/utils/taskRoutes.ts`，五域 key 与后端 `task_notices.TASK_TYPES` 必须一致；新增任务域先加 resolver，漏配时点击已读但不跳转（静默，无报错）
 - **通知文案由后端生成入库，不走前端 i18n**：title/content 在后端（`task_notices.py` / 各域挂钩）拼好后写进收件箱表，前端原样渲染，切英文界面也不会变（全面 i18n 需后端存键 + 前端翻译，现未做）。采集任务通知 content 曾经裸显内部类型标识 `download_crypto`（已修：`task_manager._describe_task` 从 params 拼中文详情行）；**新增采集类任务时勿把内部 task_type/枚举值直接透传给通知**，接入 `_describe_task` 的类型映射或提供可读 name
+- **通知标题/正文历史上由后端固化为中文**：`title`/`content` 列仍是后端中文（WS/企微/飞书/存量兼容通道）。en-US 界面下任务通知是否英文，以 `display` 载荷是否存在为准——验证 N20 时先确认该行来自 display 落库之后产生（迁移 50 前的行一律中文，属预期而非 bug）
