@@ -18,6 +18,7 @@ import { wsService } from './services/websocketService';
 import { RESEARCH_BUDGET_EXHAUSTED_STAGE, researchWsService } from './services/researchWs';
 import type { InboxNotificationItem } from './api';
 import { taskNotificationRoute } from './utils/taskRoutes';
+import { renderNotification } from './utils/notificationDisplay';
 import { PluginProvider } from './plugins';
 import { applyThemeVars, paletteToTradingToken, themeAlgorithm } from './theme';
 import './i18n/config';
@@ -206,6 +207,7 @@ function NotificationBridge() {
   const { notification } = AntdApp.useApp();
   const navigate = useNavigate();
   const bumpUnread = useNotificationStore((s) => s.bumpUnread);
+  const { t } = useTranslation();
 
   useEffect(() => {
     const handler = (data: unknown) => {
@@ -232,6 +234,7 @@ function NotificationBridge() {
         read: false,
         processed: false,
         metadata: payload.metadata,
+        display: (payload.metadata?.display as InboxNotificationItem['display']) ?? null,
       };
       bumpUnread(item);
 
@@ -250,9 +253,11 @@ function NotificationBridge() {
         critical: notification.error,
       };
       const show = byLevel[payload.level ?? 'info'] ?? notification.info;
+      // display 载荷进场后，toast 标题/详情与收件箱同一套语言渲染（存量无 display 自动回退原文）
+      const rendered = renderNotification(item, t);
       show({
-        message: payload.title,
-        description: payload.content || undefined,
+        message: rendered.title,
+        description: rendered.detail || undefined,
         duration: payload.level === 'error' || payload.level === 'critical' ? 0 : 4.5,
         ...(route ? { onClick: () => navigate(route) } : {}),
       });
@@ -261,7 +266,7 @@ function NotificationBridge() {
     // 消息结构 {type:'notification', data:{...}}，wsService 对未知 type 走 fallback 分发
     wsService.on('notification', handler);
     return () => wsService.off('notification', handler);
-  }, [notification, bumpUnread, navigate]);
+  }, [notification, bumpUnread, navigate, t]);
 
   return null;
 }

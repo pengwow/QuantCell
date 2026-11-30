@@ -12,6 +12,7 @@ import { useNavigate } from 'react-router-dom';
 import dayjs from 'dayjs';
 
 import { useNotificationStore } from '@/store/notificationStore';
+import { renderNotification } from '@/utils/notificationDisplay';
 import { taskNotificationRoute } from '@/utils/taskRoutes';
 import type { InboxNotificationItem } from '@/api';
 import { QUANT_COLORS } from '@/utils/colors';
@@ -36,6 +37,8 @@ export function InboxItemRow({ item }: { item: InboxNotificationItem }) {
   const navigate = useNavigate();
   const markRead = useNotificationStore((s) => s.markRead);
 
+  const { t } = useTranslation();
+
   const handleClick = () => {
     // 已读失败不影响跳转（后端幂等，下次点击会再置）
     if (!item.read) void markRead(item.id).catch(() => {});
@@ -45,6 +48,8 @@ export function InboxItemRow({ item }: { item: InboxNotificationItem }) {
     });
     if (route) navigate(route);
   };
+
+  const { title, detail } = renderNotification(item, t);
 
   return (
     <div
@@ -61,7 +66,7 @@ export function InboxItemRow({ item }: { item: InboxNotificationItem }) {
             ellipsis
             className={`text-[13px] leading-[20px] ${item.read ? 'text-foreground/60' : 'font-medium'}`}
           >
-            {item.title}
+            {title}
           </Typography.Text>
           <Typography.Text type="secondary" className="shrink-0 text-[11px] leading-[20px]">
             {item.created_at
@@ -69,13 +74,13 @@ export function InboxItemRow({ item }: { item: InboxNotificationItem }) {
               : ''}
           </Typography.Text>
         </div>
-        {item.content && (
+        {detail && (
           <Typography.Paragraph
-            ellipsis={{ rows: 2, tooltip: item.content }}
+            ellipsis={{ rows: 2, tooltip: detail }}
             type="secondary"
             className="!mb-0 !text-[12px] !leading-[18px]"
           >
-            {item.content}
+            {detail}
           </Typography.Paragraph>
         )}
       </div>
