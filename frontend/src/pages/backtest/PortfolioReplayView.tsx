@@ -10,25 +10,15 @@ import {
   App,
   Button,
   Card,
-  Col,
-  Divider,
-  Row,
   Select,
-  Slider,
   Space,
   Spin,
   Tooltip,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import {
-  CaretRightOutlined,
-  PauseOutlined,
-  StepForwardOutlined,
-  StopOutlined,
-  FastForwardOutlined,
-  ClockCircleOutlined,
-  GlobalOutlined,
-} from '@ant-design/icons';
+import { FastForwardOutlined } from '@ant-design/icons';
+import ReplayControlBar from '@/components/replay/ReplayControlBar';
+import { useReplayClock } from '@/hooks/useReplayClock';
 import { init, dispose, registerOverlay } from 'klinecharts';
 import type { Chart, DataLoaderGetBarsParams, KLineData, PeriodType } from 'klinecharts';
 import EChart from '@/components/EChart';
@@ -46,27 +36,6 @@ import type {
   ReplayKline,
   ReplayTrade,
 } from '../../types/backtest';
-
-// 与品种视角统一的速度枚举：覆盖 1x~128x，合并两套档位
-const SPEED_OPTIONS = [
-  { label: '1x', value: 1 },
-  { label: '2x', value: 2 },
-  { label: '4x', value: 4 },
-  { label: '8x', value: 8 },
-  { label: '16x', value: 16 },
-  { label: '32x', value: 32 },
-  { label: '64x', value: 64 },
-  { label: '128x', value: 128 },
-];
-
-const formatDateTime = (ms: number): string =>
-  new Date(ms).toLocaleString('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 
 /** 账户状态 KPI 数值：千分位 + 2 位小数（对齐原 antd Statistic 语义） */
 const fmt2 = (v: number): string =>
@@ -304,12 +273,24 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
   // 首个品种挂载即加载，初始按加载中渲染占位
   const [bgLoading, setBgLoading] = useState(true);
 
-  // 时钟
+  // maxIndex 先于时钟块声明：handleAdvance 是普通函数、每渲染重建，读的是当轮 maxIndex（闭包新鲜）
+  const maxIndex = (data?.grid_count ?? 1) - 1;
+
+  // 时钟（决策⑤⑥）：rAF 引擎 + 32x 初始速度；每格 1x 间隔恒 1000ms（历史口径）
   const [gridIndex, setGridIndex] = useState(0);
-  const [playing, setPlaying] = useState(false);
-  const [speed, setSpeed] = useState(32);
+  const advanceRef = useRef<(n: number) => void>(() => {});
+  const { isPlaying: playing, speed, play, pause, setSpeed } = useReplayClock({
+    baseIntervalMs: 1000,
+    initialSpeed: 32,
+    onAdvance: (n) => advanceRef.current(n),
+  });
+  const handleAdvance = (n: number) => {
+    setGridIndex((prev) => Math.min(prev + n, maxIndex));
+  };
+  advanceRef.current = handleAdvance;
+
+  // 新成交行高亮时间戳：下方成交流 rowClassName 依赖（非时钟引擎状态，保留）
   const [lastFilledTs, setLastFilledTs] = useState<number | null>(null);
-  const timerRef = useRef<number | null>(null);
 
   // 加载组合回放数据
   useEffect(() => {
@@ -353,62 +334,37 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
     };
   }, [backtestId, bgSymbol, message, t]);
 
-  // 卸载清理定时器
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) window.clearInterval(timerRef.current);
-    };
-  }, []);
-
-  const maxIndex = (data?.grid_count ?? 1) - 1;
   const currentMs = data ? data.start_ms + gridIndex * data.grid_step_ms : 0;
 
-  const handlePause = useCallback(() => {
-    setPlaying(false);
-    if (timerRef.current) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
+  // 播到最后一格自动暂停（原 setInterval updater 内 handlePause 的等价语义）
+  useEffect(() => {
+    if (playing && data && gridIndex >= maxIndex) {
+      pause();
     }
-  }, []);
+  }, [playing, data, gridIndex, maxIndex, pause]);
 
-  const handlePlay = useCallback(() => {
+  const handleTogglePlay = useCallback(() => {
     if (!data || gridIndex >= maxIndex) return;
-    setPlaying(true);
-    timerRef.current = window.setInterval(() => {
-      setGridIndex((prev) => {
-        if (prev >= maxIndex) {
-          handlePause();
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 1000 / speed);
-  }, [data, gridIndex, maxIndex, speed, handlePause]);
-
-  const handleStop = () => {
-    handlePause();
-    setGridIndex(0);
-  };
-
-  const handleSpeedChange = (value: number) => {
-    setSpeed(value);
     if (playing) {
-      handlePause();
-      // 等待 state 提交后用新速度重启
-      window.setTimeout(() => {
-        setPlaying(true);
-        timerRef.current = window.setInterval(() => {
-          setGridIndex((prev) => {
-            if (prev >= maxIndex) {
-              setPlaying(false);
-              return prev;
-            }
-            return prev + 1;
-          });
-        }, 1000 / value);
-      }, 0);
+      pause();
+    } else {
+      play();
     }
-  };
+  }, [data, gridIndex, maxIndex, playing, play, pause]);
+
+  // 停止并回起点（原 handleStop；单步回退也复用 clamp 逻辑）
+  const handleReset = useCallback(() => {
+    pause();
+    setGridIndex(0);
+  }, [pause]);
+
+  const handleStep = useCallback(
+    (delta: number) => {
+      pause();
+      setGridIndex((prev) => Math.min(Math.max(prev + delta, 0), maxIndex));
+    },
+    [pause, maxIndex]
+  );
 
   // 事件步进：跳到下一个有成交的网格点
   const nextEventIndex = useMemo(() => {
@@ -544,103 +500,35 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
         }
       />
 
-      {/* 时钟控制栏 */}
-      <Card size="small" className="qc-card">
-        <Row align="middle" justify="space-between" gutter={[16, 16]}>
-          <Col flex="none">
-            <Space align="center">
-              <GlobalOutlined style={{ fontSize: 18, color: 'var(--qc-info)' }} />
-              <span style={{ fontWeight: 500 }}>{t('backtest_global_clock')}</span>
-              <span className="qc-chip quiet"><span className="qc-mono">{data.interval}</span></span>
-            </Space>
-          </Col>
-          <Col flex="auto" style={{ textAlign: 'center' }}>
-            <Space size="small" align="center">
-              <Tooltip title={t('backtest_stop_to_start')}>
-                <Button
-                  type="text"
-                  shape="circle"
-                  icon={<StopOutlined />}
-                  onClick={handleStop}
-                  disabled={gridIndex === 0}
-                  style={{ color: gridIndex === 0 ? undefined : 'var(--qc-error)', fontSize: 18 }}
-                />
-              </Tooltip>
+      <ReplayControlBar
+        isPlaying={playing}
+        speed={speed}
+        totalCount={data.grid_count}
+        currentIndex={gridIndex}
+        canStepBack={gridIndex > 0}
+        canStepForward={gridIndex < maxIndex}
+        // 组合视角不接 DatePicker（spec 决策：无主图截断可跳）；timestampAt 驱动
+        // 滑块 tooltip 与右侧 mono 时间戳（替代 bt-timebox）
+        timestampAt={(idx) => data.start_ms + idx * data.grid_step_ms}
+        onTogglePlay={handleTogglePlay}
+        onStep={handleStep}
+        onReset={handleReset}
+        onChangeSpeed={setSpeed}
+        onSeekIndex={setGridIndex}
+        actionsSlot={
+          <Space align="center">
+            <span className="qc-chip quiet"><span className="qc-mono">{data.interval}</span></span>
+            <Tooltip title={t('backtest_jump_next_trade')}>
               <Button
-                type="primary"
-                shape="circle"
-                size="large"
-                icon={playing ? <PauseOutlined /> : <CaretRightOutlined />}
-                onClick={playing ? handlePause : handlePlay}
-                disabled={gridIndex >= maxIndex}
-                className="bt-play-glow"
-                style={{ width: 48, height: 48, fontSize: 20 }}
+                type="text"
+                icon={<FastForwardOutlined />}
+                onClick={() => nextEventIndex !== null && setGridIndex(nextEventIndex)}
+                disabled={nextEventIndex === null || nextEventIndex <= gridIndex}
               />
-              <Tooltip title={t('backtest_step_one_grid')}>
-                <Button
-                  type="text"
-                  shape="circle"
-                  icon={<StepForwardOutlined />}
-                  onClick={() => setGridIndex((v) => Math.min(v + 1, maxIndex))}
-                  disabled={gridIndex >= maxIndex}
-                  style={{ fontSize: 16 }}
-                />
-              </Tooltip>
-              <Tooltip title={t('backtest_jump_next_trade')}>
-                <Button
-                  type="text"
-                  shape="circle"
-                  icon={<FastForwardOutlined />}
-                  onClick={() => nextEventIndex !== null && setGridIndex(nextEventIndex)}
-                  disabled={nextEventIndex === null || nextEventIndex <= gridIndex}
-                  style={{ fontSize: 16 }}
-                />
-              </Tooltip>
-              <Divider orientation="vertical" style={{ margin: '0 8px' }} />
-              <Tooltip title={t('play_speed')}>
-                <Space align="center">
-                  <ClockCircleOutlined style={{ color: 'var(--qc-text-quaternary)' }} />
-                  <Select
-                    value={speed}
-                    onChange={handleSpeedChange}
-                    style={{ width: 76 }}
-                    variant="borderless"
-                    popupMatchSelectWidth={false}
-                    options={SPEED_OPTIONS}
-                  />
-                </Space>
-              </Tooltip>
-            </Space>
-          </Col>
-          <Col flex="none">
-            <div className="bt-timebox">
-              <ClockCircleOutlined style={{ color: 'var(--qc-text-tertiary)' }} />
-              <span className="qc-mono" style={{ color: 'var(--qc-text)' }}>{formatDateTime(currentMs)}</span>
-            </div>
-          </Col>
-        </Row>
-        <Row align="middle" gutter={[16, 0]} style={{ marginTop: 8 }}>
-          <Col flex="none">
-            <span className="qc-mono" style={{ fontSize: 12, color: 'var(--qc-text-quaternary)' }}>
-              {gridIndex + 1}
-            </span>
-          </Col>
-          <Col flex="auto" style={{ padding: '0 8px' }}>
-            <Slider
-              min={0}
-              max={maxIndex}
-              value={gridIndex}
-              onChange={setGridIndex}
-              tooltip={{ formatter: (v) => formatDateTime(data.start_ms + (v ?? 0) * data.grid_step_ms) }}
-            />
-          </Col>
-          <Col flex="none">
-            <span className="qc-mono" style={{ fontSize: 12, color: 'var(--qc-text-quaternary)' }}>
-              {data.grid_count}
-            </span>
-          </Col>
-        </Row>
-      </Card>
+            </Tooltip>
+          </Space>
+        }
+      />
 
       {/* 账户状态条（§6.4 KPI：label 11px → mono 22px/650） */}
       {account && (
