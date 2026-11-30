@@ -1186,6 +1186,11 @@ export interface InboxNotificationItem {
   processed: boolean;
   /** 任务终态元数据：{ task_type, task_id, status, name? }（仅 WS 推送） */
   metadata?: Record<string, unknown>;
+  /**
+   * 语言中立渲染载荷（后端 notifications.display，任务类通知才有）：
+   * 缺失/未知 key 时按 content 原文回退（存量中文行），仅 REST inbox 返回或 WS metadata.display 透传
+   */
+  display?: { key: string; params?: Record<string, unknown> } | null;
 }
 
 /**
