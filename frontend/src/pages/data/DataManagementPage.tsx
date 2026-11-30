@@ -255,6 +255,36 @@ const DataManagementPage = () => {
   const [quoteFilter, setQuoteFilter] = useState<string>(restoredState?.pageState?.quoteFilter || 'all');
   // 质量筛选（demo 工具栏的 4 个 chips）：good=数据正常，warning/bad=存在缺口，unknown=无数据
   const [qualityFilter, setQualityFilter] = useState<'all' | 'good' | 'issue' | 'nodata'>('all');
+  // 三处「数据类型」下拉共用同一组分组选项：行情标的页批量采集卡 / 数据采集页签 /
+  // 历史行情浏览归档检索。文案与分组以数据采集页签为准（dm_opt_*）；历史行情浏览
+  // 此前各自用 DATA_KIND_LABEL 短文案导致两页下拉不一致，现收敛为单一事实源
+  const dataTypeOptions: { label: string; options: { value: string; label: string }[] }[] = [
+    {
+      label: t('dm_group_kline'),
+      options: [
+        { value: 'kline', label: t('dm_opt_kline') },
+        { value: 'markPriceKlines', label: t('dm_opt_mark') },
+        { value: 'indexPriceKlines', label: t('dm_opt_index') },
+        { value: 'premiumIndexKlines', label: t('dm_opt_premium') },
+      ],
+    },
+    {
+      label: t('dm_group_ticker'),
+      options: [
+        { value: 'aggTrades', label: t('dm_opt_aggtrades') },
+        { value: 'trades', label: t('dm_opt_trades') },
+        { value: 'bookDepth', label: t('dm_opt_bookdepth') },
+        { value: 'bookTicker', label: t('dm_opt_bookticker') },
+      ],
+    },
+    {
+      label: t('dm_group_deriv'),
+      options: [
+        { value: 'fundingRate', label: t('dm_opt_funding') },
+        { value: 'openInterest', label: t('dm_opt_oi') },
+      ],
+    },
+  ];
   // 行情标的页签底部「批量数据采集」卡：只选数据类型与模式，区间/周期/并发走「数据采集」页签
   const [quickDataType, setQuickDataType] = useState<DataKind>('kline');
   const [quickMode, setQuickMode] = useState<'inc' | 'full'>('inc');
@@ -2256,29 +2286,6 @@ const DataManagementPage = () => {
     // 衍生数据只有 um/cm，spot 无意义
     const marketOptions: MarketType[] = isDerivKind(archiveKind) ? (['um', 'cm'] as MarketType[]) : ARCHIVE_MARKETS;
     const symbolOptions = (archiveSymbolsMap[`${archiveKind}__${archiveMarket}`] ?? []).map((sym) => ({ value: sym, label: sym }));
-    const kindGroups = [
-      {
-        label: t('dm_group_kline'),
-        options: (['kline', 'markPriceKlines', 'indexPriceKlines', 'premiumIndexKlines'] as Array<ArchiveKind | 'kline'>).map((k) => ({
-          value: k,
-          label: (DATA_KIND_LABEL as Record<string, string>)[k] ?? k,
-        })),
-      },
-      {
-        label: t('dm_group_ticker'),
-        options: (['aggTrades', 'trades', 'bookDepth', 'bookTicker'] as ArchiveKind[]).map((k) => ({
-          value: k,
-          label: (DATA_KIND_LABEL as Record<string, string>)[k] ?? k,
-        })),
-      },
-      {
-        label: t('dm_group_deriv'),
-        options: DERIV_KINDS.map((k) => ({
-          value: k,
-          label: (DATA_KIND_LABEL as Record<string, string>)[k] ?? k,
-        })),
-      },
-    ];
     const resetSelection = () => {
       setArchiveSymbol('');
       setArchiveMeta(null);
@@ -2309,7 +2316,7 @@ const DataManagementPage = () => {
                   if (isDerivKind(kind) && archiveMarket === 'spot') setArchiveMarket('um');
                   if (!isDerivKind(kind) && archiveMarket !== 'spot' && !ARCHIVE_MARKETS.includes(archiveMarket)) setArchiveMarket('spot');
                 }}
-                options={kindGroups}
+                options={dataTypeOptions}
                 showSearch
                 optionFilterProp="label"
               />
@@ -3177,33 +3184,7 @@ const DataManagementPage = () => {
           style={{ width: 240 }}
           showSearch
           optionFilterProp="label"
-          options={[
-            {
-              label: t('dm_group_kline'),
-              options: [
-                { value: 'kline', label: t('dm_opt_kline') },
-                { value: 'markPriceKlines', label: t('dm_opt_mark') },
-                { value: 'indexPriceKlines', label: t('dm_opt_index') },
-                { value: 'premiumIndexKlines', label: t('dm_opt_premium') },
-              ],
-            },
-            {
-              label: t('dm_group_ticker'),
-              options: [
-                { value: 'aggTrades', label: t('dm_opt_aggtrades') },
-                { value: 'trades', label: t('dm_opt_trades') },
-                { value: 'bookDepth', label: t('dm_opt_bookdepth') },
-                { value: 'bookTicker', label: t('dm_opt_bookticker') },
-              ],
-            },
-            {
-              label: t('dm_group_deriv'),
-              options: [
-                { value: 'fundingRate', label: t('dm_opt_funding') },
-                { value: 'openInterest', label: t('dm_opt_oi') },
-              ],
-            },
-          ]}
+          options={dataTypeOptions}
         />
         <Segmented
           className="qc-seg"
@@ -3318,33 +3299,7 @@ const DataManagementPage = () => {
                 className="w-full"
                 showSearch
                 optionFilterProp="label"
-                options={[
-                  {
-                    label: t('dm_group_kline'),
-                    options: [
-                      { value: 'kline', label: t('dm_opt_kline') },
-                      { value: 'markPriceKlines', label: t('dm_opt_mark') },
-                      { value: 'indexPriceKlines', label: t('dm_opt_index') },
-                      { value: 'premiumIndexKlines', label: t('dm_opt_premium') },
-                    ],
-                  },
-                  {
-                    label: t('dm_group_ticker'),
-                    options: [
-                      { value: 'aggTrades', label: t('dm_opt_aggtrades') },
-                      { value: 'trades', label: t('dm_opt_trades') },
-                      { value: 'bookDepth', label: t('dm_opt_bookdepth') },
-                      { value: 'bookTicker', label: t('dm_opt_bookticker') },
-                    ],
-                  },
-                  {
-                    label: t('dm_group_deriv'),
-                    options: [
-                      { value: 'fundingRate', label: t('dm_opt_funding') },
-                      { value: 'openInterest', label: t('dm_opt_oi') },
-                    ],
-                  },
-                ]}
+                options={dataTypeOptions}
               />
             </Form.Item>
 
