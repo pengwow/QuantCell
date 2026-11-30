@@ -30,13 +30,41 @@ def _collect_calls(monkeypatch, target: str):
 class TestCollectorHook:
     def test_complete_succeeded(self, monkeypatch):
         calls = _collect_calls(monkeypatch, "collector.utils.task_manager.notify_task_event")
-        task_manager._notify_terminal("t-1", task_manager.TASK_STATUS_SUCCEEDED, name="crypto_download")
-        assert calls == [("collector_task", "t-1", "SUCCEEDED", "crypto_download", None)]
+        # 新契约：_notify_terminal 接 task dict，内部用 _describe_task 拼「类型 · 标的 · 市场 · 时间窗」详情
+        task_manager._notify_terminal(
+            {
+                "task_id": "t-1",
+                "task_type": "download_crypto",
+                "params": {
+                    "data_type": "kline",
+                    "symbols": ["BTCUSDT", "ETHUSDT"],
+                    "market": "spot",
+                    "interval": ["1h"],
+                    "start": "2025-11-01 00:00:00",
+                    "end": "2025-11-30 00:00:00",
+                },
+            },
+            task_manager.TASK_STATUS_SUCCEEDED,
+        )
+        assert calls == [
+            (
+                "collector_task",
+                "t-1",
+                "SUCCEEDED",
+                "K线数据 · BTCUSDT ETHUSDT · 现货 · 1h · 2025-11-01 → 2025-11-30",
+                None,
+            )
+        ]
 
     def test_failed_with_error(self, monkeypatch):
         calls = _collect_calls(monkeypatch, "collector.utils.task_manager.notify_task_event")
-        task_manager._notify_terminal("t-2", task_manager.TASK_STATUS_FAILED, name="crypto_download", error="超时")
-        assert calls == [("collector_task", "t-2", "FAILED", "crypto_download", "超时")]
+        task_manager._notify_terminal(
+            {"task_id": "t-2", "task_type": "_unknown_type", "params": {}},
+            task_manager.TASK_STATUS_FAILED,
+            error="超时",
+        )
+        # 未知类型退化为裸标识而非空文案（与旧行为一致的兜底底线）
+        assert calls == [("collector_task", "t-2", "FAILED", "_unknown_type", "超时")]
 
     def test_wired_into_terminal_exits(self):
         # complete_task / fail_task 是采集任务唯一的两个终态收口，都必须调挂钩

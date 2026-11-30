@@ -110,7 +110,13 @@ class TestCollectorCompensation:
         with comp_sessionmaker() as db:
             db.add_all(
                 [
-                    Task(task_id="c1", task_type="crypto_download", status="pending", params="{}"),
+                    # c1 带真实 params → 通知拼可读详情；c2 空参数 + 旧类型标识 → 退化裸标识
+                    Task(
+                        task_id="c1",
+                        task_type="download_crypto",
+                        status="pending",
+                        params='{"data_type": "kline", "symbols": ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT"], "market": "um"}',
+                    ),
                     Task(task_id="c2", task_type="crypto_download", status="running", params="{}"),
                     Task(task_id="c3", task_type="crypto_download", status="completed", params="{}"),
                 ]
@@ -126,7 +132,10 @@ class TestCollectorCompensation:
             rows = {r.task_id: r.status for r in db.query(task_manager.Task).all()}
         assert rows == {"c1": "failed", "c2": "failed", "c3": "completed"}
         assert [(c[1], c[2]) for c in calls] == [("c1", "INTERRUPTED"), ("c2", "INTERRUPTED")]
-        assert all(c[3] == "crypto_download" for c in calls)
+        assert [c[3] for c in calls] == [
+            "K线数据 · BTCUSDT ETHUSDT SOLUSDT 等 4 个标的 · U本位合约",
+            "crypto_download",
+        ]
 
 
 class TestBacktestCompensation:

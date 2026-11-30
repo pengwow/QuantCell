@@ -1,6 +1,7 @@
 # 任务管理器，用于管理下载任务和进度追踪
 
 import asyncio
+import json
 import threading
 import time
 import uuid
@@ -31,13 +32,76 @@ class TaskStatus(StrEnum):
     FAILED = "failed"  # 失败
 
 
-def _notify_terminal(task_id: str, status: str, *, name: str, error: str | None = None) -> None:
+# 通知详情行的用户可读中文名（与前端 DATA_KIND_LABEL 同口径）：内部类型标识
+# （download_crypto / archive_*）直接给用户看不懂，发通知前先翻译
+_DATA_TYPE_LABELS = {
+    "kline": "K线数据",
+    "aggTrades": "归集交易",
+    "trades": "逐笔交易",
+    "bookDepth": "深度快照",
+    "bookTicker": "最优挂单",
+    "markPriceKlines": "标记价格K线",
+    "indexPriceKlines": "指数价格K线",
+    "premiumIndexKlines": "溢价指数K线",
+    "fundingRate": "资金费率",
+    "openInterest": "持仓量",
+}
+_ARCHIVE_TASK_LABELS = {
+    "archive_agg_trades": "归集交易下载",
+    "archive_trades": "逐笔交易下载",
+    "archive_book_depth": "深度快照下载",
+    "archive_book_ticker": "最优挂单下载",
+    "archive_mark_klines": "标记价格K线下载",
+    "archive_index_klines": "指数价格K线下载",
+    "archive_premium_klines": "溢价指数K线下载",
+}
+_MARKET_LABELS = {"spot": "现货", "um": "U本位合约", "cm": "币本位合约"}
+
+
+def _describe_task(task_type: str, params: dict[str, Any]) -> str:
+    """把任务类型 + params 拼成通知详情行
+
+    例：「K线数据 · BTCUSDT ETHUSDT · 现货 · 1h · 2025-11-01 → 2025-11-30」。
+    标的超过 3 个收敛为「前 3 个 + 等 N 个标的」，避免通知渲染成超长串。
+    params 缺失时退化为纯类型名，保证 content 可读（不再裸显内部标识）。
+    """
+    if task_type == "download_crypto":
+        label = _DATA_TYPE_LABELS.get(params.get("data_type", "kline"), "K线数据")
+        # download_crypto 的 interval 是 list（['1m','5m']）；旧记录可能是字符串
+        intervals = params.get("interval") or []
+        interval_text = "/".join(map(str, intervals)) if isinstance(intervals, list) else str(intervals)
+    else:
+        label = _ARCHIVE_TASK_LABELS.get(task_type, task_type or "数据采集任务")
+        interval_text = str(params.get("interval") or "")
+
+    parts = [label]
+    symbols = params.get("symbols") or []
+    if symbols:
+        if len(symbols) <= 3:
+            parts.append(" ".join(symbols))
+        else:
+            parts.append(f"{' '.join(symbols[:3])} 等 {len(symbols)} 个标的")
+    market = params.get("market")
+    if market:
+        parts.append(_MARKET_LABELS.get(market, market))
+    if interval_text:
+        parts.append(interval_text)
+    start = params.get("start_date") or params.get("start")
+    end = params.get("end_date") or params.get("end")
+    if start and end:
+        parts.append(f"{str(start)[:10]} → {str(end)[:10]}")
+    return " · ".join(parts)
+
+
+def _notify_terminal(task: dict[str, Any], status: str, *, error: str | None = None) -> None:
     """采集任务终态唯一通知出口；complete_task/fail_task 各调一次
 
-    name 用任务类型标识（如 crypto_download）：TaskInfo 没有
-    独立 name 字段，params 里的名字不可靠。
+    TaskInfo 没有独立 name 字段，此前直接把内部 task_type 标识（如
+    download_crypto）当通知 content，用户看不出是什么任务；改为从
+    params 拼人类可读的详情行。
     """
-    notify_task_event("collector_task", task_id, status, name=name or None, error=error)
+    name = _describe_task(task.get("task_type", ""), task.get("params") or {})
+    notify_task_event("collector_task", task["task_id"], status, name=name, error=error)
 
 
 class TaskManager:
@@ -388,7 +452,7 @@ class TaskManager:
             logger.error(f"更新数据库任务状态失败: task_id={task_id}, error={e}")
 
         # 终态通知（WS 未连接的提前 return 在其后，不影响本挂钩）
-        _notify_terminal(task_id, TASK_STATUS_SUCCEEDED, name=self._tasks[task_id].get("task_type", ""))
+        _notify_terminal(self._tasks[task_id], TASK_STATUS_SUCCEEDED)
 
         # 通过WebSocket推送状态更新
         try:
@@ -457,9 +521,8 @@ class TaskManager:
             logger.error(f"更新数据库任务状态失败: task_id={task_id}, error={e}")
 
         _notify_terminal(
-            task_id,
+            self._tasks[task_id],
             TASK_STATUS_FAILED,
-            name=self._tasks[task_id].get("task_type", ""),
             error=error_message,
         )
 
@@ -608,7 +671,9 @@ def compensate_interrupted_tasks() -> int:
         db = _collector_db_session()
         try:
             rows = db.query(Task).filter(Task.status.in_(("pending", "running"))).all()
-            stale = [(r.task_id, r.task_type) for r in rows]
+            # params 落库为 JSON 字符串，解析后复用 _describe_task 拼可读通知；
+            # 损坏的 JSON 退回空 dict，通知退化为纯类型名
+            stale = [(r.task_id, r.task_type, r.params) for r in rows]
             for row in rows:
                 row.status = "failed"
                 row.error_message = "服务重启，任务被中断"
@@ -619,12 +684,16 @@ def compensate_interrupted_tasks() -> int:
     except Exception:
         logger.exception("[采集] 启动补偿扫描失败")
         return 0
-    for task_id, task_type in stale:
+    for task_id, task_type, params_raw in stale:
+        try:
+            params = json.loads(params_raw) if params_raw else {}
+        except (TypeError, ValueError):
+            params = {}
         notify_task_event(
             "collector_task",
             task_id,
             TASK_STATUS_INTERRUPTED,
-            name=task_type or None,
+            name=_describe_task(task_type or "", params),
             error="服务重启，任务被中断",
         )
     return len(stale)
