@@ -1315,11 +1315,11 @@ ul.qc-pagination li.ant-pagination-jump-next {
   color: var(--qc-text-tertiary);
 }
 
+/* 标签列随文案自适应（下拉同源长文案如「Spot / UM / CM 现货及合约K线 · parquet」），
+   不再固定 150px 截断；占比条 flex:1 自动吃剩余宽度 */
 .qc-cmp-row .cl {
-  flex: 0 0 150px;
-  overflow: hidden;
+  flex: 0 0 auto;
   white-space: nowrap;
-  text-overflow: ellipsis;
 }
 
 .qc-cmp-row .bar {
