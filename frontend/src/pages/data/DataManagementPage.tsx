@@ -267,7 +267,8 @@ const DataManagementPage = () => {
   const [symbolLoading, setSymbolLoading] = useState(false);
   const [searchText, setSearchText] = useState(restoredState?.pageState?.searchText || '');
   const [quoteFilter, setQuoteFilter] = useState<string>(restoredState?.pageState?.quoteFilter || 'all');
-  // 质量筛选（demo 工具栏的 4 个 chips）：good=数据正常，warning/bad=存在缺口，unknown=无数据
+  // 本地数据筛选（demo 工具栏的 4 个 chips）：good=数据齐（本地有且 7 天内更新），
+  // issue=未更新，nodata=暂无/未知（本地无历史数据或尚未检测出结果）
   const [qualityFilter, setQualityFilter] = useState<'all' | 'good' | 'issue' | 'nodata'>('all');
   // 三处「数据类型」下拉共用同一组分组选项：行情标的页批量采集卡 / 数据采集页签 /
   // 历史行情浏览归档检索。文案与分组以数据采集页签为准（dm_opt_*）；历史行情浏览
@@ -512,7 +513,7 @@ const DataManagementPage = () => {
       result = result.filter((s) => activeGroup.symbolIds.includes(s.symbol));
     }
 
-    // 质量过滤：按归档覆盖三态（good=已归档在更新 / warning=归档滞后 / none+unknown=无归档或未知）
+    // 本地数据过滤：按归档覆盖三态（good=数据齐 / warning=未更新 / none+unknown=暂无或未知）
     if (qualityFilter !== 'all') {
       result = result.filter((s) => {
         const q = s.dataQuality ?? 'unknown';
@@ -881,11 +882,16 @@ const DataManagementPage = () => {
     await fetchMarketData(currentPageSymbols.map(s => s.symbol));
   };
 
-  // ==================== 归档覆盖批量检测 ====================
-  // 「归档状态」列的真实质量来自 symbol-coverage（较慢的归档元数据接口）：名册与
+  // ==================== 本地数据批量检测 ====================
+  // 「本地数据」列的真实状态来自 symbol-coverage（较慢的归档元数据接口）：名册与
   // 行情快照先照常渲染，本 effect 只对当前页、未检测过的标的分批拉覆盖，逐标的
-  // 回填行状态（局部转圈 → 已归档/归档滞后/无归档）。检测结果与标的简况展开面板
+  // 回填行状态（局部转圈 → 数据齐/未更新/暂无）。检测结果与标的简况展开面板
   // 共享 coverageFetchedRef / symbolCoverage 缓存，展开时不再重复请求。
+  //
+  // 竞态修复：早期版本在 effect cleanup 里丢弃进行中的结果，而「已查过」标记不
+  // 回滚 → 检测中途翻页/筛选会让被打断的标的永久卡「检测中」（刷新页面才恢复）。
+  // 现取消丢弃逻辑：两处 setState 均为按 symbol 匹配的函数式更新，晚到的响应
+  // 写入最新状态即幂等收敛（重复 GET 只发生在依赖重跑之间，无害）。
   const pageSymbolKey = filteredSymbols
     .slice((currentPage - 1) * pageSize, currentPage * pageSize)
     .map((s) => s.symbol)
@@ -894,22 +900,19 @@ const DataManagementPage = () => {
     if (!pageSymbolKey) return;
     const pending = pageSymbolKey.split(',').filter((sym) => !coverageFetchedRef.current.has(sym));
     if (pending.length === 0) return;
-    let cancelled = false;
     const runBatches = async () => {
       // ponytail: 每批 10 个、批间串行，压低对归档元数据的瞬时压力；快速翻页会残留
-      // 少量幂等小 GET（结果按 symbol 落入缓存/行状态，跨页回填无害），翻车再升级 AbortController
-      for (let i = 0; i < pending.length && !cancelled; i += 10) {
+      // 少量幂等小 GET，结果按 symbol 落入缓存/行状态，跨页回填无害，翻车再升级 AbortController
+      for (let i = 0; i < pending.length; i += 10) {
         await Promise.all(pending.slice(i, i + 10).map(async (sym) => {
           coverageFetchedRef.current.add(sym);
           try {
             const coverage = await dataApi.getSymbolCoverage(sym, 'spot');
-            if (cancelled) return;
             setSymbolCoverage((prev) => ({ ...prev, [sym]: coverage }));
             const dq = classifyArchiveState(coverage.bar_rows, coverage.latest_date);
             setSymbols((prev) => prev.map((s) => (s.symbol === sym ? { ...s, dataQuality: dq, qualityChecked: true } : s)));
           } catch (error) {
             coverageFetchedRef.current.delete(sym);
-            if (cancelled) return;
             console.warn('archive coverage check failed:', sym, error);
             // 失败也落定：显示「未知」chip，不自动重试（翻页重进会重新检测）
             setSymbols((prev) => prev.map((s) => (s.symbol === sym ? { ...s, qualityChecked: true } : s)));
@@ -918,7 +921,6 @@ const DataManagementPage = () => {
       }
     };
     runBatches();
-    return () => { cancelled = true; };
   }, [pageSymbolKey]);
 
   // 处理分页变化（条数变化经 hook 写回全局配置，全站生效）
@@ -1438,7 +1440,7 @@ const DataManagementPage = () => {
     }
   };
 
-  // 获取归档状态标签
+  // 获取本地数据状态标签（口径 = 本地历史数据的覆盖与新鲜度）
   // §6.2 chip 化状态标签（ok/warn/down/quiet 四态）；语义 = 归档覆盖真实状态
   const getQualityTag = (quality?: string) => {
     switch (quality) {
@@ -2955,7 +2957,7 @@ const DataManagementPage = () => {
     {
       title: t('data_status'),
       key: 'dataStatus',
-      // 归档状态 chip + 更新时间两件套（实测最宽「已归档 + 11-22 04:00」≈128）
+      // 本地数据 chip + 更新时间两件套（实测最宽「数据齐 + 11-22 04:00」≈128）
       width: 132,
       render: (_: unknown, record: SymbolData) => (
         <span className="qc-row-chips">
@@ -3589,7 +3591,7 @@ const DataManagementPage = () => {
     <Row gutter={[16, 16]}>
       <Col xs={24} lg={8}>
         <Card className="qc-card" title={t('dm_quality_overview')}>
-          {/* demo 质量概览：6 个指标（评分 / 已归档 / 归档滞后 / 无归档 / 未知 / 上次检测）+ 运行检查；计数口径=行情标的归档状态列 */}
+          {/* demo 质量概览：6 个指标（评分 / 数据齐 / 未更新 / 暂无 / 未知 / 上次检测）+ 运行检查；计数口径=行情标的本地数据列 */}
           <div className="qc-kpi-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
             <div className="qc-kpi">
               <div className="qc-kpi-lb">{t('dm_quality_score')}</div>
