@@ -2319,6 +2319,7 @@ const DataManagementPage = () => {
                 options={dataTypeOptions}
                 showSearch
                 optionFilterProp="label"
+                popupMatchSelectWidth={false}
               />
             </div>
             <div style={{ width: 120 }}>
@@ -3185,6 +3186,7 @@ const DataManagementPage = () => {
           showSearch
           optionFilterProp="label"
           options={dataTypeOptions}
+          popupMatchSelectWidth={false}
         />
         <Segmented
           className="qc-seg"
@@ -3300,6 +3302,7 @@ const DataManagementPage = () => {
                 showSearch
                 optionFilterProp="label"
                 options={dataTypeOptions}
+                popupMatchSelectWidth={false}
               />
             </Form.Item>
 

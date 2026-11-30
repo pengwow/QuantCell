@@ -90,4 +90,4 @@
 - **自选组改名/改色必须整行回传**：`PUT /data-pools/{id}` 是整行覆盖，行内编辑只发 `name`（或只发 `color`）会把 `description` 清空。`handleRenameGroup` / `handleUpdateGroupColor` 都显式回传 `name + description + color` 三件套
 - **组色历史值 `#1890ff` 不在 6 色里**：旧数据建组时用的 `QUANT_COLORS.info` 之外的值（老初始值 `#1890ff`）会让 6 色块全都非选中、看起来「没有颜色」。弹窗显示时用 `groupSwatchColor()` 归到蓝色（demo `wlColorOf` 同口径），点蓝色即把旧值规范化写回；若发现某行 6 个色块全无选中态，说明归一化被去掉了
 - **数据管理页签条曾贴页面左缘（已修）**：`.ant-tabs-nav-list` 与卡头标题原本差 14px（244 vs 259），视觉上页签比下方卡片更靠左。现给页签条 `paddingInline: 14`，四个页签的页签文字 / 首个卡头 title / 卡内内容落在同一格线（实测 `x` 差 ≤ 2px）；回归时若页签文字又跑到卡头标题左侧 14px，说明 `tabBarStyle` 被去掉
-- **三处「数据类型」下拉共用 `dataTypeOptions`（dm_opt_* 长文案）**：行情标的页批量采集卡 / 数据采集页签 / 历史行情浏览·归档检索的「数据类型」下拉都来自同一数组（K 线数据/行情数据/衍生品指标三组，选项如「Spot / UM / CM 现货及合约K线」）；`DATA_KIND_LABEL` 短文案只用于**显示值**（任务表类型 chip、归档摘要 kindLabel、副标计数等），不要再拿它拼下拉选项，否则历史行情浏览会退回与数据采集页不一致的旧短文案
+- **三处「数据类型」下拉共用 `dataTypeOptions`（dm_opt_* 长文案）**：行情标的页批量采集卡 / 数据采集页签 / 历史行情浏览·归档检索的「数据类型」下拉都来自同一数组（K 线数据/行情数据/衍生品指标三组，选项如「Spot / UM / CM 现货及合约K线」），且三处均带 `popupMatchSelectWidth={false}`（弹层宽度按最长选项自适应，否则历史行情浏览的窄 Select 弹层会把长文案截成省略号）；`DATA_KIND_LABEL` 短文案只用于**显示值**（任务表类型 chip、归档摘要 kindLabel、副标计数等），不要再拿它拼下拉选项，否则历史行情浏览会退回与数据采集页不一致的旧短文案
