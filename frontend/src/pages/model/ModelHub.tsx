@@ -100,10 +100,9 @@ export default function ModelHub() {
         activeKey={tab}
         onChange={handleTabChange}
         items={[
-          { key: 'models', label: '模型总表', children: <UnifiedModelTable refreshKey={refreshKey} onStats={handleStats} /> },
-          { key: 'train', label: '训练工作台', children: <TrainingWorkbench onTrainSuccess={goToListAfterTrain} /> },
-          { key: 'ensemble', label: '模型集成', children: <EnsembleWorkbench /> },
-          // 页签 label 硬编码中文（该页未接 i18n），保持原样不扩大 diff
+          { key: 'models', label: t('model_hub.tab_models'), children: <UnifiedModelTable refreshKey={refreshKey} onStats={handleStats} /> },
+          { key: 'train', label: t('model_hub.tab_train'), children: <TrainingWorkbench onTrainSuccess={goToListAfterTrain} /> },
+          { key: 'ensemble', label: t('model_hub.tab_ensemble'), children: <EnsembleWorkbench /> },
         ]}
       />
       <RetrainLedgerModal open={ledgerOpen} onClose={() => setLedgerOpen(false)} />
