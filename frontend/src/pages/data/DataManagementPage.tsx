@@ -59,6 +59,7 @@ import {
   FileSearchOutlined,
   SearchOutlined,
   PlayCircleOutlined,
+  LoadingOutlined,
 } from '@ant-design/icons';
 import type { InputRef, MenuProps, TableProps } from 'antd';
 
@@ -138,6 +139,17 @@ const taskSubStyle = {
   textOverflow: 'ellipsis',
 } as const;
 
+// 归档三态判定：以「最新 bar 距今天数」近似判断是否仍在更新。
+// ponytail: naive heuristic——只反映归档新鲜度（覆盖接口无 bar 连续性信息），
+// bar 级缺口交给数据质量页签的 7 维扫描；7 天阈值兼容节假日停更 + 手动补采间隔。
+const ARCHIVE_STALE_DAYS = 7;
+const classifyArchiveState = (barRows?: number, latestDate?: string | null): 'good' | 'warning' | 'none' => {
+  if (!barRows) return 'none';
+  if (!latestDate) return 'warning';
+  const days = (Date.now() - new Date(`${latestDate}T00:00:00Z`).getTime()) / 86_400_000;
+  return days <= ARCHIVE_STALE_DAYS ? 'good' : 'warning';
+};
+
 // 系统配置
 const SYSTEM_CONFIG = {
   current_market_type: 'crypto',
@@ -172,7 +184,9 @@ interface SymbolData {
   low24h: number | null;
   hasData: boolean;
   lastUpdateTime?: string;
-  dataQuality?: 'good' | 'warning' | 'bad' | 'unknown';
+  dataQuality?: 'good' | 'warning' | 'none' | 'unknown';
+  // 归档覆盖是否已落定（含查询失败）；false 时数据状态列显示转圈而不是先猜一个值
+  qualityChecked?: boolean;
   availableIntervals: string[];
   autoUpdate: boolean;
   marketCap?: number;
@@ -498,13 +512,13 @@ const DataManagementPage = () => {
       result = result.filter((s) => activeGroup.symbolIds.includes(s.symbol));
     }
 
-    // 质量过滤：无数据 = unknown；存在缺口 = warning/bad；数据正常 = good
+    // 质量过滤：按归档覆盖三态（good=已归档在更新 / warning=归档滞后 / none+unknown=无归档或未知）
     if (qualityFilter !== 'all') {
       result = result.filter((s) => {
         const q = s.dataQuality ?? 'unknown';
-        if (qualityFilter === 'nodata') return q === 'unknown';
+        if (qualityFilter === 'nodata') return q === 'none' || q === 'unknown';
         if (qualityFilter === 'good') return q === 'good';
-        return q === 'warning' || q === 'bad';
+        return q === 'warning';
       });
     }
 
@@ -761,6 +775,7 @@ const DataManagementPage = () => {
           low24h: null,
           hasData: false,
           dataQuality: 'unknown',
+          qualityChecked: false,
           availableIntervals: [],
           autoUpdate: false,
           rank: index + 1,
@@ -835,7 +850,6 @@ const DataManagementPage = () => {
             high24h: marketData.high_24h ?? null,
             low24h: marketData.low_24h ?? null,
             hasData: true,
-            dataQuality: 'good',
           };
         }
         return symbol;
@@ -866,6 +880,46 @@ const DataManagementPage = () => {
     // 只获取当前页的市场数据
     await fetchMarketData(currentPageSymbols.map(s => s.symbol));
   };
+
+  // ==================== 归档覆盖批量检测 ====================
+  // 「归档状态」列的真实质量来自 symbol-coverage（较慢的归档元数据接口）：名册与
+  // 行情快照先照常渲染，本 effect 只对当前页、未检测过的标的分批拉覆盖，逐标的
+  // 回填行状态（局部转圈 → 已归档/归档滞后/无归档）。检测结果与标的简况展开面板
+  // 共享 coverageFetchedRef / symbolCoverage 缓存，展开时不再重复请求。
+  const pageSymbolKey = filteredSymbols
+    .slice((currentPage - 1) * pageSize, currentPage * pageSize)
+    .map((s) => s.symbol)
+    .join(',');
+  useEffect(() => {
+    if (!pageSymbolKey) return;
+    const pending = pageSymbolKey.split(',').filter((sym) => !coverageFetchedRef.current.has(sym));
+    if (pending.length === 0) return;
+    let cancelled = false;
+    const runBatches = async () => {
+      // ponytail: 每批 10 个、批间串行，压低对归档元数据的瞬时压力；快速翻页会残留
+      // 少量幂等小 GET（结果按 symbol 落入缓存/行状态，跨页回填无害），翻车再升级 AbortController
+      for (let i = 0; i < pending.length && !cancelled; i += 10) {
+        await Promise.all(pending.slice(i, i + 10).map(async (sym) => {
+          coverageFetchedRef.current.add(sym);
+          try {
+            const coverage = await dataApi.getSymbolCoverage(sym, 'spot');
+            if (cancelled) return;
+            setSymbolCoverage((prev) => ({ ...prev, [sym]: coverage }));
+            const dq = classifyArchiveState(coverage.bar_rows, coverage.latest_date);
+            setSymbols((prev) => prev.map((s) => (s.symbol === sym ? { ...s, dataQuality: dq, qualityChecked: true } : s)));
+          } catch (error) {
+            coverageFetchedRef.current.delete(sym);
+            if (cancelled) return;
+            console.warn('archive coverage check failed:', sym, error);
+            // 失败也落定：显示「未知」chip，不自动重试（翻页重进会重新检测）
+            setSymbols((prev) => prev.map((s) => (s.symbol === sym ? { ...s, qualityChecked: true } : s)));
+          }
+        }));
+      }
+    };
+    runBatches();
+    return () => { cancelled = true; };
+  }, [pageSymbolKey]);
 
   // 处理分页变化（条数变化经 hook 写回全局配置，全站生效）
   const handlePageChange = (page: number, size?: number) => {
@@ -1384,20 +1438,29 @@ const DataManagementPage = () => {
     }
   };
 
-  // 获取质量状态标签
-  // §6.2 chip 化的质量标签（原 antd Tag 改 qc-chip：ok/warn/down/quiet 四态）
+  // 获取归档状态标签
+  // §6.2 chip 化状态标签（ok/warn/down/quiet 四态）；语义 = 归档覆盖真实状态
   const getQualityTag = (quality?: string) => {
     switch (quality) {
       case 'good':
         return <span className="qc-chip ok">{t('dm_quality_good')}</span>;
       case 'warning':
         return <span className="qc-chip warn">{t('dm_quality_warning')}</span>;
-      case 'bad':
-        return <span className="qc-chip down">{t('dm_quality_bad')}</span>;
+      case 'none':
+        return <span className="qc-chip quiet">{t('dm_quality_none')}</span>;
       default:
         return <span className="qc-chip quiet">{t('dm_quality_unknown')}</span>;
     }
   };
+
+  // 数据状态列统一渲染：覆盖未落定（接口在途/尚未轮到）先转圈，落定后才给结论 chip
+  const renderQualityCell = (s: SymbolData) =>
+    s.qualityChecked ? getQualityTag(s.dataQuality) : (
+      <span className="qc-chip quiet">
+        <LoadingOutlined spin style={{ marginRight: 4 }} />
+        {t('dm_quality_checking')}
+      </span>
+    );
 
   // 获取价格变化颜色（JS 侧语义色走 var(--qc-*)，跟主题切换）
   const getPriceChangeColor = (change: number) => change >= 0 ? 'var(--qc-success)' : 'var(--qc-error)';
@@ -2706,7 +2769,7 @@ const DataManagementPage = () => {
           <span style={{ fontSize: 13, fontWeight: 650 }}>{t('dm_symbol_profile')}</span>
           <span className="qc-mono" style={{ fontSize: 12, color: 'var(--qc-text-secondary)' }}>{s.symbol}</span>
           {s.rank ? <span className="qc-chip quiet qc-mono">#{s.rank}</span> : null}
-          {s.hasData ? getQualityTag(s.dataQuality) : <span className="qc-chip quiet">{t('no_data')}</span>}
+          {renderQualityCell(s)}
           {/* 表内展开时面板宽 = 表格宽（1200 > 可视 958），靠右对齐会把涨跌推出可视区，故跟随流内排 */}
           <span className="qc-cell-time qc-mono">
             {t('change_24h')}{' '}
@@ -2892,19 +2955,15 @@ const DataManagementPage = () => {
     {
       title: t('data_status'),
       key: 'dataStatus',
-      // 质量 chip + 更新时间两件套（实测最宽「良好 + 11-22 04:00」≈128）
+      // 归档状态 chip + 更新时间两件套（实测最宽「已归档 + 11-22 04:00」≈128）
       width: 132,
       render: (_: unknown, record: SymbolData) => (
-        record.hasData ? (
-          <span className="qc-row-chips">
-            {getQualityTag(record.dataQuality)}
-            {record.lastUpdateTime && (
-              <span className="qc-cell-time qc-mono">{record.lastUpdateTime}</span>
-            )}
-          </span>
-        ) : (
-          <span className="qc-chip quiet">{t('no_data')}</span>
-        )
+        <span className="qc-row-chips">
+          {renderQualityCell(record)}
+          {record.lastUpdateTime && (
+            <span className="qc-cell-time qc-mono">{record.lastUpdateTime}</span>
+          )}
+        </span>
       ),
     },
     {
@@ -3110,7 +3169,7 @@ const DataManagementPage = () => {
                   </Row>
                   <Divider style={{ margin: 'var(--spacing-qc-2) 0' }} />
                   <Row justify="space-between" align="middle">
-                    {getQualityTag(symbol.dataQuality)}
+                    {renderQualityCell(symbol)}
                     <Space>
                       {!symbol.hasData ? (
                         <Button
@@ -3522,15 +3581,15 @@ const DataManagementPage = () => {
     );
   };
 
-  // 质量概览 KPI 计数与占比（分母=已检测数，是纯展示算术）
-  const kpiQualityCount = (q: 'good' | 'warning' | 'bad') =>
+  // 质量概览 KPI 计数与占比（分母=已检测数，是纯展示算术；语义=归档覆盖三态）
+  const kpiQualityCount = (q: 'good' | 'warning' | 'none' | 'unknown') =>
     symbols.filter((s) => s.dataQuality === q).length;
   // 渲染数据质量
   const renderQuality = () => (
     <Row gutter={[16, 16]}>
       <Col xs={24} lg={8}>
         <Card className="qc-card" title={t('dm_quality_overview')}>
-          {/* demo 质量概览：6 个指标（评分 / 良好 / 警告 / 异常 / 未检测 / 上次检测）+ 运行检查 */}
+          {/* demo 质量概览：6 个指标（评分 / 已归档 / 归档滞后 / 无归档 / 未知 / 上次检测）+ 运行检查；计数口径=行情标的归档状态列 */}
           <div className="qc-kpi-grid" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' }}>
             <div className="qc-kpi">
               <div className="qc-kpi-lb">{t('dm_quality_score')}</div>
@@ -3549,8 +3608,8 @@ const DataManagementPage = () => {
               <div className="qc-kpi-sub">{t('dm_kpi_symbols_unit')}</div>
             </div>
             <div className="qc-kpi">
-              <div className="qc-kpi-lb">{t('dm_quality_bad')}</div>
-              <div className="qc-kpi-num down">{kpiQualityCount('bad')}</div>
+              <div className="qc-kpi-lb">{t('dm_quality_none')}</div>
+              <div className="qc-kpi-num">{kpiQualityCount('none')}</div>
               <div className="qc-kpi-sub">{t('dm_kpi_symbols_unit')}</div>
             </div>
             <div className="qc-kpi">
