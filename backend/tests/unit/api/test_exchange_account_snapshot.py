@@ -5,6 +5,7 @@ SignedBinanceAdapter 的 Rust dict 契约构造；ccxt 仅保留公共行情。
 """
 
 import collector.api.exchanges as mod
+from exchange.axon_exchange_adapter import SignedBinanceAdapter
 
 
 def test_norm_order_maps_native_status_and_symbol():
@@ -145,6 +146,26 @@ def test_snapshot_cache_hit_and_refresh(monkeypatch):
     third = mod.get_exchange_account_snapshot("binance", "testnet", refresh=True).data
     assert calls["n"] == 2 and third["fetchedAt"] == 2000
     assert mod._SNAPSHOT_CACHE[("binance", "testnet")]["fetchedAt"] == 2000
+
+
+def test_signed_adapter_wrapper_forwards_to_rust_engine():
+    """Python 包装方法 → Rust 引擎方法面的转发契约（余额三读数）。
+
+    get_balance 走 /api/v3/account 且经交易域路由（合约 base URL 服务不了
+    该路径），合约/现货余额必须分别转发 get_futures_balance / get_spot_balance；
+    _collect_account 的 safe() 会吞转发层 AttributeError/404 并在页面表现为
+    数据段静默为空，此测试把三个转发钉死，方法名或域错配在这里直接失败。
+    """
+    from unittest.mock import MagicMock
+
+    adapter = SignedBinanceAdapter("k", "s")  # 构造不触网；拒空凭证
+    rust = MagicMock()
+    adapter._adapter = rust
+    assert adapter.fetch_futures_balance() is rust.get_futures_balance.return_value
+    assert adapter.fetch_spot_balance() is rust.get_spot_balance.return_value
+    # 各自只许命中一个明确域，禁止任何 ccxt get_balance 时代的一揽子回退
+    rust.get_futures_balance.assert_called_once_with()
+    rust.get_spot_balance.assert_called_once_with()
 
 
 def test_snapshot_empty_state_not_cached(monkeypatch):

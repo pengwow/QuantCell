@@ -184,6 +184,14 @@ def _get_signed_adapter(exchange_id: str, cfg: dict, env: str, mode: str) -> obj
 
     if exchange_id != "binance" or mode not in ("future", "spot"):
         return None
+    # TTL 过期重建前先释放旧 adapter 的 user-stream 监督任务与 WS 连接；
+    # Rust Drop 只记得 DELETE listenKey，不放倒监督任务，纯等 GC 时序会泄漏
+    old = _SIGNED_CACHE.get(ck)
+    if old is not None:
+        try:
+            old[1].close()
+        except Exception as e:
+            logger.warning(f"旧签名 adapter 释放失败（忽略）: {exchange_id}/{env}: {e}")
     api_key, secret_key = _resolve_credentials(cfg, env)
     if not api_key or not secret_key:
         return None
@@ -418,7 +426,7 @@ def _collect_account(ex, adapter, mode: str, quote: str) -> dict:
 
     is_futures = signed_ok and mode == "future"
     fut_bal = safe("balance", lambda: adapter.fetch_futures_balance() or {}, {}) if is_futures else {}
-    spot_bal = safe("balance_spot", lambda: adapter.get_spot_balance() or {}, {}) if signed_ok else {}
+    spot_bal = safe("balance_spot", lambda: adapter.fetch_spot_balance() or {}, {}) if signed_ok else {}
     spots = _balance_rows(spot_bal, quote, prices)
 
     positions: list[dict] = []
@@ -452,7 +460,9 @@ def _collect_account(ex, adapter, mode: str, quote: str) -> dict:
     if symbols and ok_syms == 0:
         errors.setdefault("history", f"全部 {len(symbols)} 个 symbol 均拉取失败")
     elif signed_ok and mode == "spot":
-        errors["history"] = "现货委托/成交流水暂未覆盖签名直连通道"
+        # 现货签名端点仅覆盖余额（allOrders/myTrades/openOrders 均为合约域），
+        # 挂单/流水段显式提示为空，避免与「无数据」混淆
+        errors["openorders"] = errors["history"] = "现货挂单/委托/成交流水暂未覆盖签名直连通道"
 
     order_rows = sorted(orders.values(), key=lambda o: o["time"], reverse=True)[:30]
     trade_rows = sorted(trades.values(), key=lambda t: t["time"], reverse=True)[:50]
