@@ -60,7 +60,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.14" # backend/.python-version 与 requires-python(>=3.14)
+          python-version: "3.15" # backend/.python-version 与 requires-python(>=3.15,<3.16)
 
       - name: uv sync
         working-directory: QuantCell/backend
