@@ -22,7 +22,9 @@ logger = get_logger(__name__, LogType.APPLICATION)
 DEFAULT_MODELS_DIR = str(get_data_dir() / "models")
 
 try:
-    from axon_quant._native import registry as _registry_mod
+    # 0.27.0 起官方入口：registro 是 PEP 810 懒加载子模块，首次属性访问才
+    # 链接 Rust .so（内部等价于 _native.registry）。不再触碰私有 _native 路径。
+    import axon_quant.registry as _registry_mod
 
     AVAILABLE = True
 except ImportError:
