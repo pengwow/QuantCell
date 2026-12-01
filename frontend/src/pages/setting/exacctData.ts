@@ -54,7 +54,7 @@ export interface TradeRow {
 }
 
 export interface FuturesTotals {
-  walletUsdt: number;
+  walletBalanceUsdt: number;
   unrealizedUsdt: number;
   equityUsdt: number;
   availableUsdt: number;
