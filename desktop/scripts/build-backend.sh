@@ -94,4 +94,7 @@ echo ">> 目录大小: $(du -sh "$SIDECAR_DIR" | cut -f1)，文件数: $(find "$
 # 不炸（字节码进 PYZ），spec.origin/__file__ 指向的源文件缺失只能冷启动探测出来
 # （案例 2026-11-25：strategy/templates/*.py 漏打 → 策略编辑器模板列表 500）。
 # CI 的 desktop-build.yml 调本脚本，缺口在打包阶段直接红，不再漏到运行时。
-bash "$(dirname "$0")/verify-sidecar.sh" "$SIDECAR_DIR"
+# 用 REPO_ROOT 而非 dirname "$0"：脚本上方已 cd BACKEND_DIR，若从仓库根以
+# 相对路径调用（bash desktop/scripts/build-backend.sh），dirname "$0" 相对
+# backend/ 解析失配 exit 127。REPO_ROOT 在 cd 前已解析为绝对路径，恒定正确。
+bash "$REPO_ROOT/desktop/scripts/verify-sidecar.sh" "$SIDECAR_DIR"
