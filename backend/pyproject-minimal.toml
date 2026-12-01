@@ -3,7 +3,7 @@ name = "backend"
 version = "0.1.0"
 description = "QuantCell Backend - Minimal Version"
 readme = "README.md"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 
 # 最小化核心依赖 - 仅包含运行系统必需的包
 dependencies = [
@@ -14,7 +14,7 @@ dependencies = [
     # ==================== 数据库 ====================
     "sqlalchemy>=2.0.35",              # ORM 框架
     "alembic>=1.17.2",                 # 数据库迁移工具
-    "duckdb>=1.4.2",                   # 分析型数据库
+    "duckdb>=2.0.1",                   # 分析型数据库 (2.0.1 起提供 cp315 wheel)
     "duckdb-engine>=0.17.0",           # DuckDB SQLAlchemy 引擎
     
     # ==================== 数据处理 ====================

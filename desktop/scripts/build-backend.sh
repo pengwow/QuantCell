@@ -70,10 +70,10 @@ uv run --with pyinstaller pyinstaller \
   --hidden-import collector.db.models \
   --hidden-import indicators.models \
   --hidden-import share.models \
-  `# tomli / mypy / charset_normalizer 在 py3.14 wheel 中以 mypyc 编译，运行时支撑模块是顶层 <hash>__mypyc.so（so 内生成 import，静态分析扫不到）；hash 随这些包版本变化，升级 uv.lock 后需同步更新` \
-  --hidden-import ddc459050edb75a05942__mypyc \
-  --hidden-import 08ae81f72d5a2b5fa9e0__mypyc \
-  --hidden-import 81d243bd2c585b0f4821__mypyc \
+  `# tomli / mypy / charset_normalizer 在 py3.14 wheel 中曾以 mypyc 编译，需要顶层
+  # <hash>__mypyc.so 的 hidden-import；py3.15 下 PyPI 只发纯 Python wheel（无 cp315
+  # mypyc 产物，实测 .venv 内零 *.so），不需要 hidden-import。若这些包恢复发布 cp315
+  # mypyc 编译版，此处需按新 hash 补回（hash 随包版本变化）` \
   desktop_entry.py
 # 注意：--collect-all 每次只接受一个包名，必须逐包重复该 flag
 

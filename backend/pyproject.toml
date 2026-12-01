@@ -3,7 +3,9 @@ name = "backend"
 version = "0.0.1"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.14"
+# 3.15-only：与上游 axon-quant 0.27.0（requires-python=">=3.15,<3.16"）对齐，
+# 避免 uv 在 3.14/3.15 跨界解析病态组合（见 docs/migration-reports/python-3.15-upgrade.md §3.4）
+requires-python = ">=3.15,<3.16"
 dependencies = [
     "aiohttp>=3.13.2",
     "aiosmtplib>=4.0.0",
@@ -13,7 +15,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "ccxt>=4.5.24",
     "certifi>=2025.11.12",
-    "duckdb>=1.4.2",
+    "duckdb>=2.0.1",
     "duckdb-engine>=0.17.0",
     "fastapi-i18n>=0.12.0",
     "fastapi[standard]>=0.136.1",
@@ -122,7 +124,10 @@ dev = [
     "flake8>=7.3.0",
     "mypy>=1.18.2",
     "onnx>=1.19.0",
-    "onnxruntime>=1.23.0",
+    # onnxruntime 官方未发布 cp315 wheel（截至 1.32.0，无 abi3 变体）；3.15 下随 marker
+    # 跳过安装，tests/unit/inference/test_onnx_smoke.py 的 importorskip 自动降级 skip。
+    # 官方发 cp315 后可移除 marker（跟踪项记入迁移报告 §6）
+    "onnxruntime>=1.23.0; python_version < '3.15'",
     "pre-commit>=4.0.0",
     "pytest>=9.0.1",
     "pytest-asyncio>=0.23.0",
@@ -134,7 +139,7 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 line-length = 120
 
 [tool.ruff.lint]
@@ -180,6 +185,18 @@ quantcell = "cli.__main__:main"
 # 项目自身作为包安装, uv 才会生成 `quantcell` 命令入口点(否则 project.scripts 会被跳过)
 [tool.uv]
 package = true
+
+# 传递依赖 cp315 wheel 强制下限：这 4 个包的旧锁定版（cffi 2.0.0 / pydantic-core 2.46.4 /
+# uvloop 0.22.1 / zlib-ng 1.0.0）在 Python 3.15 解析域下被 uv 折叠为 sdist-only（无 cp315 wheel,
+# uv sync 会触发源码编译）。依赖图中无显式精确约束可改，用 override 提升下限让 resolver 选到
+# 携带 cp315 的最新版。等到这些包的上游引用者自身要求更高版本后可移除本节。
+# （诊断过程见 docs/migration-reports/py315-baseline/）
+override-dependencies = [
+    "cffi>=2.1.0",
+    "pydantic-core>=2.48.0",
+    "uvloop>=0.23.0",
+    "zlib-ng>=1.1.0",
+]
 
 # 引擎走本地 path 依赖：PyPI 0.23.0 不含嵌套 runtime 修复（048bd83/9687a8f）
 # 与 on_progress 绑定（f81efc2），registry 依赖会让 uv sync 永远装回旧 .so，
