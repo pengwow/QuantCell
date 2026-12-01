@@ -41,7 +41,7 @@ dependencies = [
     "uvicorn>=0.38.0",
     "yfinance>=1.1.0",
     "python-binance>=1.0.37",
-    "axon-quant>=0.27.0",
+    "axon-quant>=0.28.0",
     "openai>=2.26.0",
     "toml>=0.10.2",
     "psutil>=7.1.3",
@@ -204,8 +204,13 @@ override-dependencies = [
 # PyPI 0.23.0 缺嵌套 runtime 修复与 on_progress 绑定；0.27.0 上 PyPI 后理由
 # 消失，且 path 依赖存在 uv 不感知 .rs 源码变化、需 --reinstall-package 同步、
 # CI 需 checkout 上游仓库等一串坑，故回归 registry。
+# 0.28.0 起临时恢复 path 覆盖：signed-REST 迁移（ccxt 签名调用 → 引擎直连）
+# 需要引擎新增的 6 个签名端点方法，0.28.0 尚未发布 PyPI；发布后撤销此覆盖
+# 回归 registry。同步标准命令见项目规则：uv sync --frozen --reinstall-package axon-quant。
 # conformance 门禁（tests/conformance/）是针对引擎契约的实跑断言，
-# PyPI wheel 与本地 cargo build 行为差异会最先在这里暴露。
+# 本地 cargo build 与 PyPI wheel 行为差异会最先在这里暴露。
+[tool.uv.sources]
+axon-quant = { path = "../../axon_quant" }
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["*"]

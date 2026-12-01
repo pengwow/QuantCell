@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from collector.schemas import ApiResponse
 from exchange import SUPPORTED_EXCHANGES
+from exchange.axon_exchange_adapter import build_signed_binance_adapter, rust_symbol_to_db
 
 # 使用 exchange 模块的连通性测试服务（已从 collector 迁移）
 from exchange.connection import create_exchange_instance, test_exchange_connection
@@ -137,7 +138,8 @@ _EX_TTL = 120.0
 
 
 def _get_exchange(exchange_id: str, cfg: dict, env: str, mode: str) -> object:
-    """按 (exchange, env, mode) 缓存构造好的 ccxt 实例；demo 模式在构造时接线"""
+    """按 (exchange, env, mode) 缓存构造好的 ccxt 实例（ccxt 迁移后仅承担公共行情，
+    如 fetch_tickers 估值；带密钥段走 _get_signed_adapter 的 Rust 直连）；demo 模式在构造时接线"""
     ck = f"{exchange_id}:{env}:{mode}"
     hit = _EX_CACHE.get(ck)
     if hit and time.time() - hit[0] < _EX_TTL:
@@ -163,12 +165,46 @@ def _get_exchange(exchange_id: str, cfg: dict, env: str, mode: str) -> object:
     return ex
 
 
+# Rust 签名直连 adapter 缓存：与 ccxt 缓存同 TTL 口径。带密钥段（账户三资/流水）
+# 全部经它完成，签名在 Rust 进程内 HMAC，api_secret 不回 Python 层
+_SIGNED_CACHE: dict[str, tuple[float, object]] = {}
+
+
+def _get_signed_adapter(exchange_id: str, cfg: dict, env: str, mode: str) -> object | None:
+    """按 (exchange, env) 缓存 Rust 签名直连 adapter；无签名通道的交易所/模式返回 None。
+
+    首版仅 binance 有签名通道（USDT-M 合约域 + 现货余额，见 SignedBinanceAdapter）；
+    okx / 杠杆账户等返回 None，由 _collect_account 以 errors 提示对应段为空。
+    密钥口径与 _get_exchange 同源（_resolve_credentials）。
+    """
+    ck = f"{exchange_id}:{env}"
+    hit = _SIGNED_CACHE.get(ck)
+    if hit and time.time() - hit[0] < _EX_TTL:
+        return hit[1]
+
+    if exchange_id != "binance" or mode not in ("future", "spot"):
+        return None
+    api_key, secret_key = _resolve_credentials(cfg, env)
+    if not api_key or not secret_key:
+        return None
+    proxy_url = cfg.get("proxy_url") if _truthy(cfg.get("proxy_enabled")) else None
+    # testnet 环境与 worker 链路同源 testnet.binancefuture.com（demo.binance.com
+    # 的 demo 端点族不做适配，见迁移计划风险项）
+    adapter = build_signed_binance_adapter(api_key, secret_key, testnet=(env == "testnet"), proxy_url=proxy_url)
+    try:
+        adapter.connect()  # 事件时间校准（-1021 自愈依赖 connect 建立 base offset）
+    except Exception as e:
+        logger.warning(f"签名 adapter 连接失败（继续使用，签名请求可自愈）: {exchange_id}/{env}: {e}")
+    _SIGNED_CACHE[ck] = (time.time(), adapter)
+    return adapter
+
+
 def _truthy(v) -> bool:
     return v in (1, "1", True, "true", "True")
 
 
 def _norm_trading_mode(mode: str) -> str:
-    """spot / future(s) / margin 三档；margin 是杠杆钱包（ccxt defaultType 直接支持）"""
+    """spot / future(s) / margin 三档；第三档是杠杆钱包（ccxt defaultType 直接支持）"""
     m = str(mode).lower()
     if m in ("future", "futures"):
         return "future"
@@ -185,11 +221,6 @@ def _resolve_credentials(cfg: dict, env: str) -> tuple[str, str]:
         str(cfg.get("live_api_key") or cfg.get("api_key") or ""),
         str(cfg.get("live_api_secret") or cfg.get("api_secret") or ""),
     )
-
-
-def _strip_settle(symbol: str) -> str:
-    """ "BTC/USDT:USDT" → "BTC/USDT"（展示用交易对）"""
-    return symbol.partition(":")[0]
 
 
 def _collect_prices(ex, quote: str, errors: dict) -> dict[str, float]:
@@ -214,16 +245,19 @@ def _collect_prices(ex, quote: str, errors: dict) -> dict[str, float]:
 
 
 def _balance_rows(balance: dict, quote: str, prices: dict[str, float]) -> list[dict]:
+    """Rust 签名直连余额 dict[currency, {available, locked}] → 前端资产行"""
     rows = []
-    for currency, totals in (balance.get("total") or {}).items():
+    for currency, bal in balance.items():
+        if not isinstance(bal, dict):
+            continue
         try:
-            total = float(totals or 0)
+            free = float(bal.get("available") or 0)
+            used = float(bal.get("locked") or 0)
         except TypeError, ValueError:
             continue
+        total = free + used
         if total <= 0:
             continue
-        free = float((balance.get("free") or {}).get(currency) or 0)
-        used = float((balance.get("used") or {}).get(currency) or 0)
         price = 1.0 if currency == quote else prices.get(currency)
         # ponytail: 主流稳定币互相锚定 1（币安无 USDT/USDC 反向行情对，quote≠USDT 时缺价按锚定估值；
         # 脱锚属黑天鹅场景，升级路径是 cross-rate 换算）
@@ -242,128 +276,134 @@ def _balance_rows(balance: dict, quote: str, prices: dict[str, float]) -> list[d
     return rows
 
 
-def _futures_account_totals(balance: dict) -> dict | None:
-    """币安合约余额原始报文带账户级汇总，直接取用；缺席返回 None 由前端兜底求和"""
-    info = balance.get("info") or {}
-    if not isinstance(info, dict) or "totalWalletBalance" not in info:
+def _futures_account_totals(balance: dict, positions: list[dict], quote: str) -> dict | None:
+    """Rust 余额 dict 无账户级汇总报文，用 quote 钱包行 + 合约持仓浮盈合成。
+
+    ponytail: 多币种账户的钱包余额/权益汇总偏低（只统计 quote 币种），
+    主流场景 100% USDT 账户数值精确；升级路径是引擎侧透出账户级汇总字段。
+    """
+    if not balance:
         return None
 
-    def f(key: str) -> float:
+    def f(x) -> float:
         try:
-            return float(info.get(key) or 0)
+            return float(x or 0)
         except TypeError, ValueError:
             return 0.0
 
-    # ponytail: wallet_total 命名规避 vocab banned 裸 wallet（_ 续接不撞 \bwallet\b）；
-    # totalWalletBalance/totalMarginBalance 为币安原生字段（vocab erase 有 camel 镜像）
-    wallet_total = f("totalWalletBalance")
-    unrealized = f("totalUnrealizedProfit")
+    wallet_balance = balance.get(quote) or {}
+    available = f(wallet_balance.get("available"))
+    used = f(wallet_balance.get("locked"))
+    unrealized = sum(p["unrealized"] for p in positions)
     return {
-        "walletUsdt": wallet_total,
+        "walletBalanceUsdt": available + used,
         "unrealizedUsdt": unrealized,
-        "equityUsdt": f("totalMarginBalance") or wallet_total + unrealized,
-        "availableUsdt": f("availableBalance"),
-        "usedUsdt": f("totalInitialMargin"),
+        "equityUsdt": available + used + unrealized,
+        "availableUsdt": available,
+        "usedUsdt": used,
     }
 
 
-def _norm_position(p: dict, maint_share: float = 0.0) -> dict | None:
-    """归一化持仓。币安 demo 走 v3 positionRisk：无 leverage/maintMargin 字段，
-    分别用 保证金占用/名义价值 与 账户级维持保证金按名义分摊 推算。"""
+def _norm_position(p: dict) -> dict | None:
+    """归一化 Rust Position dict。quantity 为绝对值，方向由 side（Buy/Sell）表达；
+    杠杆/两平价/强平价/初始保证金由引擎直出（此前 ccxt demo 的推算逻辑已废）。"""
     try:
-        contracts = abs(float(p.get("contracts") or 0))
+        qty = float(p.get("quantity") or 0)
     except TypeError, ValueError:
         return None
-    if contracts <= 0:
+    if qty <= 0:
         return None
-    entry = float(p.get("entryPrice") or 0)
-    initial = float(p.get("initialMargin") or 0)
-    pair = _strip_settle(p.get("symbol") or "")
-    info = p.get("info") or {}
-    notional = abs(float(p.get("notional") or 0))
-    unset = p.get("unrealizedPnl")
-    unrealized = float(unset) if isinstance(unset, (int, float)) else float(info.get("unRealizedProfit") or 0)
-    try:
-        liq = float(p.get("liquidationPrice") or 0)
-    except TypeError, ValueError:
-        liq = 0.0
-    # 杠杆：ccxt → 币安原始 → 按保证金占用推算（demo v3 不回传 leverage）
-    lev = p.get("leverage") or info.get("leverage")
-    if not lev and initial > 0 and notional > 0:
-        lev = round(notional / initial)
-    leverage = float(lev or 1)
-    # 损益两平价：ccxt 未解析，币安 info.breakEvenPrice 有（含费用口径）
-    breakeven = float(info.get("breakEvenPrice") or 0)
-    # 币安「保证金比率」= 维持保证金 / 保证金余额（positionRisk.marginRatio）
-    margin_ratio = float(p.get("marginRatio") or 0) * 100
-    # 维持保证金：ccxt → 调用方传入的账户级分摊份额
-    maint = float(p.get("maintenanceMargin") or info.get("maintMargin") or 0) or maint_share
+    side = str(p.get("side") or "").lower()
+    # ponytail: Rust Position 未透出保证金模式，恒显示 cross（单向全仓主场景精确，
+    # 逐仓用户显示偏差；升级路径是引擎 Position 增加 margin_mode 字段）
+    mode = "cross"
+    mark = float(p.get("mark_price") or 0)
     return {
-        "symbol": p.get("symbol"),
-        "pair": pair,
-        "side": p.get("side") or "long",
-        "mode": p.get("marginMode") or "cross",
-        "leverage": leverage,
-        "qty": contracts,
-        "entry": entry,
-        "mark": float(p.get("markPrice") or 0),
-        "notional": notional,
-        "unrealized": unrealized,
-        "initialMargin": initial,
-        "maintMargin": maint,
-        "liqPrice": liq,
-        "breakeven": breakeven,
-        "marginRatio": margin_ratio,
+        "symbol": rust_symbol_to_db(str(p.get("symbol") or "")),
+        "pair": rust_symbol_to_db(str(p.get("symbol") or "")),
+        "side": "long" if side in ("buy", "long") else "short",
+        "mode": mode,
+        "leverage": float(p.get("leverage") or 1),
+        "qty": qty,
+        "entry": float(p.get("avg_entry_price") or 0),
+        "mark": mark,
+        "notional": qty * mark,
+        "unrealized": float(p.get("unrealized_pnl") or 0),
+        "initialMargin": float(p.get("initial_margin") or 0),
+        "maintMargin": 0.0,  # 引擎未透出维持保证金，维持保证金比率随之下缺
+        "liqPrice": float(p.get("liquidation_price") or 0),
+        "breakeven": float(p.get("break_even_price") or 0),
+        # 引擎未透出保证金比率，前端按 v<=0 显示 "—"
+        "marginRatio": None,
     }
+
+
+_CCXT_STATUS_MAP = {
+    # Rust OpenOrder.status 为币安原生大写；账户页沿用 ccxt 小写语义，
+    # mapOrderStatus：closed→filled、open(+filled>0)→partial、其余→canceled
+    "NEW": "open",
+    "PARTIALLY_FILLED": "open",
+    "FILLED": "closed",
+    "PENDING_CANCEL": "open",
+    "CANCELED": "canceled",
+    "EXPIRED": "canceled",
+    "REJECTED": "canceled",
+}
 
 
 def _norm_order(o: dict) -> dict:
+    otype = str(o.get("order_type") or "").upper()
+    status = str(o.get("status") or "NEW").upper()
     return {
-        "id": o.get("id") or "",
-        "time": int(o.get("timestamp") or 0),
-        "pair": _strip_settle(o.get("symbol") or ""),
-        "type": "market" if o.get("type") == "market" else "limit",
+        "id": o.get("order_id") or "",
+        "time": int(o.get("time_ms") or 0),
+        "pair": rust_symbol_to_db(str(o.get("symbol") or "")),
+        "type": "market" if otype == "MARKET" else "limit",
         "side": o.get("side") or "buy",
         "price": float(o.get("price") or 0),
-        "qty": float(o.get("amount") or 0),
-        "filled": float(o.get("filled") or 0),
-        "status": o.get("status") or "open",
+        "qty": float(o.get("quantity") or 0),
+        "filled": float(o.get("filled_qty") or 0),
+        "status": _CCXT_STATUS_MAP.get(status, "canceled"),
     }
 
 
 def _norm_trade(t: dict) -> dict:
-    fee = t.get("fee") if isinstance(t.get("fee"), dict) else {}
     return {
-        "id": t.get("id") or "",
-        "time": int(t.get("timestamp") or 0),
-        "pair": _strip_settle(t.get("symbol") or ""),
+        "id": t.get("trade_id") or "",
+        "time": int(t.get("time_ms") or 0),
+        "pair": rust_symbol_to_db(str(t.get("symbol") or "")),
         "side": t.get("side") or "buy",
         "price": float(t.get("price") or 0),
-        "qty": float(t.get("amount") or 0),
-        "fee": float(fee.get("cost") or 0),
+        "qty": float(t.get("qty") or 0),
+        "fee": float(t.get("commission") or 0),
     }
 
 
-def _history_symbols(positions: list[dict], balance_rows: list[dict], quote: str, mode: str) -> list[str]:
-    """历史委托/成交必须逐 symbol 拉取：优先持仓，其次按估值取头部余额资产"""
-    symbols: list[str] = []
-    for p in positions:
-        if p.get("symbol"):
-            symbols.append(p["symbol"])
-    suffix = f"/{quote}:{quote}" if mode == "future" else f"/{quote}"
+def _history_symbols(positions: list[dict], balance_rows: list[dict], quote: str) -> list[str]:
+    """历史委托/成交必须逐 symbol 拉取：优先持仓，其次按估值取头部余额资产。
+
+    symbol 统一 DB 形态 "BASE/QUOTE"（Rust 通道入参口径，合约/现货不再有后缀差异）。
+    """
+    symbols: list[str] = [p["symbol"] for p in positions if p.get("symbol")]
     for row in balance_rows:
         if len(symbols) >= _TOP_SYMBOLS:
             break
-        sym = f"{row['currency']}{suffix}"
+        sym = f"{row['currency']}/{quote}"
         if row["currency"] != quote and sym not in symbols:
             symbols.append(sym)
     return symbols[:_TOP_SYMBOLS]
 
 
-def _collect_account(ex, mode: str, quote: str) -> dict:
-    """逐段拉取并归一化；任何一段失败记入 errors 后继续其余段落"""
+def _collect_account(ex, adapter, mode: str, quote: str) -> dict:
+    """逐段拉取并归一化；任何一段失败记入 errors 后继续其余段落。
+
+    ccxt 迁移：带密钥段（余额/持仓/挂单/委托与成交流水）全部走 adapter 的
+    Rust 签名直连（签名在 Rust 进程内完成）；ex（ccxt）仅承担公共行情
+    fetch_tickers 估值。签名通道首版仅覆盖 binance（合约域 + 现货余额），
+    adapter=None（okx / 杠杆账户等）时 errors 提示并返回空段骨架。
+    """
     errors: dict[str, str] = {}
-    exx = ex.exchange
+    prices = _collect_prices(ex, quote, errors)
 
     def safe(name: str, fn, default):
         try:
@@ -372,49 +412,47 @@ def _collect_account(ex, mode: str, quote: str) -> dict:
             errors[name] = f"{type(e).__name__}: {e}"[:240]
             return default
 
-    prices = _collect_prices(ex, quote, errors)
-    balance = safe("balance", lambda: exx.fetch_balance() or {}, {})
-    is_futures = mode == "future"
-    futures_totals = _futures_account_totals(balance) if is_futures else None
+    signed_ok = adapter is not None
+    if adapter is None:
+        errors["signed_channel"] = "账户带密钥数据已切换 Rust 签名直连，该交易所/模式暂无签名通道"
 
+    is_futures = signed_ok and mode == "future"
+    fut_bal = safe("balance", lambda: adapter.fetch_futures_balance() or {}, {}) if is_futures else {}
+    spot_bal = safe("balance_spot", lambda: adapter.get_spot_balance() or {}, {}) if signed_ok else {}
+    spots = _balance_rows(spot_bal, quote, prices)
+
+    positions: list[dict] = []
+    open_orders: list[dict] = []
     if is_futures:
-        # defaultType=future 时 fetch_balance 拿到的是合约钱包；现货账户需显式指定 type 单独拉
-        fut_balance = balance
-        spot_balance = safe("balance_spot", lambda: exx.fetch_balance({"type": "spot"}) or {}, {})
-        spots = _balance_rows(spot_balance, quote, prices)
-    else:
-        fut_balance = None
-        spots = _balance_rows(balance, quote, prices)
+        raw_positions = safe("positions", lambda: adapter.fetch_positions() or [], [])
+        positions = [pn for p in raw_positions if (pn := _norm_position(p))]
+        # get_open_orders(None) → 全市场挂单（一次性重量较高，缓存 TTL 内只发一轮）
+        open_orders = [_norm_order(o) for o in safe("openOrders", lambda: adapter.fetch_open_orders() or [], [])]
 
-    # 维持保证金兜底：demo v3 positionRisk 无 per-position 值，用账户级 totalMaintMargin 按名义价值分摊
-    acct_maint = float((fut_balance or {}).get("info", {}).get("totalMaintMargin") or 0)
-    raw_positions = safe("positions", lambda: exx.fetch_positions() or [], [])
-    total_notional = sum(abs(float(p.get("notional") or 0)) for p in raw_positions if p.get("contracts"))
-    positions = []
-    for p in raw_positions:
-        share = acct_maint * (abs(float(p.get("notional") or 0)) / total_notional) if total_notional else 0.0
-        pn = _norm_position(p, maint_share=share)
-        if pn:
-            positions.append(pn)
+    futures_totals = _futures_account_totals(fut_bal, positions, quote) if is_futures else None
 
-    open_orders = [_norm_order(o) for o in safe("openOrders", lambda: exx.fetch_open_orders() or [], [])]
-
-    symbols = _history_symbols(positions, spots, quote, mode)
+    # 历史流水：签名端点为合约域（allOrders/myTrades），仅 future 模式拉取；
+    # allOrders 无 since 参数（按 orderId 倒序返回最近 N 笔），窗口过滤在本地做
+    symbols = _history_symbols(positions, spots, quote) if is_futures else []
     since = int(time.time() * 1000) - _HISTORY_WINDOW_MS
     orders = {o["id"]: o for o in open_orders}  # 当前挂单并入委托列表（按 id 去重）
     trades: dict[str, dict] = {}
     ok_syms = 0
     for sym in symbols:
         try:
-            for o in exx.fetch_orders(sym, since=since, limit=_ROWS_LIMIT) or []:
-                orders[o.get("id") or sym] = _norm_order(o)
-            for t in exx.fetch_my_trades(sym, since=since, limit=_ROWS_LIMIT) or []:
-                trades[t.get("id") or sym] = _norm_trade(t)
+            for o in adapter.fetch_order_history(sym, limit=_ROWS_LIMIT) or []:
+                if int(o.get("time_ms") or 0) < since:
+                    continue
+                orders[o.get("order_id") or sym] = _norm_order(o)
+            for t in adapter.fetch_my_trades(sym, since_ms=since, limit=_ROWS_LIMIT) or []:
+                trades[t.get("trade_id") or sym] = _norm_trade(t)
             ok_syms += 1
         except Exception as e:
             errors.setdefault(f"history:{sym}", str(e)[:120])
     if symbols and ok_syms == 0:
-        errors.setdefault("history", f"全部 {_TOP_SYMBOLS} 个 symbol 均拉取失败")
+        errors.setdefault("history", f"全部 {len(symbols)} 个 symbol 均拉取失败")
+    elif signed_ok and mode == "spot":
+        errors["history"] = "现货委托/成交流水暂未覆盖签名直连通道"
 
     order_rows = sorted(orders.values(), key=lambda o: o["time"], reverse=True)[:30]
     trade_rows = sorted(trades.values(), key=lambda t: t["time"], reverse=True)[:50]
@@ -484,7 +522,8 @@ def _build_snapshot(exchange_id: str, eff_env: str) -> dict | None:
         return {"configured": False, "exchange": exchange_id, "env": eff_env, "mode": mode}
 
     ex = _get_exchange(exchange_id, cfg, eff_env, mode)
-    return base(**_collect_account(ex, mode, quote))
+    adapter = _get_signed_adapter(exchange_id, cfg, eff_env, mode)
+    return base(**_collect_account(ex, adapter, mode, quote))
 
 
 def _start_snapshot_sync() -> None:

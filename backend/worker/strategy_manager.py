@@ -1672,7 +1672,7 @@ class StrategyManager:
                 last_reconcile = now_s
                 try:
                     for item in run_periodic_reconcile(
-                        worker_id, driver, trade_sync.exchange, trade_sync.ccxt_symbol, journal.parent
+                        worker_id, driver, trade_sync.adapter, trade_sync.symbol, journal.parent
                     ):
                         if not item["ok"]:
                             wlog.warning(
@@ -1698,7 +1698,7 @@ class StrategyManager:
                 try:
                     since_ms = int((time.time() - _FUNDING_WINDOW_S) * 1000)
                     for item in run_funding_close_reconcile(
-                        worker_id, driver, trade_sync.exchange, trade_sync.ccxt_symbol, since_ms
+                        worker_id, driver, trade_sync.adapter, trade_sync.symbol, since_ms
                     ):
                         if not item["ok"]:
                             wlog.warning(

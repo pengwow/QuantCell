@@ -2,17 +2,22 @@
 
 背景：live 链路的成交回报走 Rust 引擎（journal 只记外部输入，Order/Fill 属
 派生事件不落盘，且 VenueUpdate state 缺 symbol/side），因此 Python 侧照抄
-LiveTradeRecorder 的 journal 通路无法补齐落库字段。这里改用 ccxt REST
-fetch_my_trades 增量轮询交易所成交明细，直接按 WorkerTrade 契约幂等落库，
-零 Rust 改动，异常只记日志、不反噬交易循环。
+LiveTradeRecorder 的 journal 通路无法补齐落库字段。这里用 axon_quant Rust
+引擎的签名 REST 直连（BinanceAdapter.fetch_my_trades，见
+exchange/axon_exchange_adapter.py 的 SignedBinanceAdapter）增量轮询交易所成交
+明细，直接按 WorkerTrade 契约幂等落库；异常只记日志、不反噬交易循环。
+（2026-12-01 ccxt 迁移：带密钥调用全部弃用 ccxt，签名由 Rust 引擎内 HMAC
+完成，api_secret 不出 Rust 进程边界；-1021 时间偏移自愈亦在 Rust 侧。）
 
 口径（与 worker/event_handler.py 的 LiveTradeRecorder 一致）：
-- fill_id 用交易所原生成交 ID，create_trade_if_not_exists 全局查重幂等；
-- realized_pnl 取 binance futures myTrades 的 info.realizedPnl，缺失为 None；
-- order_type 兜底 "MARKET"（ccxt myTrades 不带原生 orderType 字段）。
+- fill_id 用交易所原生成交 ID（Rust 归一 "binfut:{SYMBOL}:{tid}"），与
+  LocalSnapshot.fill_ids 同源同值，create_trade_if_not_exists 全局查重幂等；
+- realized_pnl 取 Rust trade.realized_pnl（Decimal 字符串），开仓 fill 的
+  "0" 视为开仓置 None（口径见 _to_trade_data）；
+- order_type 兜底 "MARKET"（Rust 侧缺失为 None）。
 
-成交证据链（P0-01）：每笔回报同时提取 info.clientOrderId / info.orderId 随
-WorkerTrade 落库，crud.create_trade_if_not_exists 侧与 worker_fill_evidence
+成交证据链（P0-01）：每笔回报同时提取 client_order_id / order_id（Rust trade
+字段）随 WorkerTrade 落库，crud.create_trade_if_not_exists 侧与 worker_fill_evidence
 同事务双写（venue_trade_id 幂等主锚）；孤立成交观测走 find_orphan_fill_client_ids。
 
 数据隔离（P0-03，多 worker 共享账户）：testnet / 实盘同 API key 下多个 worker
@@ -31,12 +36,11 @@ worker_sync_cursor，进程重启后从上次提交位置续拉，不再漏停�
 
 import json
 import os
+import time
 from datetime import datetime
 from hashlib import sha1
 
-import ccxt
-
-from exchange.binance.exchange import BinanceExchange
+from exchange.axon_exchange_adapter import build_signed_binance_adapter, rust_symbol_to_db
 from utils.config_manager import get_flag, load_system_configs
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
@@ -174,24 +178,15 @@ class LiveTradeSync:
         # 惰性解析一次并缓存（构造期不查库，纯逻辑测试无需 DB 也能构造）
         self._strategy_id_cache: str | None = None
 
-        # v1 边界仅 Binance USDT-M 永续；trading_mode="future" 使 ccxt defaultType
-        # 指向 fapi，testnet=True 复用 BinanceExchange 手工覆盖端点的既有逻辑。
+        # v1 边界仅 Binance USDT-M 永续。签名 REST 直连走 axon_quant Rust 引擎
+        # （ccxt 迁移）：签名/时钟偏移自愈在 Rust 侧完成。
         # 代理透传：与系统交易所设置共用同一代理（不透传时国内直连会被重置）
-        self.exchange = BinanceExchange(
-            api_key=api_key,
-            secret_key=api_secret,
-            trading_mode="future",
-            proxy_url=resolve_exchange_proxy_url("binance"),
+        self.adapter = build_signed_binance_adapter(
+            api_key,
+            api_secret,
             testnet=testnet,
+            proxy_url=resolve_exchange_proxy_url("binance"),
         )
-        # 签到窗口放宽到 60s（ccxt 默认 10s）：签名 timestamp 在本地生成，
-        # 慢速代理链路下从签名到抵达交易所可能超过 10s，60s 消除该类 -1021。
-        # 仅本实例生效（只读轮询调用方，不影响其他 BinanceExchange 使用者）
-        self.exchange.exchange.options["recvWindow"] = 60000
-
-        # ccxt swap 市场统一符号带结算后缀："BTC/USDT" → "BTC/USDT:USDT"
-        _base, _, quote = symbol.partition("/")
-        self._ccxt_symbol = f"{symbol}:{quote}" if ":" not in symbol and quote else symbol
 
         # 同步游标（P0-02）：开关开启且有持久化游标 → 从上次提交位置续拉；
         # 开关关闭（回退旧行为）或首启无游标 → 起点=构造时刻
@@ -206,12 +201,7 @@ class LiveTradeSync:
             )
         else:
             # 起点取构造时刻（毫秒）：驱动尚未启动，不会有更早的新成交
-            self._since = self.exchange.exchange.milliseconds()
-
-    @property
-    def ccxt_symbol(self) -> str:
-        """ccxt 统一符号（带结算后缀），供周期对账等包内调用方只读访问"""
-        return self._ccxt_symbol
+            self._since = int(time.time() * 1000)
 
     def backfill_from_cursor(self) -> tuple[float, bool, bool]:
         """启动回补检查（P0-02 改造点 C。
@@ -220,7 +210,7 @@ class LiveTradeSync:
             (gap_hours, warned, truncated)：游标落后小时数；是否触发 sync_gap
             告警阈值；是否已截断（截断时 since 被改写并写回游标，避免反复告警）。
         """
-        now_ms = self.exchange.exchange.milliseconds()
+        now_ms = int(time.time() * 1000)
         gap_ms = now_ms - self._since
         gap_hours = gap_ms / 3600_000.0
         truncated = False
@@ -237,42 +227,14 @@ class LiveTradeSync:
         return gap_hours, gap_ms > CURSOR_WARN_GAP_MS, truncated
 
     def _venue_fill_id(self, trade: dict) -> str | None:
-        """ccxt myTrades 成交 → 引擎影子账本同口径 fill_id。
+        """Rust 成交回报 → 引擎影子账本同口径 fill_id。
 
-        Rust 侧 WS 与 REST 的 trade id 同源，归一为 "binfut:{SYMBOL}:{tid}"
-        （SYMBOL 无斜杠无结算后缀，如 ETHUSDT），可与 LocalSnapshot.fill_ids
-        直接集合比对。v1 边界仅 binance USDT-M 永续，前缀写死。
+        Rust 侧 WS 与 REST 的 trade_id 同源，归一为 "binfut:{SYMBOL}:{tid}"
+        （Rust 绑定原样透出），可与 LocalSnapshot.fill_ids 直接集合比对。
+        缺失（对账方拿不到锚点）时返回 None。
         """
-        tid = str(trade.get("id") or "").strip()
-        if not tid:
-            return None
-        base, _, rest = self._ccxt_symbol.partition("/")
-        quote = rest.split(":")[0]
-        return f"binfut:{base}{quote}:{tid}"
-
-    def _signed_call(self, fn, /, *args, **kwargs):
-        """signed REST 调用兜底：-1021（时间戳超出 recvWindow）时重校准时间差后重试一次。
-
-        背景（2026-11-30 后台日志「live 成交落库轮询失败 -1021」）：宿主机时钟
-        被跳变式修改（睡眠唤醒/NTP 步进）时，签名 timestamp 与交易所偏差超出
-        recvWindow，所有签到请求连续失败。adjustForTimeDifference 只在
-        load_markets 时对齐一次，长跑中时钟再被校正会留下反向偏差，因此失败时
-        强制重校准 timeDifference（公开端点 fetch_time，无需签名）后重试；
-        校准请求本身失败则原异常照常上抛，由外层「异常不反噬交易循环」兜底。
-
-        ccxt 对 -1021 的异常类型不统一（BadRequest / InvalidNonce 两条路径），
-        故按错误码匹配到哪算哪，不做更宽的吞异常。
-        """
-        try:
-            return fn(*args, **kwargs)
-        except ccxt.BaseError as e:
-            if "-1021" not in str(e):
-                raise
-            logger.warning(
-                f"LiveTradeSync: signed 请求 -1021，重校准交易所时间差后重试 (worker_id={self.worker_id}): {e}"
-            )
-            self.exchange.exchange.load_time_difference()
-            return fn(*args, **kwargs)
+        tid = str(trade.get("trade_id") or "").strip()
+        return tid or None
 
     def sync_once(self, local_fill_ids: set[str] | None = None) -> int:
         """拉取新增成交并落库，返回新落库笔数（查重跳过不计）。
@@ -290,7 +252,8 @@ class LiveTradeSync:
         """
         from . import crud  # 同包 crud 依赖 models，无环；与 event_handler 口径一致
 
-        trades = self._signed_call(self.exchange.exchange.fetch_my_trades, self._ccxt_symbol, since=self._since)
+        # Rust 签名直连：-1021 时间偏移自愈在 Rust 侧（connect 校准 + signed_request 重试）
+        trades = self.adapter.fetch_my_trades(self.symbol, since_ms=self._since)
         if not trades:
             return 0
 
@@ -300,18 +263,19 @@ class LiveTradeSync:
         max_seen_id: str | None = None
         with get_db_session() as db:
             for t in trades:
-                if not t.get("id"):
+                tid = t.get("trade_id")
+                if not tid:
                     continue
                 # 数据隔离（P0-03）：共享账户下 fetch_my_trades 拉回的是账户级
                 # 成交，先按影子账本归属过滤；无法证明归属的一律不落库。
                 # 游标照常推进（跳过分支不推进会导致每轮空转重拉同一批）。
                 anchor = self._venue_fill_id(t)
                 if local_fill_ids is None or anchor not in local_fill_ids:
-                    if t.get("timestamp"):
-                        ts = int(t["timestamp"])
+                    if t.get("time_ms"):
+                        ts = int(t["time_ms"])
                         self._since = max(self._since, ts)
                         max_seen_ts = ts
-                        max_seen_id = str(t["id"])
+                        max_seen_id = str(tid)
                     skipped += 1
                     continue
                 try:
@@ -319,16 +283,16 @@ class LiveTradeSync:
                     row = crud.create_trade_if_not_exists(db, data)
                 except Exception as e:
                     # 保留持久化游标，下轮从该笔重试
-                    logger.warning(f"LiveTradeSync: trade {t.get('id')} 落库失败 (worker_id={self.worker_id}): {e}")
+                    logger.warning(f"LiveTradeSync: trade {tid} 落库失败 (worker_id={self.worker_id}): {e}")
                     break
                 # 游标推进用已见最大时间戳（不 +1）：同毫秒多笔成交不漏，
                 # 重复拉取由 fill_id 查重 + evidence 幂等兜底。查重命中也推进，
                 # 否则游标停在旧值，每轮都重拉同一批（幂等但空转）。
-                if t.get("timestamp"):
-                    ts = int(t["timestamp"])
+                if t.get("time_ms"):
+                    ts = int(t["time_ms"])
                     self._since = max(self._since, ts)
                     max_seen_ts = ts
-                    max_seen_id = str(t["id"])
+                    max_seen_id = str(tid)
                 if row is not None:
                     inserted += 1
                     # 订单持久化：live 链路只拉 myTrades（成交回报），下单意图
@@ -339,7 +303,7 @@ class LiveTradeSync:
                         worker_id=self.worker_id,
                         client_order_id=data.get("client_order_id")
                         or data.get("venue_order_id")
-                        or f"live:{self.worker_id}:{t['id']}",
+                        or f"live:{self.worker_id}:{tid}",
                         symbol=data["symbol"],
                         side=data["side"],
                         order_type=data["order_type"],
@@ -353,12 +317,13 @@ class LiveTradeSync:
                     ws_fill_events.broadcast_strategy_fill(
                         worker_id=str(self.worker_id),
                         strategy_id=self._strategy_id(),
-                        # ccxt trade 的 symbol 为永续口径 "BTC/USDT:USDT"，广播侧统一归一
-                        symbol=str(t.get("symbol") or ""),
+                        # 广播用与本 worker 一致的 DB 符号（前端按 "BASE/QUOTE"），
+                        # 避免 Rust 连写符号进事件流造成两套口径
+                        symbol=self.symbol,
                         side=str(t.get("side") or ""),
                         price=float(t.get("price") or 0.0),
-                        quantity=float(t.get("amount") or 0.0),
-                        ts=int(t.get("timestamp") or 0),  # ccxt 毫秒
+                        quantity=float(t.get("qty") or 0.0),
+                        ts=int(t.get("time_ms") or 0),  # Rust 毫秒
                     )
             else:
                 # for 正常跑完（无 break）：同 session 持久化游标；
@@ -406,55 +371,45 @@ class LiveTradeSync:
             # 拿不到影子账本（如 driver snapshot 失败）：无法归属，本轮不动任何行
             return 0
 
-        # 富化数据源：账户级持仓（同 symbol），拉不到时富化列显示缺省，不阻断落库
+        # 富化数据源：账户级持仓（Rust 直连，返回全账户；Rust Position dict
+        # 字段 qty/side/avg_entry_price/unrealized_pnl/leverage/mark_price/
+        # liquidation_price/break_even_price/initial_margin，Decimal→str），
+        # 拉不到时富化列显示缺省，不阻断落库
         venue_map: dict[str, dict] = {}
         try:
-            raw = self._signed_call(self.exchange.exchange.fetch_positions, [self._ccxt_symbol]) or []
+            raw = self.adapter.fetch_positions() or []
         except Exception as e:
             logger.warning(f"LiveTradeSync: fetch_positions(富化) 失败 (worker_id={self.worker_id}): {e}")
             raw = []
 
-        for p in raw:
+        def _to_f(v) -> float | None:
             try:
-                qty = abs(float(p.get("contracts") or 0.0))
+                f = float(v)
+                return f or None
             except TypeError, ValueError:
-                continue
-            if qty <= 1e-12:
-                continue
-            symbol = str(p.get("symbol") or "").split(":")[0]
+                return None
+
+        for p in raw:
+            # symbol 为交易所连写（"BTCUSDT"），拆回 DB 形态对齐影子账本键
+            symbol = rust_symbol_to_db(str(p.get("symbol") or ""))
             if not symbol:
                 continue
-            info = p.get("info") or {}
-            # 交易所富化（缺失为 None，前端显示 —）：
-            # - 杠杆：币安 demo v3 positionRisk 不带 leverage 字段，按 名义/初始保证金 推算
-            #   （与账户总览 _norm_position 同款兜底）
-            # - 两平价：info.breakEvenPrice（ccxt 未解析，原生透出）
-            # - 保证金比率：info.marginRatio×100（百分比口径，与账户总览同）
-            lev = p.get("leverage")
-            if lev is None:
-                try:
-                    notional = abs(float(p.get("notional") or 0.0))
-                    init_margin = float(p.get("initialMargin") or 0.0)
-                    lev = round(notional / init_margin, 1) if init_margin > 0 else None
-                except TypeError, ValueError:
-                    lev = None
-
-            def _to_f(v) -> float | None:
-                try:
-                    f = float(v)
-                    return f or None
-                except TypeError, ValueError:
-                    return None
-
+            qty = _to_f(p.get("quantity")) or 0.0
+            if abs(qty) <= 1e-12:
+                continue
             venue_map[symbol] = {
-                "entry_price": _to_f(p.get("entryPrice")) or 0.0,
-                "current_price": _to_f(p.get("markPrice")) or 0.0,
-                "unrealized_pnl": _to_f(p.get("unrealizedPnl")) or 0.0,
-                "margin_used": _to_f(p.get("initialMargin")) or 0.0,
-                "leverage": _to_f(lev),
-                "breakeven_price": _to_f(info.get("breakEvenPrice")),
-                "liquidation_price": _to_f(p.get("liquidationPrice")),
-                "margin_ratio": (_to_f(info.get("marginRatio")) * 100) if _to_f(info.get("marginRatio")) else None,
+                "entry_price": _to_f(p.get("avg_entry_price")) or 0.0,
+                "current_price": _to_f(p.get("mark_price")) or 0.0,
+                "unrealized_pnl": _to_f(p.get("unrealized_pnl")) or 0.0,
+                "margin_used": _to_f(p.get("initial_margin")) or 0.0,
+                # 杠杆 R11 Rust 直出（positionRisk.leverage），不再推算
+                "leverage": _to_f(p.get("leverage")),
+                # 两平价（breakEvenPrice 含资金费口径，Rust Option 缺失为 None）
+                "breakeven_price": _to_f(p.get("break_even_price")),
+                "liquidation_price": _to_f(p.get("liquidation_price")),
+                # 保证金比率：Rust Position 未透出 marginRatio（账户级健康度，
+                # 不在仓位行），前端显示 —
+                "margin_ratio": None,
             }
 
         # 影子账本持仓 → 落库行模型：数量/方向 per-worker 权威；富化列账户近似
@@ -546,14 +501,18 @@ class LiveTradeSync:
         return sum_daily_realized_pnl(self.worker_id)
 
     def _to_trade_data(self, trade: dict) -> dict:
-        """ccxt trade → WorkerTrade 字段映射（键名与 worker_trades 严格一致）。"""
-        quantity = float(trade.get("amount") or 0.0)
+        """Rust 成交回报 dict → WorkerTrade 字段映射（键名与 worker_trades 严格一致）。
+
+        Rust 绑定输出（见 exchange/axon_exchange_adapter.py 模块注释）：
+        trade_id/symbol/order_id/client_order_id/side(小写)/price/qty/
+        quote_qty/commission/commission_asset/realized_pnl/position_side/
+        order_type/time_ms，Decimal 全部为 str。
+        """
+        quantity = float(trade.get("qty") or 0.0)
         price = float(trade.get("price") or 0.0)
-        fee = trade.get("fee") or {}
-        info = trade.get("info") or {}
 
         realized = None
-        raw_pnl = info.get("realizedPnl")
+        raw_pnl = trade.get("realized_pnl")
         if raw_pnl:
             try:
                 value = float(raw_pnl)
@@ -568,34 +527,36 @@ class LiveTradeSync:
                 realized = None
 
         entry_time = None
-        if trade.get("timestamp"):
-            entry_time = datetime.fromtimestamp(int(trade["timestamp"]) / 1000)
+        if trade.get("time_ms"):
+            entry_time = datetime.fromtimestamp(int(trade["time_ms"]) / 1000)
 
-        # 订单意图关联（P0-01）：binance myTrades info 带下单上下文，缺失为 None
-        client_order_id = str(info.get("clientOrderId") or "") or None
-        venue_order_id = str(info.get("orderId") or "") or None
+        # 订单意图关联（P0-01）：Rust trade 直出下单上下文，缺失为 None
+        client_order_id = str(trade.get("client_order_id") or "") or None
+        venue_order_id = str(trade.get("order_id") or "") or None
 
         return {
             "worker_id": self.worker_id,
-            "fill_id": str(trade["id"]),
+            # Rust 已归一 "binfut:{SYMBOL}:{tid}"，与影子账本 fill_id 同源
+            "fill_id": str(trade["trade_id"]),
             "symbol": self.symbol,
             "side": normalize_side(trade.get("side") or ""),
-            # 回报声明值直取：binance futures myTrades 的 info.positionSide
-            # （LONG/SHORT/BOTH 原生大写，归一落库）；现货/字段缺失兜底 both（单向净仓声明）
-            "position_side": normalize_position_side(info.get("positionSide") or "both"),
-            # ccxt myTrades 不带 reduceOnly（仅订单层有），trade 行恒 False
+            # 回报声明值直取：Rust position_side（LONG/SHORT/BOTH 原生大写，
+            # 归一落库）；现货/字段缺失兜底 both（单向净仓声明）
+            "position_side": normalize_position_side(trade.get("position_side") or "both"),
+            # myTrades 不带 reduceOnly（仅订单层有），trade 行恒 False
             "reduce_only": False,
-            "order_type": str(trade.get("orderType") or "MARKET").upper(),
+            "order_type": str(trade.get("order_type") or "MARKET").upper(),
             "quantity": quantity,
             "price": price,
             "notional": quantity * price,
-            "fee": float(fee.get("cost") or 0.0),
-            "fee_currency": str(fee.get("currency") or "USDT"),
+            "fee": float(trade.get("commission") or 0.0),
+            "fee_currency": str(trade.get("commission_asset") or "USDT"),
             "realized_pnl": realized,
             "realized_pnl_pct": None,
             "entry_time": entry_time,
             "exit_time": None,
             "client_order_id": client_order_id,
             "venue_order_id": venue_order_id,
-            "raw_data": json.dumps(info, default=str),
+            # Rust dict 原样存档（不当 ccxt info 用），排查时对照绑定契约
+            "raw_data": json.dumps(trade, default=str),
         }
