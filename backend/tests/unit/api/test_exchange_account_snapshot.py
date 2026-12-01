@@ -1,53 +1,81 @@
-"""账户快照端点纯函数检查（无网络）：归一化与估值的边界行为"""
+"""账户快照端点纯函数检查（无网络）：Rust dict 契约归一化与估值的边界行为。
+
+带密钥段（余额/持仓/委托/成交）已切 Rust 签名直连，样本按
+SignedBinanceAdapter 的 Rust dict 契约构造；ccxt 仅保留公共行情。
+"""
 
 import collector.api.exchanges as mod
 
 
-def test_norm_order_strips_settlement_and_coerces():
+def test_norm_order_maps_native_status_and_symbol():
+    """Rust OpenOrder dict 归一：连写 symbol 转 DB 形态、币安原生大写状态映射 ccxt 小写语义"""
     o = mod._norm_order(
         {
-            "id": "1",
-            "timestamp": 123,
-            "symbol": "BTC/USDT:USDT",
-            "type": "market",
+            "symbol": "BTCUSDT",
+            "order_id": "1",
             "side": "buy",
+            "order_type": "MARKET",
             "price": "100",
-            "amount": "2",
-            "filled": 1,
-            "status": "closed",
+            "quantity": "2",
+            "filled_qty": "1",
+            "status": "FILLED",
+            "time_ms": 123,
         }
     )
     assert o["pair"] == "BTC/USDT" and o["qty"] == 2.0 and o["type"] == "market"
+    assert o["status"] == "closed" and o["filled"] == 1.0 and o["id"] == "1"
+
+    # 部分成交：PARTIALLY_FILLED → open（filled>0 由前端 mapOrderStatus 定格 partial）
+    o2 = mod._norm_order(
+        {
+            "symbol": "BTCUSDT",
+            "order_id": "2",
+            "side": "sell",
+            "order_type": "LIMIT",
+            "price": "100",
+            "quantity": "2",
+            "filled_qty": "0.5",
+            "status": "PARTIALLY_FILLED",
+            "time_ms": 124,
+        }
+    )
+    assert o2["status"] == "open" and o2["type"] == "limit"
+
+    # 未知/终态状态兜底 canceled（EXPIRED / REJECTED 等）
+    o3 = mod._norm_order({"symbol": "BTCUSDT", "order_id": "3", "side": "buy", "status": "EXPIRED", "time_ms": 125})
+    assert o3["status"] == "canceled"
 
 
 def test_norm_position_skips_empty_and_core_fields():
-    assert mod._norm_position({"contracts": 0}) is None
+    assert mod._norm_position({"quantity": 0}) is None
     p = mod._norm_position(
         {
-            "contracts": "0.5",
-            "symbol": "ETH/USDT:USDT",
-            "side": "short",
-            "marginMode": "isolated",
+            "symbol": "ETHUSDT",
+            "side": "Sell",
+            "quantity": 0.5,
             "leverage": "5",
-            "entryPrice": "3200",
-            "markPrice": "3100",
-            "notional": "-310",
-            "unrealizedPnl": "20",
-            "initialMargin": "62",
-            "maintenanceMargin": "6.2",
-            "liquidationPrice": "3480",
+            "avg_entry_price": "3200",
+            "mark_price": "3100",
+            "unrealized_pnl": "20",
+            "initial_margin": "62",
+            "liquidation_price": "3480",
         }
     )
     assert p is not None
-    # 实盘字段齐全时逐项透出；marginRatio 无值置 0（前端显示 —）
-    assert p["qty"] == 0.5 and p["leverage"] == 5.0 and p["notional"] == 310.0
-    assert p["maintMargin"] == 6.2 and p["liqPrice"] == 3480.0 and p["marginRatio"] == 0.0
+    # Rust Position：quantity 为绝对值，方向由 side（Buy/Sell）表达；连写 symbol 转 DB 形态
+    assert p["symbol"] == "ETH/USDT" and p["side"] == "short"
+    # 引擎直出字段逐项透出；maintMargin/marginRatio 引擎未透出（前者 0，后者 None → 前端显示 —）
+    assert p["qty"] == 0.5 and p["leverage"] == 5.0 and p["notional"] == 1550.0
+    assert p["entry"] == 3200.0 and p["mark"] == 3100.0 and p["unrealized"] == 20.0
+    assert p["initialMargin"] == 62.0 and p["liqPrice"] == 3480.0
+    assert p["maintMargin"] == 0.0 and p["marginRatio"] is None
 
 
 def test_balance_rows_valuation_and_quote_price_one():
     prices = {"BTC": 96000.0}
+    # Rust 签名余额：dict[currency, {available, locked}]
     rows = mod._balance_rows(
-        {"free": {"BTC": 1.0, "USDT": 100.0}, "used": {"BTC": 1.0, "USDT": 50.0}, "total": {"BTC": 2.0, "USDT": 150.0}},
+        {"BTC": {"available": 1.0, "locked": 1.0}, "USDT": {"available": 100.0, "locked": 50.0}},
         "USDT",
         prices,
     )
@@ -57,26 +85,21 @@ def test_balance_rows_valuation_and_quote_price_one():
     assert rows[0]["currency"] == "BTC"  # 按估值降序
 
 
-def test_futures_totals_reads_raw_info():
+def test_futures_totals_from_quote_row_and_positions():
+    """Rust 余额 dict 无账户级汇总报文：钱包余额=quote 行 available+locked，浮盈自持仓求和"""
     t = mod._futures_account_totals(
-        {
-            "info": {
-                "totalWalletBalance": "100",
-                "totalUnrealizedProfit": "5",
-                "totalMarginBalance": "105",
-                "availableBalance": "80",
-                "totalInitialMargin": "25",
-            }
-        }
+        {"USDT": {"available": 80.0, "locked": 20.0}},
+        [{"unrealized": 5.0}, {"unrealized": -2.0}],
+        "USDT",
     )
     assert t == {
-        "walletUsdt": 100.0,
-        "unrealizedUsdt": 5.0,
-        "equityUsdt": 105.0,
+        "walletBalanceUsdt": 100.0,
+        "unrealizedUsdt": 3.0,
+        "equityUsdt": 103.0,
         "availableUsdt": 80.0,
-        "usedUsdt": 25.0,
+        "usedUsdt": 20.0,
     }
-    assert mod._futures_account_totals({"info": {}}) is None
+    assert mod._futures_account_totals({}, [], "USDT") is None
 
 
 def test_resolve_credentials_by_env():
@@ -146,28 +169,3 @@ def test_snapshot_empty_state_not_cached(monkeypatch):
     assert ("binance", "paper") not in mod._SNAPSHOT_CACHE
     assert mod.get_exchange_account_snapshot("binance").data["configured"] is False
     mod._SNAPSHOT_CACHE.clear()
-
-
-def test_norm_position_demo_v3_fallbacks():
-    """币安 demo v3 positionRisk 无 leverage/maintMargin：杠杆推算、维持保证金分摊、两平价/保证金比率透出"""
-    p = {  # 模拟 demo v3 原始解析结果：leverage/maintMargin 均缺
-        "symbol": "ETH/USDT:USDT",
-        "side": "long",
-        "marginMode": "cross",
-        "contracts": 2.344,
-        "entryPrice": 1706.33,
-        "markPrice": 1700.0,
-        "notional": 3976.63,
-        "initialMargin": 795.33,  # 3976.63/795.33 = 5x
-        "liquidationPrice": 103.65,
-        "marginRatio": 0.0053,
-        "unrealizedPnl": -23.0,
-        "info": {"breakEvenPrice": "1707.01", "unRealizedProfit": "-23.0"},
-    }
-    row = mod._norm_position(p, maint_share=19.87)
-    assert row and row["leverage"] == 5.0  # 保证金占用推算
-    assert row["maintMargin"] == 19.87  # 账户级分摊兜底
-    assert row["breakeven"] == 1707.01 and row["marginRatio"] == 0.53
-    # 显式 leverage 优先于推算（实盘 v2/真实账户有值）
-    p["leverage"] = 3
-    assert mod._norm_position(p)["leverage"] == 3.0

@@ -95,7 +95,8 @@ class TestInit:
 
         config = mock_ccxt_cls.call_args.args[0]
         assert config["enableRateLimit"] is True
-        assert config["options"] == {"defaultType": "spot"}
+        # adjustForTimeDifference：load_markets 时校准时钟差，是签名请求 -1021 的第一道防线
+        assert config["options"] == {"defaultType": "spot", "adjustForTimeDifference": True}
         assert config["apiKey"] == "my-api-key"
         assert config["secret"] == "my-secret"
         assert config["proxies"] == {"http": "http://127.0.0.1:8080", "https": "http://127.0.0.1:8080"}
@@ -319,7 +320,7 @@ class TestConnection:
 
 
 class TestDownloadData:
-    """测试 download_data / load_data / get_balance"""
+    """测试 download_data / load_data（公开数据路径；带密钥段已迁 Rust 签名直连）"""
 
     def test_download_data_success_formats_candles(self):
         candle = _sample_candle()
@@ -373,22 +374,6 @@ class TestDownloadData:
         result = client.load_data("BTCUSDT", "1h", 1700000000000, 1700003600000)
         assert result == fake_candles
         client.download_data.assert_called_once_with("BTCUSDT", "1h", 1700000000000, 1700003600000)
-
-    def test_get_balance_success(self):
-        exchange = mock.MagicMock()
-        exchange.urls = _base_urls()
-        exchange.fetch_balance.return_value = {"total": {"BTC": 1.0}}
-        client = _make_client(exchange)
-
-        assert client.get_balance() == {"total": {"BTC": 1.0}}
-
-    def test_get_balance_failure_returns_empty_dict(self):
-        exchange = mock.MagicMock()
-        exchange.urls = _base_urls()
-        exchange.fetch_balance.side_effect = RuntimeError("auth failed")
-        client = _make_client(exchange)
-
-        assert client.get_balance() == {}
 
 
 if __name__ == "__main__":
