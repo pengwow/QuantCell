@@ -120,7 +120,7 @@ Desktop builds are available for macOS / Windows / Linux. The desktop app is a T
 
 | Category | Technology |
 |----------|------------|
-| Backend language | Python 3.14 |
+| Backend language | Python 3.15 |
 | Web framework | FastAPI 0.136 (uvicorn) |
 | Trading engine | Rust core (PyO3, path dependency) |
 | Database | DuckDB 1.4 + Parquet + SQLAlchemy 2 + Alembic |
