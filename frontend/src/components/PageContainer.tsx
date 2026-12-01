@@ -18,6 +18,8 @@ export interface PageContainerProps {
   children: ReactNode;
   /** 页面标题（可选） */
   title?: string;
+  /** 自定义标题节点（可选）：提供时替换默认 <h1>，用于需要可编辑标题的页面（如策略编辑器点击改名） */
+  titleNode?: ReactNode;
   /** 副标（可选）：mono 11px 数据口径行（§5 page-sub） */
   subtitle?: string;
   /** 标题右侧同位元素（可选）：demo 里的版本 chip 等，与标题同一基线、间距 10px */
@@ -36,8 +38,8 @@ export interface PageContainerProps {
  * 叠加水平内边距（模拟 demo：app-body 12 + main 4 + page-head margin 2 ≈ 16px 视觉边距）。
  * 新页面请统一使用本容器。
  */
-const PageContainer = ({ children, title, subtitle, titleExtra, actions, onBack, className = '' }: PageContainerProps) => {
-  const hasHead = Boolean(title || subtitle || actions || onBack);
+const PageContainer = ({ children, title, titleNode, subtitle, titleExtra, actions, onBack, className = '' }: PageContainerProps) => {
+  const hasHead = Boolean(title || titleNode || subtitle || actions || onBack);
 
   return (
     <div className={`flex min-w-0 flex-col ${className}`}>
@@ -56,9 +58,13 @@ const PageContainer = ({ children, title, subtitle, titleExtra, actions, onBack,
             <div className="min-w-0">
               {titleExtra ? (
                 <div className="flex min-w-0 items-center gap-[10px]">
-                  {title && <h1 className="qc-page-title">{title}</h1>}
+                  {titleNode
+                    ? titleNode
+                    : title && <h1 className="qc-page-title">{title}</h1>}
                   {titleExtra}
                 </div>
+              ) : titleNode ? (
+                titleNode
               ) : (
                 title && <h1 className="qc-page-title">{title}</h1>
               )}
