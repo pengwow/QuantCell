@@ -41,7 +41,7 @@ dependencies = [
     "uvicorn>=0.38.0",
     "yfinance>=1.1.0",
     "python-binance>=1.0.37",
-    "axon-quant>=0.20.0",
+    "axon-quant>=0.27.0",
     "openai>=2.26.0",
     "toml>=0.10.2",
     "psutil>=7.1.3",
@@ -198,12 +198,14 @@ override-dependencies = [
     "zlib-ng>=1.1.0",
 ]
 
-# 引擎走本地 path 依赖：PyPI 0.23.0 不含嵌套 runtime 修复（048bd83/9687a8f）
-# 与 on_progress 绑定（f81efc2），registry 依赖会让 uv sync 永远装回旧 .so，
-# 回测 cascade 决策层在嵌套 tokio runtime 下 panic。
-[tool.uv.sources]
-axon-quant = { path = "../../axon_quant" }
-
+# 引擎依赖走 PyPI registry（0.27.0 起 wheel 矩阵齐全：cp315/cp315t ×
+# mac arm64 / manylinux x86_64 / win + sdist）。历史看这里曾是 path 依赖覆盖
+# （[tool.uv.sources] axon-quant = { path = "../../axon_quant" }），理由是
+# PyPI 0.23.0 缺嵌套 runtime 修复与 on_progress 绑定；0.27.0 上 PyPI 后理由
+# 消失，且 path 依赖存在 uv 不感知 .rs 源码变化、需 --reinstall-package 同步、
+# CI 需 checkout 上游仓库等一串坑，故回归 registry。
+# conformance 门禁（tests/conformance/）是针对引擎契约的实跑断言，
+# PyPI wheel 与本地 cargo build 行为差异会最先在这里暴露。
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["*"]

@@ -234,30 +234,21 @@ wheels = [
 [[package]]
 name = "axon-quant"
 version = "0.27.0"
-source = { directory = "../../axon_quant" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "numpy" },
     { name = "pandas" },
     { name = "pyarrow" },
 ]
-
-[package.metadata]
-requires-dist = [
-    { name = "gymnasium", marker = "extra == 'rl'", specifier = ">=0.29.0" },
-    { name = "jsonschema", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.0.0" },
-    { name = "numpy", specifier = ">=1.24.0" },
-    { name = "onnxruntime", marker = "extra == 'onnx'", specifier = ">=1.21.0" },
-    { name = "optuna", marker = "extra == 'hpo'", specifier = ">=3.0.0" },
-    { name = "pandas", specifier = ">=2.0.0" },
-    { name = "pyarrow", specifier = ">=14.0.0" },
-    { name = "pytest", marker = "extra == 'dev'", specifier = ">=7.0.0" },
-    { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.1.0" },
-    { name = "stable-baselines3", marker = "extra == 'rl'", specifier = ">=2.0.0" },
-    { name = "torch", marker = "extra == 'rl'", specifier = ">=2.0.0" },
+sdist = { url = "https://files.pythonhosted.org/packages/48/3c/0044c993736dd6ffa725996571f5599307778515d03579101a2fe62cdb8f/axon_quant-0.27.0.tar.gz", hash = "sha256:fe30afdd900e471a93cb5c2c6c206a09393d7428834f10dd472d19ae374019cb", size = 1739507, upload-time = "2026-12-01T11:06:34.702Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a3/38/0f1600dc38518a208cfdf4e0ccef42c824e8245f2564e257a12641c55b3f/axon_quant-0.27.0-cp315-cp315-macosx_11_0_arm64.whl", hash = "sha256:ba58aa1f073c7e94da853eb6be317bdd3115bb5da8e1432d98035797903a3eb5", size = 9777182, upload-time = "2026-12-01T11:06:18.683Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/b0/95efd8244b8242ba49ffc0bd89e73707e01a82cbbdccb0e07572bf769599/axon_quant-0.27.0-cp315-cp315-manylinux_2_38_x86_64.whl", hash = "sha256:19b190d2ad8a1eb8e36df286856e6f2ea7fdf4d548a9a4be5d5b6cfb2127b591", size = 10878523, upload-time = "2026-12-01T11:06:21.091Z" },
+    { url = "https://files.pythonhosted.org/packages/f8/ea/25bb21a9301a50295452c64bf160f8ba9de9281afaca0c73998490a25966/axon_quant-0.27.0-cp315-cp315-win_amd64.whl", hash = "sha256:7706d2d4050c377f42842f11c55254df5535b8f5622ab92e806bc1c7d7d1c086", size = 10232206, upload-time = "2026-12-01T11:06:23.956Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/5c/8ed15aead2d0f322638774b4fc0380f2619da324604a9fa278e929cbf982/axon_quant-0.27.0-cp315-cp315t-macosx_11_0_arm64.whl", hash = "sha256:e54cb360969a5a1aa1d6ea3501700f69fb7db8329ae5c8afda37d3842085ff97", size = 9777453, upload-time = "2026-12-01T11:06:27.063Z" },
+    { url = "https://files.pythonhosted.org/packages/65/e0/69961bbc5391bbf8934ba15b263813abd4560ae98ad44b7b0e3800734a37/axon_quant-0.27.0-cp315-cp315t-manylinux_2_38_x86_64.whl", hash = "sha256:9e417804008e119ac4ef71b02cb2ada9ff0c559c22cabf6c85ba4afc8e69c77e", size = 10890099, upload-time = "2026-12-01T11:06:29.815Z" },
+    { url = "https://files.pythonhosted.org/packages/f6/2b/d656407e3ff1855268ddcdd5e2ae335de3888889771d98a9082fbdaa34e0/axon_quant-0.27.0-cp315-cp315t-win_amd64.whl", hash = "sha256:68be8f0edc8e1df4ffa2daeaf565bfb9eb514f48cdf84bde431b49bd176a9071", size = 10265489, upload-time = "2026-12-01T11:06:32.543Z" },
 ]
-provides-extras = ["hpo", "onnx", "rl", "dev"]
 
 [[package]]
 name = "babel"
@@ -350,7 +341,7 @@ requires-dist = [
     { name = "aiosmtplib", specifier = ">=4.0.0" },
     { name = "alembic", specifier = ">=1.17.2" },
     { name = "apscheduler", specifier = ">=3.11.1" },
-    { name = "axon-quant", directory = "../../axon_quant" },
+    { name = "axon-quant", specifier = ">=0.27.0" },
     { name = "bcrypt", specifier = ">=5.0.0" },
     { name = "ccxt", specifier = ">=4.5.24" },
     { name = "certifi", specifier = ">=2025.11.12" },
