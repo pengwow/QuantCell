@@ -658,7 +658,13 @@ class AgentLoop:
         """流式处理消息的主体实现：事件实时推给 on_stream 回调"""
         import time
 
-        from .events import StreamEvent
+        from .events import StreamEvent, stream_emitter
+
+        # 把事件发射器注入请求级上下文：ToolRegistry 的 dangerous 人工确认回路经
+        # stream_emitter 推送 approval_required / approval_resolved（Task 7），
+        # 避免给 execute() 加参数；非流式路径不注入，registry 退回拦截文案
+        if on_stream:
+            stream_emitter.set(on_stream)
 
         start_time = time.time()
         logger.info(f"[AgentLoop] ====== 开始流式处理消息: {content[:100]}... (session={session_key}) ======")

@@ -102,8 +102,9 @@ class WebFetchTool(Tool):
                 "type": "string",
                 "enum": ["markdown", "text"],
                 "default": "markdown",
+                "description": "提取模式：markdown（默认）或纯文本",
             },
-            "maxChars": {"type": "integer", "minimum": 100},
+            "maxChars": {"type": "integer", "minimum": 100, "description": "返回内容最大字符数（≥100）"},
         },
         "required": ["url"],
     }
