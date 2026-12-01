@@ -3,7 +3,7 @@
 覆盖三件事：
 1. crud.create_trade_if_not_exists 与 worker_fill_evidence 同事务双写，
    同 venue_trade_id 二次插入不再产生新行（两把查重锁并存）；
-2. _to_trade_data 从 ccxt 回报 info 提取 clientOrderId / orderId（订单意图关联）；
+2. _to_trade_data 直读 Rust UserTrade dict 的 client_order_id / order_id（订单意图关联）；
 3. find_orphan_fill_client_ids 能识别「有成交无订单」的 evidence 行（孤立成交观测）。
 """
 
@@ -21,19 +21,11 @@ from worker import crud
 from worker.models import WorkerFillEvidence, WorkerOrder, WorkerTrade
 
 
-class _FakeCcxt:
-    def milliseconds(self):
-        return 1_700_000_000_000
+class _FakeAdapter:
+    """SignedBinanceAdapter 替身：测试不触网，路径级方法由各用例按需覆盖"""
 
-    def fetch_my_trades(self, symbol, since=None):
+    def fetch_my_trades(self, symbol, since_ms=None, limit=None):
         return []
-
-
-class _FakeExchange:
-    """构造参数照单全收，只暴露 .exchange，测试不触网"""
-
-    def __init__(self, **kwargs):
-        self.exchange = _FakeCcxt()
 
 
 @pytest.fixture()
@@ -130,29 +122,31 @@ def test_no_client_order_id_skips_evidence(db_session, monkeypatch):
 
 
 def test_to_trade_data_extracts_order_ref(db_session, monkeypatch):
-    """回报 info 提取：clientOrderId / orderId 缺失时落 None 不落空串"""
+    """Rust UserTrade dict 直读：client_order_id / order_id 缺失时落 None 不落空串"""
     # 构造 LiveTradeSync 会走 load_cursor / load_flags：挂 db_session 挡住真库，
-    # 交易所门面换 fake 避免真构造 ccxt BinanceExchange
+    # 签名 adapter 工厂换 fake 避免真连交易所
     _enable_evidence(monkeypatch, True)
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    monkeypatch.setattr(lts, "build_signed_binance_adapter", lambda *a, **k: _FakeAdapter())
     sync = lts.LiveTradeSync(worker_id=1, api_key="k", api_secret="s", symbol="BTC/USDT")
     data = sync._to_trade_data(
         {
-            "id": "v-1",
-            "timestamp": 1_700_000_000_000,
-            "amount": 0.02,
+            "trade_id": "binfut:BTCUSDT:v-1",
+            "order_id": "9001",
+            "client_order_id": "web_xyz",
             "price": 51000.0,
+            "qty": 0.02,
             "side": "sell",
-            "orderType": "limit",
-            "fee": {"cost": 0.4, "currency": "USDT"},
-            "info": {"clientOrderId": "web_xyz", "orderId": 9001, "realizedPnl": "12.5"},
+            "commission": "0.4",
+            "commission_asset": "USDT",
+            "realized_pnl": "12.5",
+            "time_ms": 1_700_000_000_000,
         }
     )
     assert data["client_order_id"] == "web_xyz"
     assert data["venue_order_id"] == "9001"
     assert data["realized_pnl"] == 12.5
 
-    data2 = sync._to_trade_data({"id": "v-2", "side": "buy", "timestamp": None, "info": {}})
+    data2 = sync._to_trade_data({"trade_id": "binfut:BTCUSDT:v-2", "side": "buy"})
     assert data2["client_order_id"] is None
     assert data2["venue_order_id"] is None
 

@@ -470,6 +470,16 @@ html body {
   white-space: nowrap;
 }
 
+/* 可编辑页标题（策略编辑器等）：悬停下划虚线提示可点击改名 */
+.qc-page-title-editable {
+  cursor: pointer;
+}
+.qc-page-title-editable:hover {
+  color: var(--qc-primary);
+  text-decoration: underline dashed;
+  text-underline-offset: 4px;
+}
+
 .qc-page-sub {
   margin: 4px 0 0;
   font-size: 11px;

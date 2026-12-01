@@ -299,8 +299,16 @@ def test_promote_rejects_missing_artifact(promote_env):
 # ---------- 真实训练 smoke（SB3 可用时执行） ----------
 
 
+@pytest.mark.timeout(240)
 def test_evaluate_real_training_smoke():
-    """最小配额真跑一遍：守评估链路与 RLTrainConfig 字段契约不受 stub 失真影响。"""
+    """最小配额真跑一遍：守评估链路与 RLTrainConfig 字段契约不受 stub 失真影响。
+
+    真实 SB3 训练（非 stub），全局 timeout=30 是快单测的默认值，不适用：
+    单独跑 5s，但全量串行时此前测试留下的后台线程（worker 泵线程、内存哨兵）
+    与 PPO 训练争资源实测减速 3~6 倍，会撞 30s 假阳性。3.14 全量下同样存在
+    贴边问题（基线 durations 已到 14s 级），3.15 + torch 2.15 只是把边界推破，
+    故给真实训练型测试专属放宽。
+    """
     pytest.importorskip("stable_baselines3")
     code = json.dumps(
         {"algorithm": "ppo", "total_timesteps": 300, "features": ["close"], "reward_type": "pnl", "wf_splits": 2}

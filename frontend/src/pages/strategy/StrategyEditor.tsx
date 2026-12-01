@@ -173,6 +173,17 @@ const StrategyEditor = () => {
     variables?: Array<{ name: string; type?: string; default?: unknown; description?: string; required?: boolean; options?: string[] }>;
   }>>([]);
   const [templatePickerLoading, setTemplatePickerLoading] = useState(false);
+  // 现有策略名缓存：模板/上传创建时用于默认名防撞
+  // （后端按 name upsert，同名保存会覆盖旧策略文件并更新同一条 DB 记录，"创建"就变成了"修改"）
+  const existingNamesRef = useRef<Set<string>>(new Set());
+
+  // 创建默认名防撞：base 已被占用时依次尝试 _copy / _copy2 / _copy3 …
+  const dedupeNewStrategyName = (base: string): string => {
+    if (!existingNamesRef.current.has(base)) return base;
+    let suffix = 1;
+    while (existingNamesRef.current.has(`${base}_copy${suffix > 1 ? suffix : ''}`)) suffix += 1;
+    return `${base}_copy${suffix > 1 ? suffix : ''}`;
+  };
 
   // 策略版本编辑状态
   const [isEditingVersion, setIsEditingVersion] = useState<boolean>(false);
@@ -545,13 +556,20 @@ class NewStrategy(BaseStrategy):
     setCreateStrategyType(preferType ?? 'rule');
     setTemplatePickerLoading(true);
     try {
-      // 拉真实模板列表（后端 strategy/templates/ 扫描结果）
+      // 并行拉真实模板列表 + 现有策略名（后者供默认名防撞，防止创建覆盖同名旧策略）
       // 后端返回 { list: [...], total: N } 分页结构，axios 拦截器已拆外层
-      const res = await aiModelApi.getTemplates();
-      const list = ((res as unknown as { list?: unknown[] })?.list ?? (Array.isArray(res) ? res : [])) as typeof templates;
+      const [tplRes, strategyRes] = await Promise.all([
+        aiModelApi.getTemplates(),
+        strategyApi.getStrategies().catch(() => null),
+      ]);
+      const list = ((tplRes as unknown as { list?: unknown[] })?.list ?? (Array.isArray(tplRes) ? tplRes : [])) as typeof templates;
       setTemplates(list);
+      const strategyList = (strategyRes as { strategies?: Array<{ name?: string }> } | null)?.strategies ?? [];
+      existingNamesRef.current = new Set(
+        strategyList.map((s) => s?.name).filter((n): n is string => typeof n === 'string' && n.length > 0),
+      );
     } catch {
-      // 拉取失败也允许用户继续（用默认代码）
+      // 拉取失败也允许用户继续（用默认代码；防撞名失效时退化为旧行为）
       setTemplates([]);
     } finally {
       setTemplatePickerLoading(false);
@@ -603,9 +621,13 @@ class NewStrategy(BaseStrategy):
       }
     }
 
+    // 默认名防撞：模板 id / new_strategy 已被占用时自动加 _copy 后缀，保证保存时走"新建"而非覆盖
+    const uniqueName = dedupeNewStrategyName(templateId ?? 'new_strategy');
+    existingNamesRef.current.add(uniqueName);
+
     const newStrategy: Strategy = {
-      name: templateId ? templateId : 'new_strategy',
-      file_name: `${templateId || 'new_strategy'}.py`,
+      name: uniqueName,
+      file_name: `${uniqueName}.py`,
       file_path: '',
       description,
       version: '1.0.0',
@@ -645,10 +667,12 @@ class NewStrategy(BaseStrategy):
     }
     const inferredType = inferStrategyType(content);
     setCreateStrategyType(inferredType);
-    const name = file.name.replace(/\.py$/i, '');
+    // 与模板创建同一套防撞名：文件名被现有策略占用时自动加 _copy 后缀，保存走新建
+    const name = dedupeNewStrategyName(file.name.replace(/\.py$/i, ''));
+    existingNamesRef.current.add(name);
     const newStrategy: Strategy = {
       name,
-      file_name: file.name,
+      file_name: `${name}.py`,
       file_path: '',
       description: t('se_msg_created_from_file', { name: file.name }),
       version: '1.0.0',
@@ -1010,9 +1034,31 @@ class NewStrategy(BaseStrategy):
   const btn30Style: React.CSSProperties = { height: 30, padding: '0 12px', fontSize: 12 };
   const btn30PrimaryStyle: React.CSSProperties = { ...btn30Style, fontWeight: 550 };
 
+  // 页头标题：选中策略后可点击进入编辑态（恢复旧版交互），Enter / 失焦提交。
+  // 改名只改内存，点「保存」才落盘 —— 从模板创建后先改名即可另存为新策略
+  const pageTitleNode = isEditingName && selectedStrategy ? (
+    <Input
+      value={tempName}
+      onChange={handleTempNameChange}
+      onPressEnter={handleSaveName}
+      onBlur={handleSaveName}
+      autoFocus
+      size="small"
+      style={{ width: 280 }}
+    />
+  ) : (
+    <h1
+      className={`qc-page-title${selectedStrategy ? ' qc-page-title-editable' : ''}`}
+      onClick={selectedStrategy ? handleStartEditName : undefined}
+      title={selectedStrategy ? t('click_to_edit') : undefined}
+    >
+      {selectedStrategy?.name || pageTitle}
+    </h1>
+  );
+
   return (
     <PageContainer
-      title={selectedStrategy?.name || pageTitle}
+      titleNode={pageTitleNode}
       subtitle={editorSubtitle}
       onBack={handleBack}
       titleExtra={

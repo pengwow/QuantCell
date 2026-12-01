@@ -1,7 +1,9 @@
-"""LiveTradeSync 最小自检：ccxt 符号推导 + trade 字段映射 + sync_once 订单落库（sqlite 内存 DB）
-+ P0-03 数据隔离（影子账本 fill_ids / positions 归属锚点）。
+"""LiveTradeSync 最小自检：symbol 契约 + Rust UserTrade dict 映射 + sync_once 订单落库
+（sqlite 内存 DB）+ P0-03 数据隔离（影子账本 fill_ids / positions 归属锚点）。
 
-锚点口径：symbol "BTC/USDT" → fill_id 归一 "binfut:BTCUSDT:{trade_id}"（同 Rust 影子账本）。
+签名链路：成交/持仓经 axon_quant Rust 签名直连（SignedBinanceAdapter），回报为
+Rust dict 契约（trade_id 归一 "binfut:{SYMBOL}:{tid}"，与影子账本 fill_id 同源）。
+-1021 时钟自愈已在 axon_quant Rust 侧单测覆盖，Python 侧不再重复。
 """
 
 from datetime import datetime
@@ -16,43 +18,81 @@ from collector.db.database import Base
 from worker.live_trade_sync import LiveTradeSync
 from worker.models import WorkerOrder, WorkerPosition, WorkerTrade
 
-# 本文件 fake 成交对应的影子账本锚点集（两笔都归属本 worker）
+# 本文件 fake 成交对应的影子账本锚点集（两笔都归属本 worker；与 Rust fill_id 同型直接集合比对）
 _ANCHORS = {"binfut:BTCUSDT:373270969", "binfut:BTCUSDT:373270970"}
+
+
+class _FakeAdapter:
+    """SignedBinanceAdapter 替身：Rust dict 契约形态，方法级行为由各用例覆盖"""
+
+    def __init__(self):
+        self.trades: list[dict] = []
+        self.positions: list[dict] = []
+        self.trades_calls: list[dict] = []
+
+    def fetch_my_trades(self, symbol, since_ms=None, limit=None):
+        self.trades_calls.append({"symbol": symbol, "since_ms": since_ms, "limit": limit})
+        return self.trades
+
+    def fetch_positions(self):
+        return self.positions
 
 
 @pytest.fixture(autouse=True)
 def _no_cursor_db(monkeypatch):
-    """本文件只测纯逻辑：关闭同步游标开关，__init__ 不读真库游标"""
+    """本文件只测纯逻辑：关闭同步游标开关，__init__ 不读真库游标/真代理配置"""
     monkeypatch.setattr(lts, "get_flag", lambda key, default=True: False)
+    monkeypatch.setattr(lts, "load_system_configs", lambda: {})
+
+
+@pytest.fixture
+def fake_adapter(monkeypatch) -> _FakeAdapter:
+    """签名 adapter 工厂替身：LiveTradeSync 构造不触网，测试对 fake 塞数/断言调用"""
+    fake = _FakeAdapter()
+    monkeypatch.setattr(lts, "build_signed_binance_adapter", lambda *a, **k: fake)
+    return fake
 
 
 def _make_sync() -> LiveTradeSync:
-    # 构造不联网：ccxt 实例纯对象装配（credentials 为假值，不发起请求）
+    # 构造不联网：签名 adapter 已被 fake_adapter fixture 替换（credentials 为假值）
     return LiveTradeSync(worker_id=7, api_key="k", api_secret="s", symbol="BTC/USDT")
 
 
-def test_ccxt_symbol_suffix_and_since():
-    s = _make_sync()
-    assert s._ccxt_symbol == "BTC/USDT:USDT"
-    assert s._since > 0
-    # DB symbol 口径与 LiveTradeRecorder（instrument_id）一致
-    assert s.symbol == "BTC/USDT"
-
-
-def test_to_trade_data_mapping():
-    s = _make_sync()
-    trade = {
-        "id": "373270969",
+def _rust_trade(tid: str, **overrides) -> dict:
+    # Rust UserTrade dict 契约样本：Decimal 全为 str，trade_id 已归一为锚点同型
+    sample = {
+        "trade_id": f"binfut:BTCUSDT:{tid}",
+        "symbol": "BTCUSDT",
+        "order_id": "o1",
+        "client_order_id": "c1",
         "side": "buy",
-        "amount": 0.5,
         "price": 60000.0,
-        "timestamp": 1750000000000,
-        "fee": {"cost": 0.03, "currency": "USDT"},
-        "info": {"realizedPnl": "12.5"},
+        "qty": 0.5,
+        "quote_qty": 30000.0,
+        "commission": "0.03",
+        "commission_asset": "USDT",
+        "realized_pnl": "0",
+        "position_side": "BOTH",
+        "order_type": None,
+        "time_ms": 1750000000000,
     }
+    sample.update(overrides)
+    return sample
+
+
+def test_symbol_contract_and_since(fake_adapter):
+    s = _make_sync()
+    # DB symbol 口径与 LiveTradeRecorder（instrument_id）一致；Rust 拉取前内部转换
+    assert s.symbol == "BTC/USDT"
+    assert s._since > 0
+
+
+def test_to_trade_data_mapping(fake_adapter):
+    s = _make_sync()
+    trade = _rust_trade("373270969", side="buy", qty=0.5, price=60000.0, realized_pnl="12.5", order_type="MARKET")
     d = s._to_trade_data(trade)
     assert d["worker_id"] == 7
-    assert d["fill_id"] == "373270969"
+    assert d["fill_id"] == "binfut:BTCUSDT:373270969", "Rust 归一 trade_id 与影子账本锚点同型"
     assert d["symbol"] == "BTC/USDT"
     assert d["side"] == "buy"
     assert d["order_type"] == "MARKET"
@@ -65,63 +105,50 @@ def test_to_trade_data_mapping():
     assert d["realized_pnl_pct"] is None
     assert d["entry_time"] == datetime.fromtimestamp(1750000000)
     assert d["exit_time"] is None
-    # 新契约键：现货/无 positionSide 回报兜底 both（声明值，不从 side 推导）；trade 行 reduce_only 恒 False
+    # position_side 取 Rust 声明值（BOTH 归一 both，不从 side 推导）；trade 行 reduce_only 恒 False
     assert d["position_side"] == "both"
     assert d["reduce_only"] is False
 
 
-def test_to_trade_data_missing_fields():
+def test_to_trade_data_missing_fields(fake_adapter):
     s = _make_sync()
-    d = s._to_trade_data({"id": "1", "side": "buy"})
-    assert d["order_type"] == "MARKET"
+    d = s._to_trade_data({"trade_id": "binfut:BTCUSDT:1", "side": "buy"})
+    assert d["order_type"] == "MARKET"  # Rust order_type 缺失（None）兜底市价
     assert d["fee"] == 0.0
     assert d["fee_currency"] == "USDT"
     assert d["realized_pnl"] is None
     assert d["entry_time"] is None
+    assert d["client_order_id"] is None
+    assert d["venue_order_id"] is None
     # side 缺失属脏回报：vocab 归一层抛 ValueError，由 sync_once 兜底中断本轮（脏路径不落盘）
     with pytest.raises(ValueError):
-        s._to_trade_data({"id": "1"})
+        s._to_trade_data({"trade_id": "binfut:BTCUSDT:1"})
 
 
-def test_to_trade_data_bad_realized_pnl():
+def test_to_trade_data_bad_realized_pnl(fake_adapter):
     s = _make_sync()
-    d = s._to_trade_data({"id": "2", "side": "sell", "info": {"realizedPnl": "abc"}})
+    d = s._to_trade_data(_rust_trade("2", side="sell", realized_pnl="abc"))
     assert d["realized_pnl"] is None
 
 
-def test_sync_once_persists_order_rows(monkeypatch):
-    """成交落库时以 clientOrderId 落 FILLED 订单行；重拉查重命中不重复累加。"""
+def test_sync_once_persists_order_rows(fake_adapter: _FakeAdapter, monkeypatch):
+    """成交落库时以 client_order_id 落 FILLED 订单行；重拉查重命中不重复累加。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     ts = 1750000000000
-    trades = [
-        {
-            "id": "373270969",
-            "side": "buy",
-            "amount": 0.5,
-            "price": 60000.0,
-            "timestamp": ts,
-            "fee": {"cost": 0.03, "currency": "USDT"},
-            "orderType": "market",
-            "info": {"clientOrderId": "c1", "orderId": "o1"},
-        },
-        {
-            "id": "373270970",
-            "side": "sell",
-            "amount": 0.5,
-            "price": 61000.0,
-            "timestamp": ts + 1000,
-            "fee": {"cost": 0.03, "currency": "USDT"},
-            "info": {"orderId": "o2"},  # 无 clientOrderId → 退 venue orderId
-        },
+    fake_adapter.trades = [
+        _rust_trade("373270969", side="buy", price=60000.0, time_ms=ts, client_order_id="c1", order_id="o1"),
+        # 无 clientOrderId（空串）→ 退 venue orderId
+        _rust_trade("373270970", side="sell", price=61000.0, time_ms=ts + 1000, client_order_id="", order_id="o2"),
     ]
     s = _make_sync()
-    monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
 
     assert s.sync_once(local_fill_ids=_ANCHORS) == 2
+    # Rust 拉取契约：symbol 传 DB 形态，毫秒游标作 since_ms 增量
+    assert fake_adapter.trades_calls[-1] == {"symbol": "BTC/USDT", "since_ms": s._since, "limit": None}
     with factory() as db:
         orders = {o.client_order_id: o for o in db.scalars(select(WorkerOrder)).all()}
     assert set(orders) == {"c1", "o2"}
@@ -143,7 +170,7 @@ def test_sync_once_persists_order_rows(monkeypatch):
         assert len(db.scalars(select(WorkerOrder)).all()) == 2
 
 
-def test_sync_positions_upsert_and_close(monkeypatch):
+def test_sync_positions_upsert_and_close(fake_adapter: _FakeAdapter, monkeypatch):
     """持仓对账落库：影子账本净额为权威源，账户级 fetch_positions 仅做富化——
     OPEN 行 upsert，影子账本清零后 CLOSE（幻影持仓根治点）。"""
     engine = create_engine("sqlite:///:memory:")
@@ -152,24 +179,22 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     s = _make_sync()
-    venue_long = [
+    fake_adapter.positions = [
         {
-            "symbol": "BTC/USDT:USDT",
-            "side": "long",
-            "contracts": 3.0,  # 账户级数量（共享账户下含他人）不得进入归属链路
-            "entryPrice": 60000.0,
-            "markPrice": 61000.0,
-            "unrealizedPnl": 500.0,
-            "initialMargin": 3050.0,
-            "notional": 30500.0,
-            "leverage": 10,
-            "liquidationPrice": 55000.0,
-            "info": {"breakEvenPrice": "60120.5", "marginRatio": "0.0198"},
+            "symbol": "BTCUSDT",
+            "side": "Buy",
+            "quantity": 3.0,  # 账户级数量（共享账户下含他人）不得进入归属链路
+            "avg_entry_price": 60000.0,
+            "mark_price": 61000.0,
+            "unrealized_pnl": 500.0,
+            "initial_margin": "3050.0",
+            "leverage": "10",
+            "break_even_price": "60120.5",
+            "liquidation_price": "55000.0",
         },
         # 合约数为 0 的回报行（交易所空仓也返回条目）必须被过滤
-        {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 0},
+        {"symbol": "BTCUSDT", "side": "Buy", "quantity": 0},
     ]
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue_long)
 
     assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
     with factory() as db:
@@ -180,17 +205,18 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     assert row.symbol == "BTC/USDT"
     assert row.status == "OPEN"
     assert row.position_side == "long"
-    # 数量/方向取影子账本净额，不是账户级 contracts
+    # 数量/方向取影子账本净额，不是账户级 quantity
     assert row.quantity == pytest.approx(0.5)
     assert row.entry_price == pytest.approx(60000.0)
     assert row.current_price == pytest.approx(61000.0)
     assert row.unrealized_pnl == pytest.approx(500.0)
     assert row.margin_used == pytest.approx(3050.0)
-    # 交易所富化列：杠杆直取、两平价/强平价原生透出、保证金比率×100 百分比口径
+    # 交易所富化列：Rust 直出杠杆直取、两平价/强平价原生透出；
+    # margin_ratio Rust 未透出，前端显示 —
     assert row.leverage == pytest.approx(10.0)
     assert row.breakeven_price == pytest.approx(60120.5)
     assert row.liquidation_price == pytest.approx(55000.0)
-    assert row.margin_ratio == pytest.approx(1.98)
+    assert row.margin_ratio is None
 
     # 影子账本清零（引擎确认无仓）→ OPEN 行收口 CLOSED；
     # 注意此时账户级 fetch_positions 仍回报持仓（共享账户他人仓位），不得阻挠收口
@@ -208,7 +234,7 @@ def test_sync_positions_upsert_and_close(monkeypatch):
     assert rows[0].status == "OPEN"
 
 
-def test_sync_positions_none_anchor_is_conservative_skip(monkeypatch):
+def test_sync_positions_none_anchor_is_conservative_skip(fake_adapter: _FakeAdapter, monkeypatch):
     """local_positions=None（拿不到影子账本）→ 本轮保守跳过：不落新行、不收口旧行。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -216,11 +242,7 @@ def test_sync_positions_none_anchor_is_conservative_skip(monkeypatch):
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     s = _make_sync()
-    monkeypatch.setattr(
-        s.exchange.exchange,
-        "fetch_positions",
-        lambda symbols=None: [{"symbol": "BTC/USDT:USDT", "contracts": 1.0, "side": "long"}],
-    )
+    fake_adapter.positions = [{"symbol": "BTCUSDT", "side": "Buy", "quantity": 1.0}]
 
     # 先落一行 OPEN
     assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
@@ -233,7 +255,7 @@ def test_sync_positions_none_anchor_is_conservative_skip(monkeypatch):
     assert row.quantity == pytest.approx(0.5)
 
 
-def test_sync_positions_venue_position_never_attributed(monkeypatch):
+def test_sync_positions_venue_position_never_attributed(fake_adapter: _FakeAdapter, monkeypatch):
     """P0-03 数据隔离核心：账户级 fetch_positions 里其他 worker 的仓位不得落本 worker 行。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -241,13 +263,12 @@ def test_sync_positions_venue_position_never_attributed(monkeypatch):
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     s = _make_sync()
-    venue = [
+    fake_adapter.positions = [
         # 本 worker 的 BTC 仓（供富化）
-        {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 0.5, "entryPrice": 60000.0},
+        {"symbol": "BTCUSDT", "side": "Buy", "quantity": 0.5, "avg_entry_price": 60000.0},
         # 共享账户里其他 worker 的 ETH 仓——影子账本不含它，绝不能落行
-        {"symbol": "ETH/USDT:USDT", "side": "long", "contracts": 1.217, "entryPrice": 1642.0},
+        {"symbol": "ETHUSDT", "side": "Buy", "quantity": 1.217, "avg_entry_price": 1642.0},
     ]
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue)
 
     assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
     with factory() as db:
@@ -255,36 +276,26 @@ def test_sync_positions_venue_position_never_attributed(monkeypatch):
     assert {r.symbol for r in rows} == {"BTC/USDT"}, "ETH 仓位属其他 worker，禁止混入"
 
 
-def test_sync_positions_leverage_inferred_when_missing(monkeypatch):
-    """demo v3 positionRisk 无 leverage 字段 → 按 名义/初始保证金 推算（与账户总览同款兜底）。"""
+def test_sync_positions_rust_fields_missing_is_none(fake_adapter: _FakeAdapter, monkeypatch):
+    """Rust Position 未透出的富化列（杠杆/两平/强平/保证金比率）落 None，不在 Python 侧推算。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     s = _make_sync()
-    venue = [
-        {
-            "symbol": "ETH/USDT:USDT",
-            "side": "long",
-            "contracts": 2.0,
-            "entryPrice": 1700.0,
-            "notional": 3976.63,
-            "initialMargin": 795.33,
-            "info": {},
-        }
-    ]
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", lambda symbols=None: venue)
+    fake_adapter.positions = [{"symbol": "ETHUSDT", "side": "Buy", "quantity": 2.0, "avg_entry_price": 1700.0}]
+
     assert s.sync_positions(local_positions={"ETH/USDT": 2.0}) == 1
     with factory() as db:
         row = db.scalars(select(WorkerPosition)).one()
-    assert row.leverage == pytest.approx(5.0)
+    assert row.leverage is None
     assert row.breakeven_price is None
     assert row.liquidation_price is None
     assert row.margin_ratio is None
 
 
-def test_sync_positions_fetch_failure_is_harmless(monkeypatch):
+def test_sync_positions_fetch_failure_is_harmless(fake_adapter: _FakeAdapter, monkeypatch):
     """fetch_positions(富化) 抛错不反噬 tick 循环：行照常落库，富化列取缺省"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -293,10 +304,10 @@ def test_sync_positions_fetch_failure_is_harmless(monkeypatch):
 
     s = _make_sync()
 
-    def _boom(symbols=None):
+    def _boom():
         raise RuntimeError("network down")
 
-    monkeypatch.setattr(s.exchange.exchange, "fetch_positions", _boom)
+    monkeypatch.setattr(fake_adapter, "fetch_positions", _boom)
     # 影子账本仍是归属权威：富化拿不到只损失展示列，不损失仓位事实
     assert s.sync_positions(local_positions={"BTC/USDT": 0.5}) == 1
     with factory() as db:
@@ -307,7 +318,7 @@ def test_sync_positions_fetch_failure_is_harmless(monkeypatch):
     assert row.leverage is None
 
 
-def test_sync_once_fill_id_isolation(monkeypatch):
+def test_sync_once_fill_id_isolation(fake_adapter: _FakeAdapter, monkeypatch):
     """P0-03 数据隔离：锚点未命中的账户级成交一律不落库（含订单行），命中的照常落。
 
     共享账户下 fetch_my_trades 会拉回其他 worker 的成交，本测试模拟两笔回报
@@ -319,40 +330,44 @@ def test_sync_once_fill_id_isolation(monkeypatch):
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     ts = 1750000000000
-    trades = [
-        {
-            "id": "373270969",  # 本 worker（锚点命中）
-            "side": "buy",
-            "amount": 0.5,
-            "price": 60000.0,
-            "timestamp": ts,
-            "fee": {"cost": 0.03, "currency": "USDT"},
-            "orderType": "market",
-            "info": {"clientOrderId": "c1", "orderId": "o1"},
-        },
-        {
-            "id": "373270977",  # 其他 worker（锚点未命中）
-            "side": "sell",
-            "amount": 1.0,
-            "price": 61000.0,
-            "timestamp": ts + 1000,
-            "fee": {"cost": 0.03, "currency": "USDT"},
-            "orderType": "market",
-            "info": {"clientOrderId": "c-other", "orderId": "o-other"},
-        },
+    fake_adapter.trades = [
+        _rust_trade("373270969", time_ms=ts),  # 本 worker（锚点命中）
+        _rust_trade(  # 其他 worker（锚点未命中）
+            "373270977",
+            side="sell",
+            qty=1.0,
+            price=61000.0,
+            time_ms=ts + 1000,
+            client_order_id="c-other",
+            order_id="o-other",
+        ),
     ]
     s = _make_sync()
-    monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
 
     assert s.sync_once(local_fill_ids={"binfut:BTCUSDT:373270969"}) == 1
     with factory() as db:
         fill_ids = {t.fill_id for t in db.scalars(select(WorkerTrade)).all()}
         order_ids = {o.client_order_id for o in db.scalars(select(WorkerOrder)).all()}
-    assert fill_ids == {"373270969"}, "锚点未命中的账户级成交不得落本 worker 的成交表"
+    assert fill_ids == {"binfut:BTCUSDT:373270969"}, "锚点未命中的账户级成交不得落本 worker 的成交表"
     assert order_ids == {"c1"}, "被隔离成交连带产生的订单行同样不得落库"
 
 
-def test_sync_once_none_anchor_never_writes(monkeypatch):
+def test_sync_once_adapter_error_propagates(fake_adapter: _FakeAdapter):
+    """签名通道异常原样上抛（不做更宽的吞异常），由策略管理器异常兜底捕获。
+
+    -1021 时钟偏差的重试自愈在 axon_quant Rust 侧（signed_request）单测覆盖。
+    """
+    s = _make_sync()
+
+    def _boom(symbol, since_ms=None, limit=None):
+        raise RuntimeError("network down")
+
+    fake_adapter.fetch_my_trades = _boom
+    with pytest.raises(RuntimeError):
+        s.sync_once(local_fill_ids=set())
+
+
+def test_sync_once_none_anchor_never_writes(fake_adapter: _FakeAdapter, monkeypatch):
     """local_fill_ids=None（拿不到影子账本）→ 宁可漏记也不把别人的成交记到本 worker 头上。"""
     engine = create_engine("sqlite:///:memory:")
     Base.metadata.create_all(engine)
@@ -360,18 +375,7 @@ def test_sync_once_none_anchor_never_writes(monkeypatch):
     monkeypatch.setattr(lts, "get_db_session", factory)
 
     s = _make_sync()
-    trades = [
-        {
-            "id": "373270969",
-            "side": "buy",
-            "amount": 0.5,
-            "price": 60000.0,
-            "timestamp": 1750000000000,
-            "fee": {"cost": 0.0, "currency": "USDT"},
-            "info": {"clientOrderId": "c1", "orderId": "o1"},
-        }
-    ]
-    monkeypatch.setattr(s.exchange.exchange, "fetch_my_trades", lambda symbol, since=None: trades)
+    fake_adapter.trades = [_rust_trade("373270969", commission="0")]
 
     assert s.sync_once() == 0
     with factory() as db:

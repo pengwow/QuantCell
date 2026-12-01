@@ -68,7 +68,7 @@
 
 ## 账户总览（/setting/exchange-account）—— 真实数据（后端 /exchanges/account-snapshot）
 
-数据链路：后端按交易所设置页保存的配置拉取账户 —— `trading_environment=live` 走实盘端点（live_api_key），`=testnet` 走币安模拟盘 `demo-api/demo-fapi`（testnet_api_key，密钥在 demo.binance.com 创建）；`proxy_enabled` 时带代理。**未配置密钥 → 引导空态而非报错**。合约历史委托/成交按持仓+头部余额资产（≤5 个 symbol、近 7 天）逐个拉取。
+数据链路：后端按交易所设置页保存的配置拉取账户 —— `trading_environment=live` 走实盘端点（live_api_key），`=testnet` 走币安模拟盘 `demo-api/demo-fapi`（testnet_api_key，密钥在 demo.binance.com 创建）；`proxy_enabled` 时带代理。**未配置密钥 → 引导空态而非报错**。合约历史委托/成交按持仓+头部余额资产（≤5 个 symbol、近 7 天）逐个拉取。**带密钥段（余额/持仓/委托/成交）已改走 axon_quant Rust 签名直连（SignedBinanceAdapter，2026-12-01），ccxt 仅保留公共行情**。
 
 | # | 操作 | 预期（可观测信号） | 层级 |
 |---|---|---|---|
@@ -76,7 +76,7 @@
 | S39 | 交易所设置页配置密钥（模拟盘：demo.binance.com 创建的 key 填入「测试网」模式并保存）后回到账户总览 | 页面**秒级**渲染（命中后端 5min 定时同步缓存，数据可能为旧值、「刷新于」时间如实反映）；无缓存时（后端重启后首次）才同步等待拉取；页头出现环境徽章（测试网=黄 / 实盘=绿）+ 交易模式 tag；KPI 6 卡：预估总资产 / 可用余额 / 冻结资产 / 未实现盈亏 / 保证金余额 / 持仓数量，数值与币安 App 口径一致 | L1 |
 | S39b | 点右上「刷新」按钮 | 请求带 `refresh=true` 绕过后端缓存强制拉新（慢，可达 30s+ 按钮转圈），成功后数据与「刷新于」时间更新；不点刷新期间重复进入页面均秒回缓存（`msg` 含「缓存」） | L2 |
 | S40 | 「资产分布」切「按币种 / 按账户类型」 | 按币种环形图含余额估值降序前 6 段 + 超出并入 OTHER + 合约权益独立段；按账户 = 现货/合约 2 段；金额与 KPI 卡一致 | L1 |
-| S41 | 「实时持仓」切「持仓明细 / 仓位与保证金」 | 明细视图：多空 tag、杠杆、开仓/标记价、**损益两平价、预估强平价**、浮盈与 ROI 带正负色；保证金视图：逐仓/全仓、保证金、维持保证金、**保证金比率**（币安 marginRatio 口径，进度条 <50% 绿 / 50-75% 黄 / >75% 红）、强平价；demo v3 接口无 leverage/maintMargin 字段时后端按 保证金占用/名义价值 推算杠杆、账户级维持保证金按名义分摊；现货模式整表空态「当前无持仓」；账户明细列头「折合 {quote}」跟随配置的计价币，稳定币（USDT/USDC 等）无行情对时按 1 锚定估值 | L1 |
+| S41 | 「实时持仓」切「持仓明细 / 仓位与保证金」 | 明细视图：多空 tag、杠杆、开仓/标记价、**损益两平价、预估强平价**、浮盈与 ROI 带正负色（live/testnet 杠杆/两平/强平/保证金为 Rust 引擎直出字段）；保证金视图：全仓 tag（引擎口径恒 cross）、保证金、维持保证金 0（引擎未透出，占位）、**保证金比率**显示「—」（引擎未透出 marginRatio，染色规则保留待字段接入）、强平价；现货模式整表空态「当前无持仓」；账户明细列头「折合 {quote}」跟随配置的计价币，稳定币（USDT/USDC 等）无行情对时按 1 锚定估值 | L1 |
 | S42 | 「历史委托」状态选「待成交」；点右上「刷新」 | 待成交行 status 全为「待成交」（open-orders 实时撮合状态）；点刷新后页头「刷新于」时间更新（快照按需手动拉取，无自动轮询）；无 console error | L1 |
 | S43 | 「历史成交」搜索已有成交的交易对，点「导出 CSV」，再清空搜索 | 过滤只剩该交易对行；导出 `trades_*.csv`（UTF-8 BOM + RFC 4180 转义）行数=表格行数、列=时间/交易对/方向/价格/数量/成交额/手续费（无«已实现盈亏»列）；清空恢复全量 | L2 |
 
@@ -146,6 +146,7 @@
 | V8 | 暗色模式重复 V1-V7 抽查（theme.test 守卫之外的手工面） | 无深灰文字压深底；tint/chip 在暗色下同样可读（token 自动降级）；控制台无新增未捕获错误 | L1 |
 
 ## 历史雷区
+- **账户总览带密钥段切 Rust 签名直连，demo v3 推算逻辑删除（2026-12-01）**：`collector/api/exchanges.py` 的余额/持仓/委托/成交拉取改走 `SignedBinanceAdapter`（Rust dict 契约：余额为 `dict[币种,{available,locked}]` 无账户级汇总报文，钱包总=quote 行两和+持仓浮盈合成）。原「demo v3 无 leverage/maintMargin 时按 保证金占用/名义价值 推算杠杆、账户级维持保证金按名义分摊」的兜底整段删除——引擎直出 leverage/break_even_price/liquidation_price/initial_margin，而 marginRatio 恒 None、maintMargin 恒 0.0（S41 验证项已同步改口径：保证金比率显示「—」，别再按推算值断言）。订单状态映射的是币安原生大写（FILLED→closed、PARTIALLY_FILLED→open），归一逻辑在 `_CCXT_STATUS_MAP`
 - **模型设置保存后会话仍用旧模型**（2026-11-26 已修，定位顺序备忘）：用户在 `/setting/model` 改模型保存后，`/agent` 会话报错仍显示旧模型。排查顺序：①先查 DB——system_config 表 `ai_model.openai-compatible.is_enabled` 等键已即时更新，保存链路（`configApi.updateConfig` → `update_config`）无罪；②真凶在后端 `agent/core/factory.py::get_agent()` 单例——LLM 配置只在进程首次调用读一次，此后永用旧快照。已改为每次调用重读 + 签名比对热替换（详见 agent.md 雷区与 `tests/agent/test_factory_hotswap.py`）。以后遇到「改设置不生效」先分清**存储层已写入、读取方有进程级缓存**，两类问题修法完全不同
 - **设置模块视觉收口（2026-11-20，车道 O）**：`src/pages/setting/**` 全量替换 Tailwind 灰阶/语义色为 `--qc-*` token、Card→`qc-card`、页头接 `PageContainer`、日志页 antd Table→`DataTable`、全部弹窗加 `qc-modal`。回归点 V1-V8。注意三处：①交易所页 `$` 前缀装饰在 `Space.Compact` 里手拼内联边框（`--qc-surface-raised`+`--qc-border`），改 Input 组件样式会双线；②LogSettingsUnified 的日志文件表迁移到 DataTable 后，「每页 8/15/25」下拉被分页器自带的条数切换取代，行点击展开详情保留；③系统日志终端（SystemLogs）按 §6.16 豁免保留 stone 深色系，除链接蓝（`--qc-info`）与级别 chip 外 classify 不算违规。
 - **LogSettingsPanel 是薄壳不是独立页**：真正的日志设置 DOM 在 `/setting/info` 页「日志设置」按钮拉起的右侧 Drawer 里（内嵌 LogSettingsUnified），没有独立路由；`/setting/*` 路由表里找不到 log 路由属正常。

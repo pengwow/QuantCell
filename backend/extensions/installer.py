@@ -28,8 +28,8 @@ from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
 
-# sidecar 冻结运行时基于 Python 3.14（backend/pyproject.toml requires-python >=3.14）
-_TARGET_PYTHON_VERSION = "3.14"
+# sidecar 冻结运行时基于 Python 3.15（backend/pyproject.toml requires-python >=3.15,<3.16）
+_TARGET_PYTHON_VERSION = "3.15"
 
 # uv 输出单位 → MiB
 _UNIT_MIB = {

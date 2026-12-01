@@ -17,22 +17,23 @@ from worker.models import WorkerSyncCursor, WorkerTrade
 NOW_MS = 1_700_000_000_000
 
 
-class _FakeCcxt:
+class _FakeAdapter:
+    """SignedBinanceAdapter 替身：只实现 LiveTradeSync 用到的路径面，不触网"""
+
     def __init__(self):
         self._trades: list[dict] = []
+        self.calls: list[dict] = []
 
-    def milliseconds(self):
-        return NOW_MS
-
-    def fetch_my_trades(self, symbol, since=None):
+    def fetch_my_trades(self, symbol, since_ms=None, limit=None):
+        self.calls.append({"symbol": symbol, "since_ms": since_ms, "limit": limit})
         return self._trades
 
 
-class _FakeExchange:
-    """只需暴露 .exchange（ccxt 门面），构造参数照单全收"""
-
-    def __init__(self, **kwargs):
-        self.exchange = _FakeCcxt()
+def _patch_adapter(monkeypatch) -> _FakeAdapter:
+    """把 LiveTradeSync 的签名 adapter 工厂替换为 fake，返回 fake 供塞数据"""
+    fake = _FakeAdapter()
+    monkeypatch.setattr(lts, "build_signed_binance_adapter", lambda *a, **k: fake)
+    return fake
 
 
 @pytest.fixture()
@@ -47,6 +48,9 @@ def engine_session(monkeypatch, tmp_path):
 
     instances = {"session": session}
     monkeypatch.setattr(lts, "get_db_session", lambda: _Ctx(session))
+    # 冻结模块内时钟：无游标回退起点 = NOW_MS（断言确定性）；-1021 自愈依赖的
+    # 真实校准已在 Rust 单测覆盖，这里无需真实时间
+    monkeypatch.setattr(lts.time, "time", lambda: NOW_MS / 1000)
     yield instances
     session.close()
 
@@ -77,15 +81,18 @@ def _make_sync(worker_id: int = 1) -> lts.LiveTradeSync:
 
 
 def _trade(tid: str, ts: int):
+    # Rust UserTrade dict 契约样本：trade_id 归一口径与影子账本锚点一致
     return {
-        "id": tid,
-        "timestamp": ts,
-        "amount": 0.01,
-        "price": 50000.0,
+        "trade_id": f"binfut:BTCUSDT:{tid}",
+        "order_id": "1",
+        "client_order_id": f"co-{tid}",
         "side": "buy",
-        "orderType": None,
-        "fee": {"cost": 0.0, "currency": "USDT"},
-        "info": {"clientOrderId": f"co-{tid}", "orderId": 1},
+        "price": 50000.0,
+        "qty": 0.01,
+        "commission": "0",
+        "commission_asset": "USDT",
+        "order_type": None,
+        "time_ms": ts,
     }
 
 
@@ -115,7 +122,7 @@ def test_load_save_cursor_roundtrip(engine_session):
 
 def test_init_reads_cursor_or_falls_back(engine_session, monkeypatch):
     _patch_flags(monkeypatch, cursor_enabled=True)
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    _patch_adapter(monkeypatch)
 
     # 无游标 → 旧行为（起点=构造时刻）
     s = _make_sync()
@@ -128,7 +135,7 @@ def test_init_reads_cursor_or_falls_back(engine_session, monkeypatch):
 
 
 def test_init_cursor_disabled_falls_back(engine_session, monkeypatch):
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    _patch_adapter(monkeypatch)
     _patch_flags(monkeypatch, cursor_enabled=False)
     lts.save_cursor(engine_session["session"], 1, lts.account_id_for_key("key-1"), 1, "t0")
 
@@ -138,9 +145,9 @@ def test_init_cursor_disabled_falls_back(engine_session, monkeypatch):
 
 def test_sync_once_persists_cursor(engine_session, monkeypatch):
     _patch_flags(monkeypatch, cursor_enabled=True)
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    fake = _patch_adapter(monkeypatch)
     s = _make_sync()
-    s.exchange.exchange._trades = [
+    fake._trades = [
         _trade("a", NOW_MS - 5000),
         _trade("b", NOW_MS - 1000),
     ]
@@ -148,23 +155,27 @@ def test_sync_once_persists_cursor(engine_session, monkeypatch):
     inserted = s.sync_once(local_fill_ids=_anchors("a", "b"))
 
     assert inserted == 2
+    # Rust 拉取契约：symbol 传 DB 形态；首轮 since=构造时刻（无游标回退起点），
+    # 游标增量自二轮起生效
+    assert fake.calls[-1] == {"symbol": "BTC/USDT", "since_ms": NOW_MS, "limit": None}
     assert engine_session["session"].query(WorkerTrade).count() == 2
     cursor = lts.load_cursor(1, lts.account_id_for_key("key-1"))
-    assert cursor == (NOW_MS - 1000, "b"), "游标应推进到本轮最大时间戳"
+    assert cursor == (NOW_MS - 1000, "binfut:BTCUSDT:b"), "游标应推进到本轮最大时间戳"
 
     # 二轮重拉同一批（模拟重启）：fill_id 查重跳过，游标不回退
     s2 = _make_sync()
     assert s2._since == NOW_MS - 1000
     assert s2.sync_once(local_fill_ids=_anchors("a", "b")) == 0
+    assert fake.calls[-1] == {"symbol": "BTC/USDT", "since_ms": NOW_MS - 1000, "limit": None}
     assert engine_session["session"].query(WorkerTrade).count() == 2
-    assert lts.load_cursor(1, lts.account_id_for_key("key-1")) == (NOW_MS - 1000, "b")
+    assert lts.load_cursor(1, lts.account_id_for_key("key-1")) == (NOW_MS - 1000, "binfut:BTCUSDT:b")
 
 
 def test_sync_once_cursor_disabled_no_write(engine_session, monkeypatch):
     _patch_flags(monkeypatch, cursor_enabled=False)
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    fake = _patch_adapter(monkeypatch)
     s = _make_sync()
-    s.exchange.exchange._trades = [_trade("a", NOW_MS - 5000)]
+    fake._trades = [_trade("a", NOW_MS - 5000)]
 
     assert s.sync_once(local_fill_ids=_anchors("a")) == 1
     assert engine_session["session"].query(WorkerSyncCursor).count() == 0
@@ -172,7 +183,7 @@ def test_sync_once_cursor_disabled_no_write(engine_session, monkeypatch):
 
 def test_backfill_warn_and_truncate(engine_session, monkeypatch):
     _patch_flags(monkeypatch, cursor_enabled=True)
-    monkeypatch.setattr(lts, "BinanceExchange", _FakeExchange)
+    _patch_adapter(monkeypatch)
 
     # gap 8h：告警阈值之上、截断阈值之下
     lts.save_cursor(engine_session["session"], 1, lts.account_id_for_key("key-1"), NOW_MS - 8 * 3600_000, "t0")

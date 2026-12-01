@@ -70,10 +70,10 @@ uv run --with pyinstaller pyinstaller \
   --hidden-import collector.db.models \
   --hidden-import indicators.models \
   --hidden-import share.models \
-  `# tomli / mypy / charset_normalizer 在 py3.14 wheel 中以 mypyc 编译，运行时支撑模块是顶层 <hash>__mypyc.so（so 内生成 import，静态分析扫不到）；hash 随这些包版本变化，升级 uv.lock 后需同步更新` \
-  --hidden-import ddc459050edb75a05942__mypyc \
-  --hidden-import 08ae81f72d5a2b5fa9e0__mypyc \
-  --hidden-import 81d243bd2c585b0f4821__mypyc \
+  `# tomli / mypy / charset_normalizer 在 py3.14 wheel 中曾以 mypyc 编译，需要顶层
+  # <hash>__mypyc.so 的 hidden-import；py3.15 下 PyPI 只发纯 Python wheel（无 cp315
+  # mypyc 产物，实测 .venv 内零 *.so），不需要 hidden-import。若这些包恢复发布 cp315
+  # mypyc 编译版，此处需按新 hash 补回（hash 随包版本变化）` \
   desktop_entry.py
 # 注意：--collect-all 每次只接受一个包名，必须逐包重复该 flag
 
@@ -94,4 +94,7 @@ echo ">> 目录大小: $(du -sh "$SIDECAR_DIR" | cut -f1)，文件数: $(find "$
 # 不炸（字节码进 PYZ），spec.origin/__file__ 指向的源文件缺失只能冷启动探测出来
 # （案例 2026-11-25：strategy/templates/*.py 漏打 → 策略编辑器模板列表 500）。
 # CI 的 desktop-build.yml 调本脚本，缺口在打包阶段直接红，不再漏到运行时。
-bash "$(dirname "$0")/verify-sidecar.sh" "$SIDECAR_DIR"
+# 用 REPO_ROOT 而非 dirname "$0"：脚本上方已 cd BACKEND_DIR，若从仓库根以
+# 相对路径调用（bash desktop/scripts/build-backend.sh），dirname "$0" 相对
+# backend/ 解析失配 exit 127。REPO_ROOT 在 cd 前已解析为绝对路径，恒定正确。
+bash "$REPO_ROOT/desktop/scripts/verify-sidecar.sh" "$SIDECAR_DIR"
