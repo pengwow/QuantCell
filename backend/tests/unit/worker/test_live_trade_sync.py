@@ -6,6 +6,7 @@
 
 from datetime import datetime
 
+import ccxt
 import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
@@ -22,8 +23,9 @@ _ANCHORS = {"binfut:BTCUSDT:373270969", "binfut:BTCUSDT:373270970"}
 
 @pytest.fixture(autouse=True)
 def _no_cursor_db(monkeypatch):
-    """本文件只测纯逻辑：关闭同步游标开关，__init__ 不读真库游标"""
+    """本文件只测纯逻辑：关闭同步游标开关，__init__ 不读真库游标/真代理配置"""
     monkeypatch.setattr(lts, "get_flag", lambda key, default=True: False)
+    monkeypatch.setattr(lts, "load_system_configs", lambda: {})
 
 
 def _make_sync() -> LiveTradeSync:
@@ -350,6 +352,69 @@ def test_sync_once_fill_id_isolation(monkeypatch):
         order_ids = {o.client_order_id for o in db.scalars(select(WorkerOrder)).all()}
     assert fill_ids == {"373270969"}, "锚点未命中的账户级成交不得落本 worker 的成交表"
     assert order_ids == {"c1"}, "被隔离成交连带产生的订单行同样不得落库"
+
+
+def test_signed_call_recalibrates_on_1021(monkeypatch):
+    """-1021（时钟偏差超出 recvWindow）自愈：重校准交易所时间差后重试一次成功。
+
+    宿主机时钟被跳变式修改时全部签到请求连续 -1021（2026-11-30 落库轮询故障），
+    此处校验失败 → load_time_difference 重校准 → 重试的完整顺序。
+    """
+    s = _make_sync()
+    ex = s.exchange.exchange
+    calls = []
+
+    def _fetch(symbol, since=None):
+        calls.append(since)
+        if len(calls) == 1:
+            raise ccxt.BadRequest(
+                'binance {"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}'
+            )
+        return []
+
+    monkeypatch.setattr(ex, "fetch_my_trades", _fetch)
+    monkeypatch.setattr(ex, "load_time_difference", lambda: calls.append("resync"))
+
+    assert s.sync_once(local_fill_ids=set()) == 0
+    # 顺序：第一次请求失败 → 重校准 → 重试成功
+    assert calls == [s._since, "resync", s._since]
+
+
+def test_signed_call_1021_retries_once_then_raises(monkeypatch):
+    """重试后仍 -1021：只重试一次即原样上抛（由策略管理器异常兜底捕获），不做死循环。"""
+    s = _make_sync()
+    ex = s.exchange.exchange
+    calls = []
+
+    def _fetch(symbol, since=None):
+        calls.append(since)
+        raise ccxt.BadRequest('binance {"code":-1021,"msg":"Timestamp for this request is outside of the recvWindow."}')
+
+    monkeypatch.setattr(ex, "fetch_my_trades", _fetch)
+    monkeypatch.setattr(ex, "load_time_difference", lambda: calls.append("resync"))
+
+    with pytest.raises(ccxt.BadRequest):
+        s.sync_once(local_fill_ids=set())
+    assert calls.count("resync") == 1
+    assert len(calls) == 3
+
+
+def test_signed_call_non_1021_not_retried(monkeypatch):
+    """非时间戳类错误照常上抛，不触发重校准（不做更宽的吞异常）。"""
+    s = _make_sync()
+    ex = s.exchange.exchange
+    calls = []
+
+    def _fetch(symbol, since=None):
+        calls.append(since)
+        raise ccxt.BadRequest('binance {"code":-2011,"msg":"Unknown order sent."}')
+
+    monkeypatch.setattr(ex, "fetch_my_trades", _fetch)
+    monkeypatch.setattr(ex, "load_time_difference", lambda: calls.append("resync"))
+
+    with pytest.raises(ccxt.BadRequest):
+        s.sync_once(local_fill_ids=set())
+    assert calls == [s._since]
 
 
 def test_sync_once_none_anchor_never_writes(monkeypatch):

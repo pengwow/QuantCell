@@ -34,7 +34,13 @@ class BinanceExchange(BaseExchange):
 
         config = {
             "enableRateLimit": True,
-            "options": {"defaultType": trading_mode},
+            "options": {
+                "defaultType": trading_mode,
+                # signed 请求在 load_markets 时自动校准本地时钟与交易所的时间差：
+                # 宿主机时钟跳变（睡眠唤醒/NTP 步进）会让签名 timestamp 超出 recvWindow
+                # 而 -1021，加载市场时对齐是第一道防线（运行期兜底见 LiveTradeSync）
+                "adjustForTimeDifference": True,
+            },
         }
 
         if api_key:

@@ -20,6 +20,8 @@ NOW_MS = 1_700_000_000_000
 class _FakeCcxt:
     def __init__(self):
         self._trades: list[dict] = []
+        # __init__ 已放宽 recvWindow（真实 ccxt 从 options 注入签名请求）
+        self.options = {"recvWindow": 60000}
 
     def milliseconds(self):
         return NOW_MS

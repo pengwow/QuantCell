@@ -34,8 +34,10 @@ import os
 from datetime import datetime
 from hashlib import sha1
 
+import ccxt
+
 from exchange.binance.exchange import BinanceExchange
-from utils.config_manager import get_flag
+from utils.config_manager import get_flag, load_system_configs
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
 from worker import ws_fill_events
@@ -62,6 +64,28 @@ CURSOR_TRUNCATE_GAP_MS = max(
 def account_id_for_key(api_key: str) -> str:
     """API key 的稳定短标识：SHA1 前 8 位。明文 key 不落库，换 key 后游标隔离。"""
     return sha1(api_key.encode()).hexdigest()[:8]
+
+
+def resolve_exchange_proxy_url(exchange_id: str = "binance") -> str | None:
+    """读取交易所代理 URL（系统设置 exchange.{id}.proxy_*，兼容旧扁平键）。
+
+    live 落库轮询此前不透传代理，是国内网络直连交易所端点被重置
+    （首启拉 exchangeInfo 即失败）的根因；键位口径与
+    collector/services/kline_factory.py 的 _get_proxy_config 一致。
+    未配置/被敏感掩码时返回 None（直连，行为同旧版）。
+    """
+    try:
+        configs = load_system_configs()
+    except Exception:
+        return None
+    enabled = configs.get(f"exchange.{exchange_id}.proxy_enabled")
+    url = configs.get(f"exchange.{exchange_id}.proxy_url")
+    if enabled is None:
+        # 旧扁平格式（向后兼容）
+        enabled, url = configs.get("proxy_enabled"), configs.get("proxy_url")
+    if str(enabled).strip().lower() in ("1", "true", "yes") and url:
+        return url
+    return None
 
 
 def load_cursor(worker_id: int, account_id: str) -> tuple[int, str | None] | None:
@@ -151,13 +175,19 @@ class LiveTradeSync:
         self._strategy_id_cache: str | None = None
 
         # v1 边界仅 Binance USDT-M 永续；trading_mode="future" 使 ccxt defaultType
-        # 指向 fapi，testnet=True 复用 BinanceExchange 手工覆盖端点的既有逻辑
+        # 指向 fapi，testnet=True 复用 BinanceExchange 手工覆盖端点的既有逻辑。
+        # 代理透传：与系统交易所设置共用同一代理（不透传时国内直连会被重置）
         self.exchange = BinanceExchange(
             api_key=api_key,
             secret_key=api_secret,
             trading_mode="future",
+            proxy_url=resolve_exchange_proxy_url("binance"),
             testnet=testnet,
         )
+        # 签到窗口放宽到 60s（ccxt 默认 10s）：签名 timestamp 在本地生成，
+        # 慢速代理链路下从签名到抵达交易所可能超过 10s，60s 消除该类 -1021。
+        # 仅本实例生效（只读轮询调用方，不影响其他 BinanceExchange 使用者）
+        self.exchange.exchange.options["recvWindow"] = 60000
 
         # ccxt swap 市场统一符号带结算后缀："BTC/USDT" → "BTC/USDT:USDT"
         _base, _, quote = symbol.partition("/")
@@ -220,6 +250,30 @@ class LiveTradeSync:
         quote = rest.split(":")[0]
         return f"binfut:{base}{quote}:{tid}"
 
+    def _signed_call(self, fn, /, *args, **kwargs):
+        """signed REST 调用兜底：-1021（时间戳超出 recvWindow）时重校准时间差后重试一次。
+
+        背景（2026-11-30 后台日志「live 成交落库轮询失败 -1021」）：宿主机时钟
+        被跳变式修改（睡眠唤醒/NTP 步进）时，签名 timestamp 与交易所偏差超出
+        recvWindow，所有签到请求连续失败。adjustForTimeDifference 只在
+        load_markets 时对齐一次，长跑中时钟再被校正会留下反向偏差，因此失败时
+        强制重校准 timeDifference（公开端点 fetch_time，无需签名）后重试；
+        校准请求本身失败则原异常照常上抛，由外层「异常不反噬交易循环」兜底。
+
+        ccxt 对 -1021 的异常类型不统一（BadRequest / InvalidNonce 两条路径），
+        故按错误码匹配到哪算哪，不做更宽的吞异常。
+        """
+        try:
+            return fn(*args, **kwargs)
+        except ccxt.BaseError as e:
+            if "-1021" not in str(e):
+                raise
+            logger.warning(
+                f"LiveTradeSync: signed 请求 -1021，重校准交易所时间差后重试 (worker_id={self.worker_id}): {e}"
+            )
+            self.exchange.exchange.load_time_difference()
+            return fn(*args, **kwargs)
+
     def sync_once(self, local_fill_ids: set[str] | None = None) -> int:
         """拉取新增成交并落库，返回新落库笔数（查重跳过不计）。
 
@@ -236,7 +290,7 @@ class LiveTradeSync:
         """
         from . import crud  # 同包 crud 依赖 models，无环；与 event_handler 口径一致
 
-        trades = self.exchange.exchange.fetch_my_trades(self._ccxt_symbol, since=self._since)
+        trades = self._signed_call(self.exchange.exchange.fetch_my_trades, self._ccxt_symbol, since=self._since)
         if not trades:
             return 0
 
@@ -355,7 +409,7 @@ class LiveTradeSync:
         # 富化数据源：账户级持仓（同 symbol），拉不到时富化列显示缺省，不阻断落库
         venue_map: dict[str, dict] = {}
         try:
-            raw = self.exchange.exchange.fetch_positions([self._ccxt_symbol]) or []
+            raw = self._signed_call(self.exchange.exchange.fetch_positions, [self._ccxt_symbol]) or []
         except Exception as e:
             logger.warning(f"LiveTradeSync: fetch_positions(富化) 失败 (worker_id={self.worker_id}): {e}")
             raw = []
