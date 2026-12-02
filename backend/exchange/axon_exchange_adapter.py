@@ -1,6 +1,6 @@
 """Exchange Adapter — axon_quant.exchange 交易所适配器
 
-包装 axon_quant.exchange.BinanceAdapter 和 OkxAdapter，
+包装 axon_quant.exchange 的 BinanceSession / OkxSession（ability 四域 Session 面），
 提供统一的交易所接口。
 
 设计文档: docs/compose/specs/2026-06-24-core-trading-engine-design.md
@@ -17,7 +17,7 @@ logger = get_logger(__name__, LogType.APPLICATION)
 # axon_quant 导入（可选）
 try:
     from axon_quant.exchange import (
-        BinanceAdapter as _BinanceAdapter,
+        BinanceSession as _BinanceSession,
     )
     from axon_quant.exchange import (
         ExchangeConfig as _ExchangeConfig,
@@ -26,10 +26,10 @@ try:
         ExchangeId as _ExchangeId,
     )
     from axon_quant.exchange import (
-        OkxAdapter as _OkxAdapter,
+        binance_testnet_config as _binance_testnet_config,
     )
     from axon_quant.exchange import (
-        binance_testnet_config as _binance_testnet_config,
+        create_session as _create_session,
     )
     from axon_quant.exchange import (
         okx_testnet_config as _okx_testnet_config,
@@ -38,8 +38,8 @@ try:
     AXON_AVAILABLE = True
 except ImportError:
     AXON_AVAILABLE = False
-    _BinanceAdapter = None
-    _OkxAdapter = None
+    _BinanceSession = None
+    _create_session = None
     _ExchangeConfig = None
     _ExchangeId = None
     _binance_testnet_config = None
@@ -49,7 +49,7 @@ except ImportError:
 class ExchangeAdapter:
     """交易所适配器
 
-    包装 axon_quant.exchange.BinanceAdapter 和 OkxAdapter，
+    包装 axon_quant.exchange 的 BinanceSession / OkxSession，
     提供统一的交易所接口。
 
     Args:
@@ -103,13 +103,11 @@ class ExchangeAdapter:
                     ws_url="wss://fstream.binance.com/ws",
                     testnet=False,
                 )
-            self._adapter = _BinanceAdapter(config)
         elif exchange_id == "okx":
             if testnet:
                 config = _okx_testnet_config()
             else:
-                # 修复历史 bug：_ExchangeId.OKX 不是合法枚举名（应为 Okx），
-                # 且 ExchangeConfig 必填 4 个参数——旧代码主网路径必然 AttributeError
+                # 主网 v5 公共域；注意枚举名是 Okx（修复历史 .OKX AttributeError）
                 config = _ExchangeConfig(
                     exchange_id=_ExchangeId.Okx,
                     api_key=api_key or "",
@@ -118,10 +116,12 @@ class ExchangeAdapter:
                     ws_url="wss://ws.okx.com:8443/ws/v5",
                     testnet=False,
                 )
-            self._adapter = _OkxAdapter(config)
         else:
             msg = f"不支持的交易所: {exchange_id}"
             raise ValueError(msg)
+        # 统一走 provider 工厂（Session 面），"binance"/"okx" 合法性由
+        # 上方分支与工厂双重校验
+        self._adapter = _create_session(exchange_id, config)
 
         logger.info(f"ExchangeAdapter 已创建: {exchange_id}, testnet={testnet}")
 
@@ -504,7 +504,7 @@ class SignedBinanceAdapter:
         rest = "https://testnet.binancefuture.com" if testnet else "https://fapi.binance.com"
         ws = "wss://stream.binancefuture.com/ws" if testnet else "wss://fstream.binance.com/ws"
         self._testnet = testnet
-        self._adapter = _BinanceAdapter(
+        self._adapter = _BinanceSession(
             _ExchangeConfig(
                 exchange_id=_ExchangeId.Binance,
                 api_key=api_key,
