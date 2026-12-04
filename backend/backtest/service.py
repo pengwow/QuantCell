@@ -26,6 +26,7 @@ import pandas as pd
 from backtest import stop_control
 from backtest.progress_tracker import get_progress_tracker
 from backtest.result_analysis import ResultAnalyzer
+from utils.paths import get_persistent_dir
 from vocab import normalize_side
 
 
@@ -45,7 +46,11 @@ class BacktestService:
 
     def __init__(self):
         """初始化回测服务"""
-        self.results_dir = Path(__file__).resolve().parent.parent / "data" / "backtest_results"
+        # 桌面打包下 __file__ 落 _MEIPASS（重启即丢、且不可写），持久化目录必须走
+        # QUANTCELL_DATA_DIR 重定向；子路径保留 data/ 前缀，与开发态 backend/data 分层一致
+        self.results_dir = get_persistent_dir(
+            "data/backtest_results", Path(__file__).resolve().parent.parent / "data" / "backtest_results"
+        )
         self.results_dir.mkdir(parents=True, exist_ok=True)
 
         from utils.logger import LogType, get_logger
