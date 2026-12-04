@@ -121,8 +121,9 @@ async def get_model_detail(model_id: str, current_user: dict = Depends(get_curre
 async def download_model(model_id: str):
     """下载 production 模型 artifact。
 
-    ponytail: 不走 Authorization 头(浏览器 <a download> 无法附带 JWT)、
-    无大小/速率限制——内网单机假设;升级路径为签名 URL 或 limiter。
+    ponytail: 无大小/速率限制——内网单机假设；认证由全局 AuthMiddleware
+    兜底（web 部署需 Bearer，桌面豁免），前端走 axios blob 而非 location 跳转；
+    升级路径为签名 URL 或 limiter。
     """
     try:
         from services.model_registry import ModelRegistryService

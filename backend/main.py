@@ -83,6 +83,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# ========== 全局认证中间件（2026-12-05 认证缺口审计产出的兜底层） ==========
+# 本项目 venv 实测 add_middleware 为「后注册者在外层」，因此必须最先 add
+# （置于 CORS 之前），执行链为 Metrics -> RequestID -> CORS -> Auth -> 路由：
+# 401 响应同样携带 X-Request-ID，CORS 预检不会被认证拦截。
+# 豁免判定复用 utils.auth.is_auth_exempt（桌面 QUANTCELL_DESKTOP_LOCAL=1 全放行，
+# 生产环境 fail-closed），白名单外一律 401。
+from core.auth_middleware import AuthMiddleware
+
+app.add_middleware(AuthMiddleware)
+
 # ========== CORS 配置（统一走 config.settings，不再散落 os.environ） ==========
 from config.settings import get_cors_origin_list
 
@@ -316,8 +326,9 @@ def get_uvicorn_log_level() -> str:
     Returns:
         str: 日志级别 (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     """
-    import tomllib
     from pathlib import Path
+
+    import tomllib
 
     from config.settings import get_settings
 

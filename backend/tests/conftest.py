@@ -65,6 +65,20 @@ def _auth_check_enabled_by_default(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _auth_middleware_exempt_by_default(monkeypatch):
+    """测试环境下全局认证中间件默认豁免放行。
+
+    既有约 140 条匿名可达端点的测试按「无中间件」语义编写；中间件开启
+    fail-closed 后它们会全部 401。豁免判定 patch 在 core.auth_middleware
+    命名空间，路由级 Depends(get_current_user) 的 _auth_disabled 链路不受
+    影响——test_auth.py / test_rbac.py 的 401/403 断言语义保持完整。
+    中间件自身的白名单 / 401 / 豁免行为在
+    tests/integration/api/test_auth_middleware.py 专项覆盖（显式解除本豁免）。
+    """
+    monkeypatch.setattr("core.auth_middleware.is_auth_exempt", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_backtest_task_storage(monkeypatch, tmp_path):
     """隔离回测任务的文件落盘到 pytest 临时目录。
 
