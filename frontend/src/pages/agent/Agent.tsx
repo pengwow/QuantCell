@@ -241,7 +241,7 @@ const Agent = () => {
                     placeholder={t('wb_select_worker')}
                     loading={workers.length === 0}
                     popupMatchSelectWidth={false}
-                    style={{ width: '100%' }}
+                    // 宽度自适应：不设 width，收缩到选中值内容宽（上限/让宽收口在 .wb-worker-select CSS）
                     styles={{ popup: { root: { minWidth: 220, maxWidth: 320 } } }}
                     options={workers.map(w => ({
                       value: w.id,
@@ -305,11 +305,12 @@ const Agent = () => {
         onDeleteSession={showDeleteConfirm}
       />
 
-      {/* 工具列表抽屉（集成参数配置） */}
+      {/* 工具列表抽屉（参数配置 + 工具管理页签） */}
       <ToolListDrawerWithConfig
         visible={toolDrawerVisible}
         onClose={() => setToolDrawerVisible(false)}
         tools={tools}
+        onRefreshTools={fetchTools}
       />
 
       {/* 删除确认 Modal */}

@@ -11,6 +11,10 @@ import {
   Modal,
   Tooltip,
   App,
+  Alert,
+  Tag,
+  Space,
+  Flex,
 } from 'antd';
 import {
   SendOutlined,
@@ -27,7 +31,7 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useAgentStore } from '../store/agentStore';
-import type { ToolCall, Message, DailyReviewSections } from '../store/agentStore';
+import type { ToolCall, Message, DailyReviewSections, PendingApproval } from '../store/agentStore';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { IntentPanelRenderer } from './IntentPanels';
@@ -271,6 +275,72 @@ const DailyReviewSections = ({ sections }: { sections: DailyReviewSections }) =>
   );
 };
 
+/**
+ * dangerous 工具人工审批卡（spec: unify-agent-tool-integration Task 8）。
+ * pending：红色系 Alert + 确认/拒绝按钮（请求进行中 loading + 互斥禁用）；
+ * 终态（approved/rejected/timeout）：按钮换成徽标，不可再点。
+ * 终态来源双通道：审批 REST 响应（本组件点击后 store.resolveApproval 落定）
+ * 或 SSE approval_resolved 事件（其他入口/超时场景），两者幂等。
+ */
+const ApprovalCard = ({ approval }: { approval: PendingApproval }) => {
+  const { t } = useTranslation();
+  const resolveApproval = useAgentStore(s => s.resolveApproval);
+  const isPending = approval.status === 'pending';
+  // 终态徽标：文案/颜色对照后端 status 值域；pending 无对应项（渲染按钮）
+  const terminalTag: Record<'approved' | 'rejected' | 'timeout', { color: string; text: string }> = {
+    approved: { color: 'success', text: t('agent_approval_approved') },
+    rejected: { color: 'error', text: t('agent_approval_rejected') },
+    timeout: { color: 'warning', text: t('agent_approval_timeout') },
+  };
+  const terminal = approval.status === 'pending' ? null : terminalTag[approval.status];
+
+  return (
+    <Alert
+      className="approval-card"
+      type="error"
+      showIcon
+      message={t('agent_approval_title', { name: approval.toolName })}
+      description={
+        <Flex vertical gap="small">
+          {/* 参数摘要已由后端脱敏+截断（approval.py _summarize_params），直接展示 */}
+          <div className="approval-params">{approval.paramsSummary}</div>
+          {isPending && typeof approval.timeoutS === 'number' && (
+            <span className="approval-hint">
+              {t('agent_approval_timeout_hint', { seconds: Math.round(approval.timeoutS) })}
+            </span>
+          )}
+        </Flex>
+      }
+      action={
+        terminal ? (
+          <Tag color={terminal.color}>{terminal.text}</Tag>
+        ) : (
+          <Space>
+            <Button
+              danger
+              type="primary"
+              size="small"
+              loading={approval.submitAction === 'confirm'}
+              disabled={!!approval.submitAction}
+              onClick={() => resolveApproval(approval.approvalId, 'confirm')}
+            >
+              {t('agent_approval_confirm')}
+            </Button>
+            <Button
+              size="small"
+              loading={approval.submitAction === 'reject'}
+              disabled={!!approval.submitAction}
+              onClick={() => resolveApproval(approval.approvalId, 'reject')}
+            >
+              {t('agent_approval_reject')}
+            </Button>
+          </Space>
+        )
+      }
+    />
+  );
+};
+
 const ChatMessage = ({ message }: { message: Message }) => {
   const isUser = message.role === 'user';
   const isTool = message.role === 'tool';
@@ -369,6 +439,10 @@ const ChatMessage = ({ message }: { message: Message }) => {
           {/* 工具链按 §6.14 出气泡外左侧绿轨；有结果时以「已返回」折叠块展示，不再重复进行中行 */}
           {!isUser && message.toolCalls && message.toolCalls.length > 0 && (
             <ToolChain calls={message.toolCalls} hasResult={!!message.toolResult} />
+          )}
+          {/* dangerous 工具审批卡：紧跟工具链，确认/拒绝或终态徽标 */}
+          {!isUser && message.pendingApproval && (
+            <ApprovalCard approval={message.pendingApproval} />
           )}
           {/* 工具输出默认折叠，不再全量刷屏 */}
           {message.toolResult && (

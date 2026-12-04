@@ -730,6 +730,214 @@ export const getAgentLoopStatus = async (): Promise<AgentLoopStatusResponse> => 
   return apiRequest.get<AgentLoopStatusResponse>('/agent/loop-status');
 };
 
+// ==================== 动态工具注册表管理 API（toolRegistryApi） ====================
+// 对应后端 agent/api/routes.py「动态工具注册表管理」+ metrics + cli-commands 端点。
+// 这些端点均为 {success: true, ...} 风格 body，拦截器整包透传（同 queryToolAudit）。
+
+export type ToolRegistryStatus = 'draft' | 'active' | 'disabled' | 'deprecated' | 'archived';
+export type ToolAdapterType = 'function' | 'cli' | 'http';
+export type ToolRiskLevel = 'read' | 'write' | 'dangerous';
+
+/** GET /agent/tools/registry 的行（record_to_dict 输出） */
+export interface ToolRegistryRecord {
+  id: number;
+  name: string;
+  version: string;
+  status: ToolRegistryStatus;
+  override: boolean;
+  adapter: ToolAdapterType | null;
+  category: string;
+  risk_level: ToolRiskLevel;
+  long_running: boolean;
+  timeout_s: number;
+  description: string;
+  has_snapshot: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+  created_by: string | null;
+  /** 仅 GET /{id} 详情返回 */
+  manifest?: Record<string, unknown>;
+}
+
+/** POST/PUT 请求体（ToolManifest pydantic 模型） */
+export interface ToolManifestPayload {
+  name: string;
+  version: string;
+  category: string;
+  adapter: ToolAdapterType;
+  entry: Record<string, unknown>;
+  parameters: Record<string, unknown>;
+  risk_level: ToolRiskLevel;
+  long_running?: boolean;
+  timeout_s?: number;
+  description: string;
+  override?: boolean;
+}
+
+/** GET /agent/tools/cli-commands 的候选项（typer 命令反射结果） */
+export interface CliCommandCandidate {
+  module: string;
+  func: string;
+  command: string;
+  group: string;
+  path: string;
+  help: string;
+  parameters: Record<string, unknown>;
+}
+
+/** GET /agent/tools/metrics 的行（工具 × 日聚合） */
+export interface ToolMetricsItem {
+  date: string;
+  tool: string;
+  calls: number;
+  success_rate: number;
+  blocked: number;
+  p50_ms: number | null;
+  p95_ms: number | null;
+}
+
+export const listRegistryTools = async (): Promise<ToolRegistryRecord[]> => {
+  const body = await apiRequest.get<{ success: boolean; items: ToolRegistryRecord[] }>('/agent/tools/registry');
+  return body.items;
+};
+
+export const createRegistryTool = async (manifest: ToolManifestPayload): Promise<ToolRegistryRecord> => {
+  const body = await apiRequest.post<{ success: boolean; record: ToolRegistryRecord }>(
+    '/agent/tools/registry',
+    manifest
+  );
+  return body.record;
+};
+
+export const updateRegistryTool = async (
+  id: number,
+  manifest: ToolManifestPayload
+): Promise<ToolRegistryRecord> => {
+  const body = await apiRequest.put<{ success: boolean; record: ToolRegistryRecord }>(
+    `/agent/tools/registry/${id}`,
+    manifest
+  );
+  return body.record;
+};
+
+export const deleteRegistryTool = async (id: number): Promise<void> => {
+  await apiRequest.delete(`/agent/tools/registry/${id}`);
+};
+
+export const setRegistryToolStatus = async (
+  id: number,
+  status: ToolRegistryStatus
+): Promise<ToolRegistryRecord> => {
+  const body = await apiRequest.post<{ success: boolean; record: ToolRegistryRecord }>(
+    `/agent/tools/registry/${id}/status`,
+    { status }
+  );
+  return body.record;
+};
+
+export const rollbackRegistryTool = async (id: number): Promise<ToolRegistryRecord> => {
+  const body = await apiRequest.post<{ success: boolean; record: ToolRegistryRecord }>(
+    `/agent/tools/registry/${id}/rollback`
+  );
+  return body.record;
+};
+
+export const getToolMetrics = async (
+  toolName?: string,
+  days = 7
+): Promise<ToolMetricsItem[]> => {
+  const params: Record<string, unknown> = { days };
+  if (toolName) params.tool_name = toolName;
+  const body = await apiRequest.get<{ success: boolean; items: ToolMetricsItem[] }>(
+    '/agent/tools/metrics',
+    params
+  );
+  return body.items;
+};
+
+export const listCliCommands = async (): Promise<CliCommandCandidate[]> => {
+  const body = await apiRequest.get<{ success: boolean; items: CliCommandCandidate[] }>(
+    '/agent/tools/cli-commands'
+  );
+  return body.items;
+};
+
+/** GET /agent/tools —— 内置工具列表（后端直接返回数组，无 success 包裹） */
+export interface BuiltinToolInfo {
+  name: string;
+  description: string;
+  risk_level: string;
+  requires_approval: boolean;
+}
+
+export const getBuiltinTools = async (): Promise<BuiltinToolInfo[]> => {
+  // 拦截器只认 code/success 两种 body，裸数组会被判为错误，故绕开 apiRequest 走 fetch；
+  // 手动补 Authorization（权限 enforcement 开启时与 axios 实例同口径）
+  const token = getAccessToken();
+  const resp = await fetch(`${API_BASE_URL}/agent/tools`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+};
+
+// 工具注册表管理API导出
+export const toolRegistryApi = {
+  listRegistryTools,
+  createRegistryTool,
+  updateRegistryTool,
+  deleteRegistryTool,
+  setRegistryToolStatus,
+  rollbackRegistryTool,
+  getToolMetrics,
+  listCliCommands,
+  getBuiltinTools
+};
+
+// ==================== dangerous 工具人工审批 API ====================
+// 对应后端 agent/api/routes.py「dangerous 工具人工审批 API」（spec: unify-agent-tool-integration Task 7/8）。
+// 端点为 {success: true, ...} 风格 body，拦截器整包透传；
+// 404=审批不存在或已过期，409=已处理过（拦截器转 ApiError，code 即 HTTP 状态）。
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout';
+
+/** GET /agent/approvals 的行（ApprovalRequest.to_dict，created_at 为 epoch 秒） */
+export interface ApprovalRecord {
+  approval_id: string;
+  tool_name: string;
+  /** 后端脱敏+截断后的参数 JSON 摘要，前端直接展示 */
+  params_summary: string;
+  session_id?: string | null;
+  worker_id?: number | null;
+  created_at: number;
+  status: ApprovalStatus;
+}
+
+/** 列出待审批（pending，created_at 升序）；会话恢复时可用于找回挂起的审批卡 */
+export const listPendingApprovals = async (
+  sessionId?: string
+): Promise<ApprovalRecord[]> => {
+  const body = await apiRequest.get<{ success: boolean; items: ApprovalRecord[] }>(
+    '/agent/approvals',
+    sessionId ? { session_id: sessionId } : undefined
+  );
+  return body.items;
+};
+
+/**
+ * 处理一条审批：confirm 唤醒挂起的工具执行（一次性 token 仅放行一次），reject 回注拒绝提示。
+ * 返回的 status 即审批终态（approved/rejected）。
+ */
+export const resolveApproval = async (
+  approvalId: string,
+  action: 'confirm' | 'reject'
+): Promise<{ approval_id: string; status: ApprovalStatus; token: string | null }> => {
+  return apiRequest.post<{ approval_id: string; status: ApprovalStatus; token: string | null }>(
+    `/agent/approvals/${encodeURIComponent(approvalId)}`,
+    { action }
+  );
+};
+
 // 工具参数管理API导出
 export const toolParamApi = {
   getRegisteredTools,
