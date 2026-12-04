@@ -19,7 +19,8 @@ import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
 import { useViewType } from '@/hooks/useViewType';
 import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import { METRIC_CARDS, formatMetricValue } from './metricCards';
-import { buildEquityGeometry, formatCashGrouped, formatElapsedCompact, formatFeePercent } from './bcFormat';
+import { formatCashGrouped, formatElapsedCompact, formatFeePercent } from './bcFormat';
+import EquityCurve from './EquityCurve';
 import './backtest.css';
 
 // 状态筛选（chips）：'all' 不传后端
@@ -437,78 +438,7 @@ const BacktestList = () => {
     );
   };
 
-  // 权益曲线块（demo .curve-wrap）：服务端采样点 ≤200，只画趋势；
-  // 染色按走势（末>首 up / 末<首 down / 平线中性不画面积），期末 NAV 取组合真实 final_equity
-  const renderEquityCurve = (summary: BacktestSummaryData) => {
-    const points = summary.equity;
-    if (!points || points.length < 2) return null;
-    const values = points.map((p) => Number(p[1]));
-    if (values.some((v) => !Number.isFinite(v))) return null;
-    const geo = buildEquityGeometry(values);
-    const tone = geo.flat ? '' : values[values.length - 1] > values[0] ? 'up' : 'down';
-    const gradId = `bt-eq-${tone || 'flat'}`;
-    const stroke = geo.flat ? 'var(--qc-text-quaternary)' : tone === 'up' ? 'var(--qc-success)' : 'var(--qc-error)';
-    const finalNav = Number(summary.metrics.final_equity);
-    const navValue = Number.isFinite(finalNav) ? finalNav : values[values.length - 1];
-
-    // x 轴时间刻度（demo 8 档）：时间轴线性取等分点真实时间戳；标签按跨度自适应
-    // ——≥90 天用 YY-MM，短区间用 MM-DD（8 个等分点落在同一月会得到 8 个相同
-    // 月份标签，那比没有刻度更误导）；连续重复标签折叠，零宽区间不渲染刻度行
-    const t0 = Number(points[0][0]);
-    const t1 = Number(points[points.length - 1][0]);
-    const daySpan = (t1 - t0) / 86_400_000;
-    const labelFmt = daySpan >= 90 ? 'YY-MM' : 'MM-DD';
-    const ticks = t1 > t0
-      ? Array.from({ length: 8 }, (_, i) => t0 + ((t1 - t0) * i) / 7).reduce<string[]>((acc, ts) => {
-          const label = dayjs(ts).format(labelFmt);
-          if (acc[acc.length - 1] !== label) acc.push(label);
-          return acc;
-        }, [])
-      : [];
-
-    return (
-      <div className="bt-curve">
-        <div className="bt-curve-val">
-          <div className="bt-curve-lb">{t('bt_final_nav')}</div>
-          <div className={`qc-mono bt-curve-num${tone ? ` qc-cell-${tone}` : ''}`}>{formatCashGrouped(navValue)}</div>
-        </div>
-        <svg className="bt-curve-svg" viewBox="0 0 640 180" preserveAspectRatio="none" aria-label={t('backtest_equity_curve')}>
-          {geo.area && (
-            <defs>
-              <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-                <stop
-                  offset="0"
-                  style={{ stopColor: stroke, stopOpacity: 0.26 }}
-                />
-                <stop offset="1" style={{ stopColor: stroke, stopOpacity: 0 }} />
-              </linearGradient>
-            </defs>
-          )}
-          {[46, 92, 138].map((y) => (
-            <line key={y} x1="0" y1={y} x2="640" y2={y} style={{ stroke: 'var(--qc-border)' }} strokeDasharray="3 5" />
-          ))}
-          {geo.area && <path d={geo.area} fill={`url(#${gradId})`} />}
-          <path
-            d={geo.line}
-            fill="none"
-            style={{ stroke }}
-            strokeWidth="2"
-            vectorEffect="non-scaling-stroke"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <circle cx={geo.lastX} cy={geo.lastY} r="3" style={{ fill: stroke }} />
-        </svg>
-        {ticks.length > 0 && (
-          <div className="qc-mono bt-curve-x">
-            {ticks.map((label, i) => (
-              <span key={i}>{label}</span>
-            ))}
-          </div>
-        )}
-      </div>
-    );
-  };
+  // 权益曲线块（demo .curve-wrap）：抽到同目录 EquityCurve.tsx 子组件（含 hover 数据点提示）
 
   // 行内展开面板（demo .bt-exp > .card）：head（标题/策略/chip/创建+区间+周期+耗时）
   // + KPI + 权益曲线 + 配置脚注；全部走轻摘要接口的真实数据，缺段自动省略，不造数。
@@ -644,7 +574,7 @@ const BacktestList = () => {
           {!summaryLoading && !summaryError && activeSummary && (
             <>
               {renderSummaryStats(activeSummary.metrics)}
-              {renderEquityCurve(activeSummary)}
+              <EquityCurve summary={activeSummary} />
               {footSegs.length > 0 && (
                 <div className="bt-summary-foot">
                   <span className="qc-mono bt-summary-config">{footSegs.join(' · ')}</span>
