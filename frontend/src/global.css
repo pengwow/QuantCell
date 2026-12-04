@@ -300,6 +300,7 @@ html body {
   gap: 12px;
   padding: 12px;
   min-height: 0;
+  position: relative; /* 收放钮（骑缝圆）定位锚点 */
 }
 
 /* §6.15 Sider：216px 内嵌圆角卡片，折叠 64px（flex-basis 过渡 180ms） */
@@ -422,21 +423,54 @@ html body {
   white-space: nowrap;
 }
 
-.qc-sider[data-collapsed='true'] .qc-ver {
+/* 折叠态：foot 里只剩版本号，整条隐藏避免空边条 */
+.qc-sider[data-collapsed='true'] .qc-sider-foot {
   display: none;
 }
 
-.qc-sider[data-collapsed='true'] .qc-sider-foot {
+/* ------------------------------------------------------------
+   收放钮：骑缝小圆圈，圆心压在 Sider 卡片右缘、垂直居中（还原旧版形态）。
+   12px = qc-app-body 的 padding（aside 左缘起点）。
+   left 随 flex-basis 过渡同步滑动；折叠态图标旋转 180° 指向右（展开方向）。
+   ------------------------------------------------------------ */
+.qc-collapse-btn {
+  position: absolute;
+  top: 50%;
+  left: calc(12px + var(--sider-width));
+  transform: translate(-50%, -50%);
+  z-index: 30;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
-  padding: 8px 6px;
-  gap: 6px;
+  border-radius: 50%;
+  border: 1px solid var(--qc-border);
+  background: var(--qc-bg);
+  color: var(--qc-text-tertiary);
+  cursor: pointer;
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--qc-text) 8%, transparent);
+  transition:
+    left 0.18s ease-out,
+    color 0.16s ease-out,
+    border-color 0.16s ease-out;
+}
+
+.qc-collapse-btn:hover {
+  color: var(--qc-primary);
+  border-color: color-mix(in srgb, var(--qc-primary) 45%, transparent);
 }
 
 .qc-collapse-btn svg {
   transition: transform 0.18s ease-out;
 }
 
-.qc-sider[data-collapsed='true'] .qc-collapse-btn svg {
+.qc-app-body[data-collapsed='true'] .qc-collapse-btn {
+  left: calc(12px + var(--sider-collapsed-width));
+}
+
+.qc-app-body[data-collapsed='true'] .qc-collapse-btn svg {
   transform: rotate(180deg);
 }
 
@@ -512,6 +546,11 @@ html body {
     display: none;
   }
 
+  /* 小屏走 Drawer 导航，骑缝收放钮一并隐藏 */
+  .qc-collapse-btn {
+    display: none;
+  }
+
   .qc-app-body {
     padding: 8px;
     gap: 8px;
@@ -534,6 +573,7 @@ html body {
 /* §8 动效降级 */
 @media (prefers-reduced-motion: reduce) {
   .qc-sider,
+  .qc-collapse-btn,
   .qc-collapse-btn svg {
     transition: none;
   }
