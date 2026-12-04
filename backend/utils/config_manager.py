@@ -302,8 +302,14 @@ class ConfigManager:
             if config_key.startswith(f"{group_name}."):
                 config_key = config_key[len(group_name) + 1 :]  # +1 for the dot
 
-            # 处理敏感配置 - 总是导出，但敏感值设为空字符串
-            if bool(config.is_sensitive):
+            # 处理敏感配置 - 总是导出，但敏感值设为空字符串。
+            # 双条件判定：存量行可能 is_sensitive=0 但 key 命中敏感模式（历史写入未标记），
+            # 导出时兜底掩码，防止交易所/AI 密钥等明文带出 config.toml
+            from settings.models import (
+                is_sensitive_key,  # 函数内导入: 避免 settings/__init__ 连锁 import routes 形成依赖环
+            )
+
+            if bool(config.is_sensitive) or is_sensitive_key(config.key, config.name):
                 # 敏感配置导出为空字符串
                 value = ""
                 logger.info(f"导出敏感配置(值为空): {config.key}")
@@ -379,8 +385,12 @@ class ConfigManager:
             if group_name not in config_groups:
                 config_groups[group_name] = {}
 
-            # 处理敏感配置 - 总是导出，但敏感值设为空字符串
-            if bool(config.is_sensitive):
+            # 处理敏感配置 - 总是导出，但敏感值设为空字符串（双条件兜底，同上方说明）
+            from settings.models import (
+                is_sensitive_key,  # 函数内导入: 避免 settings/__init__ 连锁 import routes 形成依赖环
+            )
+
+            if bool(config.is_sensitive) or is_sensitive_key(config.key, config.name):
                 # 敏感配置导出为空字符串
                 value = ""
                 logger.info(f"导出敏感配置(值为空): {config.key}")
@@ -394,7 +404,7 @@ class ConfigManager:
                 str(config.key),
                 value,
                 str(config.description) if config.description else "",
-                bool(config.is_sensitive),
+                bool(config.is_sensitive) or is_sensitive_key(config.key, config.name),
             )
 
         return config_groups
@@ -463,11 +473,19 @@ class ConfigManager:
                     value = config_item["value"]
                     description = config_item.get("description", "")
                     is_sensitive = config_item.get("is_sensitive", False)
+                    # key 命中敏感模式时强制补标记（历史导出文件可能没带 is_sensitive 字段）
+                    from settings.models import is_sensitive_key  # 函数内导入: 同上避免依赖环
+
+                    sensitive = bool(is_sensitive) or is_sensitive_key(key, group_name)
+                    # 敏感 key 在导出文件里值为空串：导入时若库中已有真值则保留，
+                    # 防止用掩码空值把真实凭证抹掉
+                    keep_existing_secret = sensitive and (value == "" or value is None)
 
                     try:
                         if dry_run:
-                            # 试运行模式，只记录日志
-                            logger.info(f"[DRY RUN] 将导入配置: {key} = {value}")
+                            # 试运行模式，只记录日志（敏感值不打明文）
+                            shown = "<masked>" if sensitive else str(value)
+                            logger.info(f"[DRY RUN] 将导入配置: {key} = {shown}")
                             stats["details"].append({"key": key, "action": "dry_run"})
                             continue
 
@@ -484,10 +502,14 @@ class ConfigManager:
                         str_value = ConfigManager._value_to_string(value)
 
                         if existing:
-                            # 更新现有配置
-                            existing.value = str_value
+                            if keep_existing_secret and existing.value:
+                                # 敏感空值保护：保留库中真值
+                                logger.info(f"敏感配置空值保护，保留旧值: {key}")
+                            else:
+                                existing.value = str_value
                             existing.description = description or existing.description
-                            existing.is_sensitive = is_sensitive
+                            # 标记只升不降
+                            existing.is_sensitive = bool(existing.is_sensitive) or sensitive
                             action = "updated"
                             stats["updated"] += 1
                         else:
@@ -497,7 +519,7 @@ class ConfigManager:
                                 value=str_value,
                                 description=description,
                                 name=group_name,
-                                is_sensitive=is_sensitive,
+                                is_sensitive=sensitive,
                             )
                             db.add(config)
                             action = "created"

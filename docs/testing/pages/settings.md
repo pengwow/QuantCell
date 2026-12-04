@@ -65,6 +65,8 @@
 | S17 | 只改非敏感字段：计价货币 `USDT` → `USDC`，点保存 | `POST /api/v1/config/batch` 返回 200，提示「配置已保存」；刷新页面后该交易所计价货币仍为 `USDC`。验证后改回 `USDT` 再保存 | L2 |
 | S18 | 把「交易环境」切到「实盘」 | 弹出确认框标题「实盘交易确认」，正文含"真实资金"字样；点「取消」不产生保存请求 | L2 |
 | S19 | 填入真实 key 后点「测试连接」 | 弹出结果面板，逐项显示 网络连接 / 市场数据 / WebSocket / API 认证 的成功或失败标记（文案「测试中...」→ 结果）。**按需**：真实探测交易所、依赖外网与代理，默认跳过并记原因 | 按需（外部依赖） |
+| S19a | 已存过 key 的交易所打开页面（出口脱敏回调） | `GET /api/v1/config/` 等配置读取接口对 `api_key` / `api_secret` / `proxy_password` 返回空串；前端输入框显示为空而非明文，页面源码/DevTools 搜不到已存 key 的字符片段 | L2 |
+| S19b | 在已存 key 的交易所页不动 API Key/Secret，改「手续费率」等非敏感字段后点「保存」 | `POST /api/v1/config/batch` 返回 200，提示「配置已保存」；后端日志中该 key 的 value 显示 `<masked len=*>` 而非明文；重新点「测试连接」时「API 认证」不因保存失效（空串未覆盖库里旧 key——写入层敏感空值保护）。**留空≠清空**，确要轮换须填新值 | L2 |
 
 ## 账户总览（/setting/exchange-account）—— 真实数据（后端 /exchanges/account-snapshot）
 
@@ -89,6 +91,8 @@
 | S22 | 不改启用状态，直接点「测试」 | 渠道未启用时「测试」按钮为禁用态、点击无请求；启用后按钮可点。注意：`notification_channel_not_enabled`（"请先启用后再测试"）分支只在禁用按钮被绕过时才出现，正常路径看不到 | L2 |
 | S23 | 启用某渠道后点保存 | `POST /api/v1/notifications/channels` 返回 200，提示「设置已保存」；刷新页面后该渠道开关仍为启用。验证完恢复原状 | L2 |
 | S24 | 配置真实 SMTP 后点「测试」 | `POST /api/v1/notifications/test` 返回成功且提示「测试成功」，收件箱收到测试邮件。**按需**：真实发信 | 按需（外部依赖） |
+| S24a | 已配置真实 SMTP / webhook 的渠道打开页面 | `GET /api/v1/notifications/channels` 返回的渠道 config 中 密码（password）/ webhook Url 为空串（出口脱敏）；服务器地址、用户名等非敏感字段照常显示 | L2 |
+| S24b | 密码 / webhookUrl 留空后直接点「保存」 | `POST /api/v1/notifications/channels` 返回 200，提示「设置已保存」；重开页面渠道仍为已配置态；再次「测试」（按需）仍用旧凭证发送成功——空字段触发后端旧值回填，库里真值未丢 | L2 |
 
 ## 模型设置（/setting/model）— 全站 AI 种子页
 
@@ -100,6 +104,7 @@
 | S28 | 接上一步点「保存」 | `POST /api/v1/config/batch` 返回 200，提示「配置已保存」；刷新页面后该厂商仍标「默认」，「API Key」输入框有值（遮罩显示）。此时 `pages/strategy-editor.md` 的 E4 可走"已配置"分支 | L2 |
 | S29 | 点「检查可用性」 | `POST /api/v1/ai-models/check` 返回 200 且带回模型列表（弹窗「添加模型」里出现可点选的「可用模型」）。**按需**：会真实请求厂商接口，消耗配额/依赖外网 | 按需（外部依赖） |
 | S30 | 「添加模型」/ 删除模型后不点保存，直接刷新页面 | 未保存的增删消失（仅前端 state，见雷区"重置只改前端，提示却像已生效"）；提示「模型已添加 / 模型已删除」不代表已落库 | L2 |
+| S30a | 已配置 key 的厂商看后端出口（如 S27 填过的） | `GET /api/v1/ai-models`（含 `/api/v1/ai-models/{id}`）返回项中 `api_key` / `proxy_password` 为空串，不再明文回显；「检查可用性」「设为默认」等后端功能行为不变（内部读真值）；前端 API Key 输入框显示空，留空再保存凭证不丢 | L2 |
 
 ## Agent Token（/setting/agentTokens）
 
@@ -160,7 +165,7 @@
 - **"重置"只改前端，提示却像已生效**：通用设置 `resetConfig` 不写后端（S10），模型页「重置」同理；模型页「添加/删除模型」也只改本地 state，未点保存刷新即丢（S30）。看到「配置已重置 / 模型已删除」不等于已落库——排查"设置不生效"时先确认是否漏点保存。
 - **语言/主题在保存前就持久化**：切语言即时写 `localStorage.quantcell-language` 并切换 i18n，切主题即时写 `quantcell-ui-theme`（S7/S9）。"没保存却变了"是设计如此，不是状态泄漏。
 - **环境变量保存是全量覆盖**：`POST /api/v1/env-vars/` 提交整份数组。两个标签页/窗口同时编辑会互相覆盖，后保存者赢；多人核对时必须先刷新再改。另：编辑敏感变量时值框回填空串（`is_sensitive ? '' : value`），不重填就会被必填校验拦住，表现为"改不动"；`is_sensitive` 开关在编辑态禁用，事后无法改敏感标记。
-- **API Key 以明文进 DOM**：交易所页把 key 回填进 `Input.Password` 的 `value`，模型页同理——页面源码/DevTools 里能看到明文，点"眼睛"图标即显示。截图、录屏、DOM dump 都会泄露，证据采集只能用遮罩截图。交易所保存时还把实盘 key 同步写进兼容字段 `exchange.*.api_key` / `api_secret`，同一密钥在配置表里存两份，轮换时要改两处（实际是一处写入两处，读错版本会导致"改了 key 仍报鉴权失败"）。
+- **API Key 回显已全域脱敏（2026-12-04 加固）**：交易所 / 模型 / 通知渠道 / 环境变量的敏感字段，后端 GET 一律返回空串（`settings/models.py::mask_config_value` 双条件：`is_sensitive` 标记或 key 命中 api_key/api_secret/password/token/webhook_url 等模式即掩码），前端输入框显示为空而非明文——旧雷区"key 明文进 DOM/DevTools"自此关闭。留空保存不丢真值：写入层"敏感空值保护"用空串触发旧值回填，**确要清空/轮换须填新值**；删除 AI 模型走 `keep_empty_sensitive=False` 逃生门清场。守护测试：`backend/tests/unit/settings/test_sensitive_config.py`。双写口径不变：交易所保存仍把实盘 key 同步写兼容字段 `exchange.*.api_key` / `api_secret`（一处写入两处生效，读错版本会导致"改了 key 仍报鉴权失败"）。仍需遮罩截图的是「测试连接/检查可用性/通知测试」等真实拨测场景。
 - **`/setting/desktop-backend` 在 Web 版无菜单但可直达**：组件挂载即 `invoke('get_backend_config')`，浏览器没有 Tauri 桥，页面停在「未知」态（S41）。误以为是"后端挂了"属误判。
 - **通知渠道测试会真实发消息**：启用渠道后「测试」不是 dry-run；未启用时按钮禁用，别把它当成"点了没反应"的 bug。
 - **插件安装是执行第三方代码**：ZIP/Git 安装后由后端加载运行，L1/L2 只验到安装弹窗；真实安装只在自建测试插件上做（S37/S39）。
