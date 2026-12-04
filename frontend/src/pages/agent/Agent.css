@@ -1207,19 +1207,26 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  max-width: 100%;
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 2px 8px;
   background: var(--agent-header-bg);
   transition: border-color 160ms ease-out;
-  /* 宽度跟随内容：短名完整显示不截断（此前固定 210px 基准会被压窄成 cascade...），
-     长名受 min(320px, 42vw) 上限约束后单行省略；42vw 让窄视口上限随之收缩，宽窄屏自适应。
-     压缩让位次序不变：标题先省略 → 选择器让宽 → 永不换行（历史 bug 保持不回归） */
-  flex: 0 1 auto;
+  /* 视口定宽：宽度只由视口决定（320px 基准，窄视口 42vw 平滑收缩），与 worker
+     名字长短、状态 chip 完全无关。勿改回 flex-basis 方案——flex: 0 1 <basis> 在
+     父容器空间紧张时会走收缩分配，分配量受内容尺寸影响，实测同屏宽下 320px 会
+     跳变回 216px（flex-basis 只是「期望值」，width 才是「定值」）；
+     名字长短由单行省略兜底，压缩让位次序不变：标题先省略 → 选择器让宽 → 永不换行 */
+  flex: 0 0 auto;
+  width: min(320px, 42vw);
+  /* 极窄视口（<314px）保底，避免选择器缩没 */
   min-width: 132px;
-  max-width: min(320px, 42vw);
+}
+
+/* 容器定宽后 Select 撑满容器（不跟内容走） */
+.wb-worker-select .ant-select {
+  width: 100%;
+  min-width: 0;
 }
 
 /* 选中值与下拉选项都单行省略：长名不换行、短名不抖动。

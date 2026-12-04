@@ -241,12 +241,35 @@ const Agent = () => {
                     placeholder={t('wb_select_worker')}
                     loading={workers.length === 0}
                     popupMatchSelectWidth={false}
-                    // 宽度自适应：不设 width，收缩到选中值内容宽（上限/让宽收口在 .wb-worker-select CSS）
+                    // 宽度由 .wb-worker-select 容器定宽（CSS width: min(320px, 42vw)，与选中名长短无关）
                     styles={{ popup: { root: { minWidth: 220, maxWidth: 320 } } }}
                     options={workers.map(w => ({
                       value: w.id,
                       label: `${w.name} (#${w.id})`,
                     }))}
+                    // 下拉选项右侧直接带状态 chip（与页头选中 worker 的状态徽标同一套
+                    // qc-chip 档位/脉冲点，颜色语义完全一致），打开下拉即可辨识各 worker 状态；
+                    // 只影响选项渲染，选中值仍为纯文本，不与页头独立状态 chip 重复
+                    optionRender={(option) => {
+                      const w = workers.find((item) => item.id === option.value);
+                      const status = w?.status;
+                      const level = status ? (WORKER_CHIP_LEVEL[status] ?? 'quiet') : null;
+                      return (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span
+                            style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          >
+                            {option.label}
+                          </span>
+                          {status && level && (
+                            <span className={`qc-chip ${level}`} style={{ flexShrink: 0 }}>
+                              {WORKER_CHIP_PULSING.has(status) && <span className="qc-pdot" />}
+                              {t(WorkerStatusText[status as WorkerStatus] ?? status)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    }}
                     notFoundContent={<span style={{ fontSize: 12 }}>{workers.length === 0 ? t('wb_no_workers') : null}</span>}
                   />
                   {currentWorker && (
