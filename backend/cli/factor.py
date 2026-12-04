@@ -40,6 +40,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from cli._common import echo_json
+
 app = typer.Typer(help="因子研究（分析/对比/代码因子/合成因子/LLM 挖掘/快照）")
 expression_app = typer.Typer(help="自定义表达式因子管理")
 code_app = typer.Typer(help="代码因子管理（沙箱执行）")
@@ -61,6 +63,24 @@ def _service():
     from factor.service import FactorService
 
     return FactorService()
+
+
+def _catalog_service():
+    """构造因子档案服务（目录口径与 factor/routes.py 一致）。
+
+    修复存量 bug：此前各处用无参 FactorCatalogService() 构造，而该构造函数
+    需要 factor_service/snapshots_dir/trash_dir/backend_dir 四个参数，
+    导致 catalog/snapshot 命令必然 TypeError、档案钩子静默降级为告警。
+    """
+    from factor.catalog_service import FactorCatalogService
+    from utils.paths import get_persistent_dir
+
+    return FactorCatalogService(
+        factor_service=_service(),
+        snapshots_dir=get_persistent_dir("data/factor/snapshots", backend_path / "data" / "factor" / "snapshots"),
+        trash_dir=get_persistent_dir(".trash", backend_path / ".trash"),
+        backend_dir=backend_path,
+    )
 
 
 def _fail(message: str) -> None:
@@ -134,12 +154,11 @@ def _read_code(code: str | None, file: Path | None) -> str:
 def _catalog_after_add(name: str) -> None:
     """因子入库后同步档案（与 HTTP 路由同模式，失败只告警）。"""
     try:
-        from factor.catalog_service import FactorCatalogService
         from utils.db_session import get_db_session
 
         svc = _service()
         with get_db_session() as db:
-            catalog = FactorCatalogService()
+            catalog = _catalog_service()
             catalog.sync_builtins(db)
             details = [d for d in svc.get_factor_details() if d["name"] == name]
             if details:
@@ -150,11 +169,10 @@ def _catalog_after_add(name: str) -> None:
 
 def _catalog_after_delete(name: str) -> None:
     try:
-        from factor.catalog_service import FactorCatalogService
         from utils.db_session import get_db_session
 
         with get_db_session() as db:
-            FactorCatalogService().on_factor_deleted(db, name)
+            _catalog_service().on_factor_deleted(db, name)
     except Exception as exc:
         console.print(f"[yellow]⚠ 因子档案清理失败（因子已删除）：{exc}[/yellow]")
 
@@ -173,7 +191,7 @@ def list_factors(
     if kind != "all":
         details = [d for d in details if d.get("kind") == kind or d.get("category", "").endswith(kind)]
     if as_json:
-        typer.echo(json.dumps({"factors": _jsonable(details)}, ensure_ascii=False, indent=2))
+        echo_json({"factors": _jsonable(details)})
         return
     if not details:
         console.print("(无因子)")
@@ -210,7 +228,7 @@ def get_factor(
     if detail is None:
         _fail(f"因子不存在：{name}")
     if as_json:
-        typer.echo(json.dumps(_jsonable(detail), ensure_ascii=False, indent=2))
+        echo_json(_jsonable(detail))
     else:
         for k in ("name", "label", "kind", "category", "description", "supported"):
             if k in detail:
@@ -230,7 +248,7 @@ def list_instruments(
 
     symbols = ParquetDataProvider().list_available_symbols(candle_type=candle_type)
     if as_json:
-        typer.echo(json.dumps({"symbols": _jsonable(symbols)}, ensure_ascii=False, indent=2))
+        echo_json({"symbols": _jsonable(symbols)})
         return
     if not symbols:
         console.print("(本地无可用品种数据)")
@@ -711,7 +729,7 @@ def snapshot_save(
     cost_bps: float = typer.Option(0.0, "--cost-bps"),
 ):
     """保存一次分析快照（服务端按参数重算并归档 parquet）。"""
-    from factor.catalog_service import CatalogError, FactorCatalogService
+    from factor.catalog_service import CatalogError
     from utils.db_session import get_db_session
 
     params = {
@@ -730,7 +748,7 @@ def snapshot_save(
     }
     try:
         with get_db_session() as db:
-            summary = FactorCatalogService().save_snapshot(db, params)
+            summary = _catalog_service().save_snapshot(db, params)
     except CatalogError as exc:
         _fail(str(exc))
     except Exception as exc:
@@ -745,12 +763,11 @@ def snapshot_list(
     as_json: bool = typer.Option(False, "--json"),
 ):
     """查询因子快照历史。"""
-    from factor.catalog_service import FactorCatalogService
     from utils.db_session import get_db_session
 
     try:
         with get_db_session() as db:
-            items = FactorCatalogService().list_snapshots(db, factor_name, limit=limit)
+            items = _catalog_service().list_snapshots(db, factor_name, limit=limit)
     except Exception as exc:
         _fail(f"快照查询失败：{exc}")
     if as_json:
@@ -778,12 +795,11 @@ def snapshot_list(
 @snapshot_app.command("delete")
 def snapshot_delete(snapshot_id: int = typer.Argument(...)):
     """删除快照（连同 parquet 归档）。"""
-    from factor.catalog_service import FactorCatalogService
     from utils.db_session import get_db_session
 
     try:
         with get_db_session() as db:
-            FactorCatalogService().delete_snapshot(db, snapshot_id)
+            _catalog_service().delete_snapshot(db, snapshot_id)
     except Exception as exc:
         _fail(f"快照删除失败：{exc}")
     console.print(f"[green]✓[/green] 快照 {snapshot_id} 已删除")
@@ -794,13 +810,12 @@ def catalog(as_json: bool = typer.Option(False, "--json")):
     """查看因子档案（分类/生命周期/快照数/最近指标）。"""
     from sqlalchemy import func
 
-    from factor.catalog_service import FactorCatalogService
     from factor.models import FactorCatalog, FactorSnapshot
     from utils.db_session import get_db_session
 
     try:
         with get_db_session() as db:
-            FactorCatalogService().sync_builtins(db)
+            _catalog_service().sync_builtins(db)
             rows = db.query(FactorCatalog).order_by(FactorCatalog.is_builtin.desc(), FactorCatalog.name).all()
             counts = dict(
                 db.query(FactorSnapshot.factor_name, func.count(FactorSnapshot.id))
@@ -822,7 +837,7 @@ def catalog(as_json: bool = typer.Option(False, "--json")):
         for r in rows
     ]
     if as_json:
-        typer.echo(json.dumps({"factors": _jsonable(items)}, ensure_ascii=False, indent=2))
+        echo_json({"factors": _jsonable(items)})
         return
     table = Table(title=f"因子档案（{len(items)}）")
     table.add_column("名称", style="cyan")

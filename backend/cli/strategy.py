@@ -15,7 +15,7 @@
 import json
 import sys
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, NoReturn
 
 import typer
 
@@ -23,60 +23,109 @@ backend_path = Path(__file__).resolve().parent.parent
 if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
 
+from cli._common import echo_json
+
 app = typer.Typer(help="策略管理命令行工具")
 
 
-@app.command("list")
-def list_strategies() -> str:
-    """列出所有可用策略"""
+def _query_strategy_rows() -> list[dict[str, Any]]:
+    """查询全部策略并转为结构化 dict。
+
+    --json 输出与文本格式化共用；字段在会话内取值，避免会话关闭后
+    ORM 实例过期（expire_on_commit）导致属性访问失败。
+    """
     # strategy.models.Strategy 与 utils.db_session 走同一个 collector.db.database.Base / SessionLocal，
-    # 这里不再从 collector.db.models 导入（该模块没有 Strategy）
+    # 这里不从 collector.db.models 导入（该模块没有 Strategy）
     from strategy.models import Strategy
     from utils.db_session import get_db_session
 
+    with get_db_session() as db:
+        return [
+            {"id": s.id, "name": s.name, "strategy_type": s.strategy_type, "status": s.status}
+            for s in db.query(Strategy).all()
+        ]
+
+
+def _query_strategy_detail(strategy_id: int) -> dict[str, Any] | None:
+    """查询单个策略的结构化详情，不存在返回 None（时间字段转 str 以便 JSON 序列化）。"""
+    from strategy.models import Strategy
+    from utils.db_session import get_db_session
+
+    with get_db_session() as db:
+        s = db.query(Strategy).filter(Strategy.id == strategy_id).first()
+        if s is None:
+            return None
+        return {
+            "id": s.id,
+            "name": s.name,
+            "description": s.description,
+            "strategy_type": s.strategy_type,
+            "status": s.status,
+            "created_at": str(s.created_at),
+            "updated_at": str(s.updated_at),
+        }
+
+
+def _fail_output(as_json: bool, error: str, text: str) -> NoReturn:
+    """统一失败输出：--json 走契约 JSON，文本走 stderr（原文案）；均以退出码 1 结束。
+
+    注意：--json 分支不打 logger —— 项目 logger sink 是 stdout，
+    日志行会破坏 stdout 单段可解析 JSON 的机器可读契约。
+    """
+    if as_json:
+        echo_json({"error": error}, success=False)
+    else:
+        typer.echo(text, err=True)
+    raise typer.Exit(1)
+
+
+@app.command("list")
+def list_strategies(
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
+) -> str | None:
+    """列出所有可用策略"""
     try:
-        with get_db_session() as db:
-            strategies = db.query(Strategy).all()
-            if not strategies:
-                result = "系统中暂无策略"
-            else:
-                lines = []
-                for s in strategies:
-                    lines.append(f"ID: {s.id}, 名称: {s.name}, 类型: {s.strategy_type}, 状态: {s.status}")
-                result = "\n".join(lines)
+        rows = _query_strategy_rows()
     except Exception as e:
-        typer.echo(f"错误: {e!s}", err=True)
-        raise typer.Exit(1) from e
+        _fail_output(as_json, str(e), f"错误: {e!s}")
+    if as_json:
+        echo_json({"strategies": rows})
+        return None
+    if not rows:
+        result = "系统中暂无策略"
+    else:
+        result = "\n".join(
+            f"ID: {r['id']}, 名称: {r['name']}, 类型: {r['strategy_type']}, 状态: {r['status']}" for r in rows
+        )
     typer.echo(result)
     return result
 
 
 @app.command("info")
-def get_strategy_detail(strategy_id: int = typer.Argument(..., help="策略ID")) -> str:
+def get_strategy_detail(
+    strategy_id: int = typer.Argument(..., help="策略ID"),
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
+) -> str | None:
     """获取策略详情"""
-    from strategy.models import Strategy
-    from utils.db_session import get_db_session
-
-    strategy = None
     try:
-        with get_db_session() as db:
-            strategy = db.query(Strategy).filter(Strategy.id == strategy_id).first()
-            if strategy is not None:
-                result = (
-                    f"ID: {strategy.id}\n"
-                    f"名称: {strategy.name}\n"
-                    f"描述: {strategy.description}\n"
-                    f"类型: {strategy.strategy_type}\n"
-                    f"状态: {strategy.status}\n"
-                    f"创建时间: {strategy.created_at}\n"
-                    f"更新时间: {strategy.updated_at}"
-                )
+        row = _query_strategy_detail(strategy_id)
     except Exception as e:
-        typer.echo(f"错误: {e!s}", err=True)
-        raise typer.Exit(1) from e
-    if strategy is None:
-        typer.echo(f"策略 {strategy_id} 不存在", err=True)
-        raise typer.Exit(1)
+        _fail_output(as_json, str(e), f"错误: {e!s}")
+    if row is None:
+        # 原文案不带「错误:」前缀，文本模式保持不变
+        _fail_output(as_json, f"策略 {strategy_id} 不存在", f"策略 {strategy_id} 不存在")
+    if as_json:
+        echo_json({"strategy": row})
+        return None
+    result = (
+        f"ID: {row['id']}\n"
+        f"名称: {row['name']}\n"
+        f"描述: {row['description']}\n"
+        f"类型: {row['strategy_type']}\n"
+        f"状态: {row['status']}\n"
+        f"创建时间: {row['created_at']}\n"
+        f"更新时间: {row['updated_at']}"
+    )
     typer.echo(result)
     return result
 

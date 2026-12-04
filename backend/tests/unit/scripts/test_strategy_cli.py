@@ -202,6 +202,99 @@ class TestGetStrategyDetail:
         assert "测试策略" in result
 
 
+class TestJsonOutput:
+    """--json 机器可读输出契约：stdout 为单段可 json.loads 的 JSON，含 success 字段"""
+
+    @staticmethod
+    def _mock_strategy():
+        s = MagicMock()
+        s.id = 1
+        s.name = "test_strategy"
+        s.description = "测试策略"
+        s.strategy_type = "sma_cross"
+        s.status = "active"
+        s.created_at = "2024-01-01"
+        s.updated_at = "2024-01-02"
+        return s
+
+    @patch("collector.db.database.SessionLocal")
+    @patch("collector.db.database.init_database_config")
+    def test_list_json_success(self, mock_init_db, mock_session):
+        from cli.strategy import app
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.all.return_value = [self._mock_strategy()]
+        mock_session.return_value = mock_db
+
+        result = runner.invoke(app, ["list", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["success"] is True
+        assert data["strategies"] == [
+            {"id": 1, "name": "test_strategy", "strategy_type": "sma_cross", "status": "active"}
+        ]
+
+    @patch("collector.db.database.SessionLocal")
+    @patch("collector.db.database.init_database_config")
+    def test_list_json_empty(self, mock_init_db, mock_session):
+        """空列表在 --json 下仍是 success=true + 空数组（区别于文本的「暂无策略」）"""
+        from cli.strategy import app
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.all.return_value = []
+        mock_session.return_value = mock_db
+
+        result = runner.invoke(app, ["list", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data == {"success": True, "strategies": []}
+
+    @patch("collector.db.database.SessionLocal")
+    @patch("collector.db.database.init_database_config")
+    def test_list_json_db_error(self, mock_init_db, mock_session):
+        """数据库异常时 --json 输出 success=false JSON 且退出码 1"""
+        from cli.strategy import app
+
+        mock_session.side_effect = Exception("数据库连接失败")
+
+        result = runner.invoke(app, ["list", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)
+        assert data["success"] is False
+        assert "数据库连接失败" in data["error"]
+
+    @patch("collector.db.database.SessionLocal")
+    @patch("collector.db.database.init_database_config")
+    def test_info_json_success(self, mock_init_db, mock_session):
+        from cli.strategy import app
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = self._mock_strategy()
+        mock_session.return_value = mock_db
+
+        result = runner.invoke(app, ["info", "1", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["success"] is True
+        assert data["strategy"]["name"] == "test_strategy"
+        assert data["strategy"]["description"] == "测试策略"
+
+    @patch("collector.db.database.SessionLocal")
+    @patch("collector.db.database.init_database_config")
+    def test_info_json_not_found(self, mock_init_db, mock_session):
+        from cli.strategy import app
+
+        mock_db = MagicMock()
+        mock_db.query.return_value.filter.return_value.first.return_value = None
+        mock_session.return_value = mock_db
+
+        result = runner.invoke(app, ["info", "999", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)
+        assert data["success"] is False
+        assert "不存在" in data["error"]
+
+
 class TestGenerateStrategy:
     """测试 generate_strategy 函数"""
 
