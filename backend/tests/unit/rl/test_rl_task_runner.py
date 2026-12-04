@@ -74,6 +74,8 @@ def test_submit_runs_reports_progress_and_lands_done():
     assert done["meta_path"] == "/tmp/models/m1.zip.meta.json"
     assert done["error"] is None
     assert done["elapsed_ms"] >= 0
+    # done 终态携带训练结果摘要（对齐同步 /train 响应 model_id + metrics）
+    assert done["result"] == {"model_id": "m1", "metrics": {}}
     assert set(done) == {
         "task_id",
         "status",
@@ -83,6 +85,7 @@ def test_submit_runs_reports_progress_and_lands_done():
         "error",
         "model_path",
         "meta_path",
+        "result",
         "elapsed_ms",
     }
 

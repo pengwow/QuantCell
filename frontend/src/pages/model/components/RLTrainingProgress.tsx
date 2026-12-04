@@ -1,64 +1,50 @@
-import { Card, Progress } from 'antd';
-
-export interface TrainingProgress {
-  type: 'start' | 'info' | 'progress' | 'complete' | 'error';
-  message?: string;
-  timestep?: number;
-  episode?: number;
-  episode_reward?: number;
-  mean_reward?: number;
-  elapsed_time?: number;
-  total_timesteps?: number;
-}
+import { Card, Flex, Progress } from 'antd';
+import type { RLTrainTask } from '@/api/rlApi';
 
 interface RLTrainingProgressProps {
-  progress: TrainingProgress | null;
-  totalTimesteps: number;
+  /** async 训练任务快照（GET /rl/train/{task_id}），由工作台轮询驱动 */
+  task: RLTrainTask | null;
 }
 
-export default function RLTrainingProgress({ progress, totalTimesteps }: RLTrainingProgressProps) {
-  const progressPercent = progress?.timestep && progress?.total_timesteps
-    ? Math.min((progress.timestep / progress.total_timesteps) * 100, 100)
-    : progress?.timestep && totalTimesteps
-    ? Math.min((progress.timestep / totalTimesteps) * 100, 100)
-    : 0;
+/**
+ * 训练进度卡：数据全部来自后端任务快照（真实口径）。
+ * 原实现消费同步端点（无进度推送，percent 恒为 null → 进度条永远 0），
+ * 改走 async 任务后以 progress/stage/elapsed_ms 驱动。
+ */
+export default function RLTrainingProgress({ task }: RLTrainingProgressProps) {
+  const percent = task?.progress != null ? Math.round(task.progress * 100) : 0;
+  const elapsed = ((task?.elapsed_ms ?? 0) / 1000).toFixed(1);
 
-  // §6.4 KPI 口径：label 11px fg-4 + mono 22px/650。涨绿跌红只用于有正负语义的奖励值，
-  // 并发/步数/耗时是中性量，不染色。
   return (
     <Card className="qc-card">
-      <div style={{ marginBottom: 16 }}>
-        <Progress
-          percent={Math.round(progressPercent)}
-          status={progress?.type === 'complete' ? 'success' : 'active'}
-          // strokeColor 走 CSS 变量（palette 运行时注入）；不用 JS 渐变插值，
-          // demo .prog 进度条同为单色填充
-          strokeColor="var(--qc-success)"
-        />
-      </div>
-
-      <div className="qc-kpi-grid">
-        <div className="qc-kpi">
-          <div className="qc-kpi-lb">当前步数</div>
-          <div className="qc-kpi-num">{progress?.timestep || 0}<span className="qc-kpi-sub" style={{ marginLeft: 4 }}>/ {totalTimesteps || 0}</span></div>
+      <Progress percent={percent} status="active" />
+      <Flex gap={12} style={{ marginTop: 16 }}>
+        <div className="qc-kpi" style={{ flex: 1 }}>
+          <div className="qc-kpi-lb">当前阶段</div>
+          <div className="qc-kpi-num">{task?.stage || '排队中'}</div>
         </div>
-        <div className="qc-kpi">
-          <div className="qc-kpi-lb">当前Episode</div>
-          <div className="qc-kpi-num">{progress?.episode || 0}</div>
+        <div className="qc-kpi" style={{ flex: 1 }}>
+          <div className="qc-kpi-lb">已耗时</div>
+          <div className="qc-kpi-num">
+            {elapsed}
+            <span style={{ fontSize: 13, fontWeight: 400, marginLeft: 2 }}>s</span>
+          </div>
         </div>
-        <div className="qc-kpi">
-          <div className="qc-kpi-lb">耗时</div>
-          <div className="qc-kpi-num">{(progress?.elapsed_time || 0).toFixed(1)}<span className="qc-kpi-sub" style={{ marginLeft: 4 }}>秒</span></div>
+        <div className="qc-kpi" style={{ flex: 1 }}>
+          <div className="qc-kpi-lb">任务状态</div>
+          <div className="qc-kpi-num">{task?.status || '-'}</div>
         </div>
-        <div className="qc-kpi">
-          <div className="qc-kpi-lb">Episode奖励</div>
-          <div className={`qc-kpi-num${(progress?.episode_reward ?? 0) >= 0 ? ' up' : ' down'}`}>{(progress?.episode_reward ?? 0).toFixed(2)}</div>
-        </div>
-      </div>
-
-      {progress?.message && (
-        <div style={{ marginTop: 12, color: 'var(--qc-text-secondary)' }}>
-          {progress.message}
+      </Flex>
+      {task?.message && (
+        <div
+          style={{
+            marginTop: 12,
+            fontSize: 12,
+            color: 'var(--qc-text-secondary)',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          }}
+        >
+          {task.message}
         </div>
       )}
     </Card>
