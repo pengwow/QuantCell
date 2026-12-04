@@ -51,6 +51,10 @@ export class WebSocketService {
   private messageListeners: Map<string, Set<WebSocketEventListener>> = new Map();
   private connectionListeners: Set<(connected: boolean) => void> = new Set();
   private messageQueue: WebSocketMessage[] = [];
+  // 动态订阅单一事实源：断线重连后服务端连接级订阅账本为空（websocket/manager.py
+  // disconnect 清空），仅靠队列重放会漏 depth/trades 等动态主题（chart 页右栏瞎掉），
+  // onopen 时按此集合重放订阅；不应在 disconnect() 清空——健康检查的重连路径复用 disconnect
+  private activeTopics: Set<string> = new Set();
   private isConnected: boolean = false;
   private clientId: string;
   private lastPongTime: number = 0;
@@ -115,6 +119,15 @@ export class WebSocketService {
         if (this.config.topics && this.config.topics.length > 0) {
           console.log('[WebSocket] 自动订阅默认主题:', this.config.topics);
           this.subscribe(this.config.topics);
+        }
+        // 重放断线前仍生效的动态订阅（depth/trades 等）：必须排在队列重放之后，
+        // 兜住队列重放遗漏/时序错开的场景；服务端按 topic 幂等去重，重复订阅无害
+        if (this.activeTopics.size > 0) {
+          console.log('[WebSocket] 重放动态订阅:', [...this.activeTopics]);
+          this.send({
+            type: 'subscribe',
+            data: { topics: [...this.activeTopics] },
+          });
         }
       };
 
@@ -230,6 +243,7 @@ export class WebSocketService {
   subscribe(topics: string | string[]): void {
     const topicList = Array.isArray(topics) ? topics : [topics];
     // console.log('[WebSocket] 订阅主题:', topicList);
+    topicList.forEach((t) => this.activeTopics.add(t));
     this.send({
       type: 'subscribe',
       data: {
@@ -243,6 +257,7 @@ export class WebSocketService {
    */
   unsubscribe(topics: string | string[]): void {
     const topicList = Array.isArray(topics) ? topics : [topics];
+    topicList.forEach((t) => this.activeTopics.delete(t));
     this.send({
       type: 'unsubscribe',
       data: {
