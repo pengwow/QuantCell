@@ -2,9 +2,10 @@
 """
 Agent 管理 CLI
 
-当前口径：`tool` / `params` 两组命令为真实功能（反射 backend/agent 的工具注册表
-与参数配置）；`session` / `chat` / `workspace` / `action` 尚未接入实现，一律显式失败
-（`typer.Exit(1)` + 提示语），不做静默 no-op / 假成功。
+当前口径：`tool` / `params` / `action` 三组命令为真实功能（反射 backend/agent 的
+工具注册表与参数配置；action 子命令进程内直调 `registry.execute`，
+spec: unify-agent-tool-integration Task 11）；`session` / `chat` / `workspace`
+尚未接入实现，一律显式失败（`typer.Exit(1)` + 提示语），不做静默 no-op / 假成功。
 """
 
 import asyncio
@@ -12,13 +13,15 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import NoReturn
+from typing import Any, NoReturn
 
 import typer
 
 backend_path = Path(__file__).resolve().parent.parent
 if str(backend_path) not in sys.path:
     sys.path.insert(0, str(backend_path))
+
+from cli._common import echo_error, echo_json
 
 app = typer.Typer(help="Agent 管理命令行工具")
 
@@ -38,7 +41,7 @@ def _not_implemented(feature: str, hint: str) -> NoReturn:
 
 
 def _get_tools_from_registry():
-    """从注册表获取工具列表"""
+    """从注册表获取工具列表（含统一接入元数据 version/category/risk_level）"""
     try:
         from agent.tools import create_registry
 
@@ -51,6 +54,9 @@ def _get_tools_from_registry():
                     {
                         "name": name,
                         "description": getattr(tool, "description", ""),
+                        "version": getattr(tool, "version", "1.0.0"),
+                        "category": getattr(tool, "category", "general"),
+                        "risk_level": getattr(tool, "risk_level", "read"),
                     }
                 )
         return tools
@@ -58,15 +64,50 @@ def _get_tools_from_registry():
         return []
 
 
-def _run_tool_async(tool_name: str, **kwargs):
-    """异步运行工具（未实现：CLI 侧尚未接入 Agent 工具执行）
+def _run_tool_async(tool_name: str, **kwargs) -> Any:
+    """进程内执行 Agent 工具（spec: unify-agent-tool-integration Task 11）
 
-    显式失败而不是静默返回 None，避免 action 子命令打印假的成功结果。
+    非信任模式构造 registry：dangerous 工具在 CLI 无 SSE 审批通道时由 registry
+    退回 `错误[blocked_approval]:` 拦截文案（预期显式失败，不做绕过）。
+    不存在的工具返回 `错误[not_found]:`，registry.execute 兜底，命令侧统一按失败退出。
+
+    函数内 import：顶层 import agent.tools 会触发 registry 全量扫描与后端单例
+    初始化，拖慢无关 CLI 子命令启动（与 tool_info / params 组同一口径）。
     """
-    raise NotImplementedError(
-        f"action 子命令未实现：CLI 尚未接入 Agent 工具执行（请求工具: {tool_name}）。"
-        "查看工具与参数请用 `quantcell agent tool list` / `quantcell agent params ...`。"
-    )
+    from agent.tools import create_registry
+
+    registry = create_registry()
+    return asyncio.run(registry.execute(tool_name, kwargs))
+
+
+def _render_tool_result(result: Any) -> None:
+    """action 子命令统一输出：错误串 → exit 1；JSON → echo_json；纯文本原样输出"""
+    # registry 失败契约是 `错误[<code>]: ...` 字符串（含工具自身返回的旧 `错误:` 前缀）
+    if isinstance(result, str) and result.startswith("错误"):
+        echo_error(result)
+    data = result
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except json.JSONDecodeError:
+            # 工具返回非 JSON 文本（如 exec 的 stdout 摘要）：原样输出，不硬包装
+            typer.echo(result)
+            return
+    if isinstance(data, dict):
+        echo_json(data)
+    else:
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _run_action(tool_name: str, **kwargs) -> None:
+    """执行工具并渲染结果；registry 之外的异常（import 失败等）也显式 exit 1"""
+    try:
+        result = _run_tool_async(tool_name, **kwargs)
+    except typer.Exit:
+        raise
+    except Exception as e:
+        echo_error(f"{tool_name} 执行失败: {e}")
+    _render_tool_result(result)
 
 
 # ==================== Session 命令组 ====================
@@ -126,7 +167,11 @@ def tool_list(
     else:
         typer.echo(f"共 {len(tools)} 个工具:")
         for t in tools:
-            typer.echo(f"  {t.get('name')} - {t.get('description', '')}")
+            # 一行展示元数据徽标：风险/分类/版本（spec Task 11.2）
+            typer.echo(
+                f"  {t.get('name')} [{t.get('risk_level', 'read')}/{t.get('category', 'general')}"
+                f" v{t.get('version', '1.0.0')}] - {t.get('description', '')}"
+            )
 
 
 def tool_info(
@@ -382,111 +427,60 @@ def params_validate(
 
 
 # ==================== Action 命令组 ====================
+# 进程内直调 registry.execute（spec: unify-agent-tool-integration Task 11）。
+# 注意：generate_strategy / analyze_backtest / optimize_params / diagnose /
+# fetch_market / deploy 目前对应 _strategy_experimental.py 中未注册的工具，
+# registry 返回 `错误[not_found]:` → exit 1，属预期显式失败（不假成功）；
+# 工具迁移注册后即可用，命令侧无需再改。
 
 
 def action_generate_strategy(
     requirement: str = typer.Option(..., "--requirement", "-r", help="策略需求描述"),
     name: str = typer.Option(..., "--name", "-n", help="策略名称"),
 ):
-    """AI 生成策略"""
-    try:
-        result = _run_tool_async("generate_strategy", requirement=requirement, name=name)
-        data = json.loads(result) if isinstance(result, str) else result
-        if data.get("success"):
-            typer.echo("策略代码已生成")
-            typer.echo(f"文件: {data.get('file_path', 'N/A')}")
-        else:
-            typer.echo(f"生成失败: {data.get('error', '未知错误')}")
-            raise typer.Exit(1)
-    except typer.Exit:
-        raise
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """AI 生成策略（执行 generate_strategy 工具）"""
+    _run_action("generate_strategy", requirement=requirement, name=name)
 
 
 def action_analyze_backtest(
     backtest_id: str = typer.Option(..., "--backtest-id", help="回测ID"),
 ):
-    """分析回测结果"""
-    try:
-        result = _run_tool_async("analyze_backtest", backtest_id=backtest_id)
-        data = json.loads(result) if isinstance(result, str) else result
-        if data.get("success"):
-            typer.echo(f"分析结果: {data.get('analysis', '')}")
-        else:
-            typer.echo("分析失败")
-            raise typer.Exit(1)
-    except typer.Exit:
-        raise
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """分析回测结果（执行 analyze_backtest 工具）"""
+    _run_action("analyze_backtest", backtest_id=backtest_id)
 
 
 def action_optimize_params(
     strategy_name: str = typer.Option(..., "--strategy-name", help="策略名称"),
     param_ranges: str = typer.Option(..., "--param-ranges", help="参数范围JSON"),
 ):
-    """优化策略参数"""
-    try:
-        result = _run_tool_async("optimize_params", strategy_name=strategy_name, param_ranges=param_ranges)
-        typer.echo(f"优化结果: {result}")
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """优化策略参数（执行 optimize_params 工具）"""
+    _run_action("optimize_params", strategy_name=strategy_name, param_ranges=param_ranges)
 
 
 def action_diagnose(
     strategy_name: str = typer.Option(..., "--strategy-name", help="策略名称"),
 ):
-    """诊断策略"""
-    try:
-        result = _run_tool_async("diagnose", strategy_name=strategy_name)
-        data = json.loads(result) if isinstance(result, str) else result
-        typer.echo(f"诊断结果: {data.get('diagnosis', '')}")
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """诊断策略（执行 diagnose 工具）"""
+    _run_action("diagnose", strategy_name=strategy_name)
 
 
 def action_fetch_market(
     symbol: str = typer.Option(..., "--symbol", help="交易对"),
 ):
-    """获取市场数据"""
-    try:
-        result = _run_tool_async("fetch_market", symbol=symbol)
-        data = json.loads(result) if isinstance(result, str) else result
-        if data.get("success"):
-            typer.echo(f"市场数据: {data.get('data', '')}")
-        else:
-            typer.echo("获取失败")
-            raise typer.Exit(1)
-    except typer.Exit:
-        raise
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """获取市场数据（执行 fetch_market 工具；registry 现名 fetch_market_data，未迁移前返回 not_found）"""
+    _run_action("fetch_market", symbol=symbol)
 
 
 def action_deploy(
     strategy_name: str = typer.Option(..., "--strategy-name", help="策略名称"),
     symbols: str = typer.Option(..., "--symbols", help="交易对，逗号分隔"),
 ):
-    """部署策略"""
-    try:
-        result = _run_tool_async("deploy", strategy_name=strategy_name, symbols=symbols)
-        data = json.loads(result) if isinstance(result, str) else result
-        if data.get("success"):
-            typer.echo(f"策略 {strategy_name} 已部署")
-        else:
-            typer.echo("部署失败")
-            raise typer.Exit(1)
-    except typer.Exit:
-        raise
-    except Exception as e:
-        typer.echo(f"错误: {e}")
-        raise typer.Exit(1)
+    """部署策略（执行 deploy 工具）
+
+    dangerous 语义命令：CLI 无 SSE 审批通道，即便工具已注册且标记 dangerous，
+    registry 也会退回 `错误[blocked_approval]:` 显式失败（exit 1），不会静默执行。
+    """
+    _run_action("deploy", strategy_name=strategy_name, symbols=symbols)
 
 
 # ==================== 子命令组注册 ====================

@@ -150,17 +150,30 @@ python -m cli strategy list
 
 ## agent 子命令分组
 
-`quantcell agent` 分 6 组，目前只有 `tool` / `params` 是真实实现：
+`quantcell agent` 分 6 组，`tool` / `params` / `action` 是真实实现：
 
 ```bash
-quantcell agent tool list             # 列出后端注册表里的工具
+quantcell agent tool list             # 列出后端注册表里的工具（含 version/category/risk_level）
+quantcell agent tool list --format json   # 机器可读：每项 name/description/version/category/risk_level
 quantcell agent tool info <tool>      # 工具描述与参数 schema
 quantcell agent params tools          # 有可配置参数的工具清单
 quantcell agent params show <tool>    # 查看某工具的参数
 quantcell agent params set <tool> <param> <value>
 ```
 
-`session` / `chat` / `workspace` / `action` 四组是显式未实现：执行即 exit 1 并在
+`action` 组进程内直调 `registry.execute`（spec: unify-agent-tool-integration Task 11）：
+成功走 `{"success": true, ...}` JSON 契约（非 JSON 结果原样输出）；失败在 stderr 输出
+`错误[<code>]:` 并 exit 1——包括未注册工具（`not_found`）与 dangerous 工具
+（CLI 无 SSE 审批通道，退回 `blocked_approval` 拦截文案），不会假成功。
+注意 `generate-strategy` / `analyze-backtest` / `optimize-params` / `diagnose` /
+`fetch-market` / `deploy` 对应的工具当前尚未注册（`_strategy_experimental.py` 迁移项），
+现在跑即显式 not_found，工具注册后命令无需改动即可用。
+
+```bash
+quantcell agent action fetch-market --symbol BTCUSDT   # 现 exit 1:错误[not_found]（工具未迁移）
+```
+
+`session` / `chat` / `workspace` 三组是显式未实现：执行即 exit 1 并在
 stderr 提示改用 Web `/agent` 页（会话持久层、AgentLoop、工作区读写都还没接到 CLI），
 不会静默返回或打印假成功。
 
@@ -168,7 +181,6 @@ stderr 提示改用 Web `/agent` 页（会话持久层、AgentLoop、工作区�
 quantcell agent session list          # exit 1:提示用 Web /agent 页
 quantcell agent chat history <sid>    # exit 1:同上
 quantcell agent workspace cat README  # exit 1:同上
-quantcell agent action generate-strategy -r "双均线" -n my_strat   # exit 1:同上
 ```
 
 ## 迁移现状
