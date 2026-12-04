@@ -3191,6 +3191,7 @@
   "umt_msg_unpromote_failed": "取消晋升失败：{{err}}",
   "umt_msg_deleted": "模型文件已删除",
   "umt_msg_delete_failed": "删除失败：{{err}}",
+  "umt_msg_download_failed": "下载失败：{{err}}",
   "umt_delete_title": "删除模型文件",
   "umt_delete_confirm": "确定删除 \"{{name}}\" 吗？文件删除后不可恢复；已注册条目将变为「文件缺失」。",
   "umt_action_delete": "删除",

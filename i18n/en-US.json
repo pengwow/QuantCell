@@ -3191,6 +3191,7 @@
   "umt_msg_unpromote_failed": "Cancel promotion failed: {{err}}",
   "umt_msg_deleted": "Model file deleted",
   "umt_msg_delete_failed": "Delete failed: {{err}}",
+  "umt_msg_download_failed": "Download failed: {{err}}",
   "umt_delete_title": "Delete model file",
   "umt_delete_confirm": "Delete \"{{name}}\"? The file cannot be recovered; registered entries will show as \"File missing\".",
   "umt_action_delete": "Delete",

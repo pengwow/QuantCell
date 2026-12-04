@@ -76,4 +76,12 @@ export const modelApi = {
   getModelDetail: (name: string) =>
     apiRequest.get<ModelDetail>(`/models/${encodeURIComponent(name)}/detail`),
   unifiedModels: () => apiRequest.get<UnifiedModelRow[]>('/models/unified'),
+  // 下载模型 artifact 走 axios blob 以附带 Authorization（web 部署受全局认证
+  // 中间件保护，浏览器直跳无法带头）；响应为与后端 FileResponse 一致的 zip
+  downloadModelArtifact: (modelId: string): Promise<Blob> =>
+    apiRequest.get(
+      `/models/${encodeURIComponent(modelId)}/download`,
+      undefined,
+      { responseType: 'blob' },
+    ),
 };
