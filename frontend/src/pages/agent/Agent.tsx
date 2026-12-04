@@ -208,9 +208,9 @@ const Agent = () => {
               </p>
             </div>
             <div className="qc-page-actions">
-              {/* demo page-head 的两个 btn 是纯文字（箭头写在文案里），不叠加图标钮，避免双箭头且左右不齐 */}
+              {/* demo page-head 的 btn 是纯文字（箭头写在文案里），不叠加图标钮，避免双箭头且左右不齐；
+                  一级页不放「返回首页」（左侧导航已有首页入口，与 Worker 列表页 2026-11-25 裁定一致） */}
               <Button onClick={() => navigate('/strategy-worker')}>{t('agent_page_to_workers')}</Button>
-              <Button onClick={() => navigate('/home')}>{t('agent_page_back_home')}</Button>
             </div>
           </div>
         </div>

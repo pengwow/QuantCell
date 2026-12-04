@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Card, DatePicker, Popconfirm, Row, Select, Skeleton, Tooltip, App, Pagination } from 'antd';
 import type { Dayjs } from 'dayjs';
 import type { TableProps } from 'antd';
-import { DeleteOutlined, EyeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
+import { DeleteOutlined, EyeOutlined } from '@ant-design/icons';
 import { backtestApi } from '../../api';
 import { getBacktestProgress } from '../../api/backtest';
 import { useTranslation } from 'react-i18next';
@@ -1150,22 +1150,13 @@ const BacktestList = () => {
       title={t('backtest_center')}
       subtitle={t('bt_subtitle', { total: tasks.length, history: overallTotal })}
       actions={
-        <>
-          <Button
-            type="primary"
-            onClick={handleStartBacktest}
-            style={{ height: 30, padding: '0 12px', fontSize: 12, fontWeight: 550 }}
-          >
-            {t('launch_backtest')}
-          </Button>
-          <Button
-            icon={<ArrowLeftOutlined />}
-            onClick={() => navigate('/home')}
-            style={{ height: 30, padding: '0 12px', fontSize: 12 }}
-          >
-            {t('back_to_home')}
-          </Button>
-        </>
+        <Button
+          type="primary"
+          onClick={handleStartBacktest}
+          style={{ height: 30, padding: '0 12px', fontSize: 12, fontWeight: 550 }}
+        >
+          {t('launch_backtest')}
+        </Button>
       }
     >
       {viewType === 'list' ? renderListView() : renderCardView()}
