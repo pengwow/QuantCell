@@ -1,1353 +1,322 @@
-# 实盘交易技术文档
+# 实盘交易运行手册(live_trading)
 
-本文档详细介绍 QuantCell 项目实盘交易功能的架构设计、部署流程、配置指南和 API 使用说明。
-
-## 目录
-
-1. [架构设计说明](#架构设计说明)
-2. [核心组件说明](#核心组件说明)
-3. [部署步骤](#部署步骤)
-4. [配置指南](#配置指南)
-5. [API 文档](#api-文档)
-6. [监控配置](#监控配置)
-7. [故障排除指南](#故障排除指南)
+> 本文 2026-12-04 收口重写,与当前代码事实对齐;**取代全部历史版本**——旧文档描述的
+> ZMQ 多进程编排、`worker_process.py`、`strategy/trading_adapter.py` 等组件已于
+> 2026-11-26 前后全部删除,进程内 Uniform Kernel 驱动是唯一实盘路径。
+> 上线准入口径以文末 [§9 上线 Checklist](#9-上线-checklist) 为准。
 
 ---
 
-## 架构设计说明
+## 0. 快速事实卡
 
-### 整体架构图
-
-```mermaid
-graph TB
-    subgraph "主进程 (Main Process)"
-        API[FastAPI 服务]
-        WM[TradingNodeWorkerManager]
-        MON[WorkerMonitor]
-        DB[(数据库)]
-        API --> WM
-        WM --> MON
-        WM --> DB
-    end
-
-    subgraph "进程间通信 (IPC)"
-        ZMQ[ZeroMQ]
-        PROTO[通信协议]
-    end
-
-    subgraph "Worker 进程 (Worker Process)"
-        WP[TradingNodeWorkerProcess]
-        TN[TradingNode]
-        NEH[EventHandler]
-        QS[TradingStrategyAdapter]
-        WP --> TN
-        TN --> QS
-        WP --> NEH
-    end
-
-    subgraph "交易所连接"
-        BC[Binance Client]
-        WS[WebSocket]
-        REST[REST API]
-    end
-
-    WM -->|启动/停止| WP
-    WP -->|状态/事件| ZMQ
-    ZMQ -->|控制命令| WP
-    TN -->|下单/查询| BC
-    BC --> WS
-    BC --> REST
-```
-
-### 组件关系说明
-
-QuantCell 的实盘交易采用**多进程架构**，主要包含以下层级：
-
-| 层级 | 组件 | 职责 |
-|------|------|------|
-| **管理层** | TradingNodeWorkerManager | 管理 Worker 生命周期、资源分配 |
-| **通信层** | ZeroMQ + 自定义协议 | 进程间数据交换、命令传递 |
-| **执行层** | TradingNodeWorkerProcess | 独立进程中运行 TradingNode |
-| **适配层** | TradingStrategyAdapter | 桥接 QuantCell 与交易引擎策略 |
-| **事件层** | EventHandler | 处理交易事件并同步到主进程 |
-
-### 数据流说明
-
-#### 1. 行情数据流
-
-```
-交易所 WebSocket → TradingNode → Strategy.on_bar/on_tick → 策略逻辑处理
-```
-
-#### 2. 交易事件流
-
-```
-交易所 → TradingNode → EventHandler → ZeroMQ → 主进程 → 数据库/前端
-```
-
-#### 3. 控制命令流
-
-```
-API 请求 → TradingNodeWorkerManager → ZeroMQ → TradingNodeWorkerProcess → TradingNode
-```
+| 维度 | 当前实现 | 备注 |
+|------|----------|------|
+| 架构形态 | 桌面端单进程,后端 uvicorn 进程内直调 | 无编排进程,`Tauri` 携带 PyInstaller sidecar |
+| 执行引擎 | Rust 统一内核 `Kernel`(九步 per-bar 编排) | 回测 / paper / live 同一主回路,差异仅在数据泵与 Sink |
+| 成交数据 | Rust 签名 REST 直连(`axon_quant` `SignedBinanceAdapter`) | secret 不出 Rust 层;口径详见 `backend/worker/live_trade_sync.py` |
+| 对账 | 三层:resume 守卫(Rust 落盘)— 运行期周期对账(影子账 vs 交易所三资)— 资金费/平仓专项 | 默认开,默认周期 30s |
+| 故障恢复 | resume 自动恢复(撤单→归档→gainst fresh start)| 单 worker 24h 内 3 次熔断,人工解锁 |
+| 风控 | 交易前置三层(fail-closed)、kill-switch、data 目标上限、Daily PnL | 密钥另存 credentials.db 列,权限单据化 |
+| 驱动监督 | 轮内快速重试 → 监督层退避重跑 → 熔断 error 终态 | 进程崩溃靠启动水合收口(running→interrupted) |
+| 默认适配 | Binance USDT-M 永续(`cm` 视币本位另行评估) | OKX/Bybit 数据面 TODO 未实现,见 §8 |
 
 ---
 
-## 核心组件说明
+## 1. 架构:统一主回路的实盘形态
 
-### 1. TradingNodeWorkerProcess
-
-**文件位置**: `backend/worker/worker_process.py`
-
-**职责**: 在独立进程中运行交易引擎 TradingNode，处理策略执行和生命周期管理。
-
-**核心方法**:
-
-```python
-class TradingNodeWorkerProcess(WorkerProcess):
-    """
-    实盘交易策略工作进程
-
-    在完全隔离的 Python 进程中运行策略，
-    通过进程间通信与主进程进行交互
-    """
-
-    async def _init_trading_node(self) -> Optional[TradingNode]:
-        """初始化 TradingNode"""
-
-    async def _load_strategy(self):
-        """加载策略"""
-
-    async def _handle_start(self):
-        """处理启动命令"""
-
-    async def _handle_pause(self):
-        """处理暂停命令"""
-
-    async def _handle_resume(self):
-        """处理恢复命令"""
-
-    async def _handle_stop(self):
-        """处理停止命令"""
+```
+┌─────────────────────────── FastAPI(uvicorn 单进程)────────────────────────────┐
+│  routes: /workers CRUD + start/stop/restart(异步编排,API 先返回)              │
+│  core/lifespan: 启动恢复收口 running→interrupted + 进程级优雅退出(watchdog)   │
+│                                                                                │
+│  worker/strategy_manager.py(单例 StrategyManager)                            │
+│   ├── 每 Worker 一条驱动线程:lifecycle = 监督循环(per-轮退避重跑)            │
+│   │     └── 单轮 _driver_live_thread_once:connect → resume/start → setup → tick│
+│   └── tick 内节拍序(P0-03 执行锁 → 成交同步 → 孤立成交 → 游标回补           │
+│              → 周期对账 → 风控 PnL 回灌 → 风控决策、驱动内核)                │
+│                                                                                │
+│  ExecutionSink = LiveSink ── 装配 ──► axon-kernel Kernel(bar 驱动,九步编排)  │
+│        ▲                                        │                              │
+│        └── 手动/对账事件回调 ◄── 拆单/挂单回报 —┘                             │
+└────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**使用示例**:
+要点:
 
-```python
-from worker.worker_process import TradingNodeWorkerProcess
-
-worker = TradingNodeWorkerProcess(
-    worker_id="worker_001",
-    strategy_path="/path/to/strategy.py",
-    config={
-        "trading": {
-            "trader_id": "QUANTCELL-001",
-            "environment": "SANDBOX",
-        }
-    },
-)
-worker.start()
-```
-
-### 2. TradingStrategyAdapter
-
-**文件位置**: `backend/strategy/trading_adapter.py`
-
-**职责**: 将 QuantCell 策略包装为交易引擎 Strategy，实现两个框架之间的桥接。
-
-**核心功能**:
-
-- 生命周期管理（`on_start`, `on_stop`）
-- 数据转换（K线、Tick）
-- 订单代理（`buy`, `sell`）
-- 暂停/恢复控制
-
-**使用示例**:
-
-```python
-from strategy.trading_adapter import TradingStrategyAdapter, adapt_strategy
-from trading_engine.config import StrategyConfig
-
-# 方式1: 使用便捷函数
-adapter = adapt_strategy(
-    strategy_path="backend/strategies/sma_cross.py",
-    qc_config={
-        "instrument_ids": ["BTCUSDT.BINANCE"],
-        "bar_types": ["1-HOUR"],
-    },
-    trading_config={
-        "instrument_id": InstrumentId.from_str("BTCUSDT.BINANCE"),
-        "bar_type": BarType.from_str("BTCUSDT.BINANCE-1-HOUR-LAST-EXTERNAL"),
-    },
-)
-
-# 方式2: 手动创建
-from strategy.core.strategy import StrategyBase, StrategyConfig as QCStrategyConfig
-
-qc_strategy = MyStrategy(QCStrategyConfig(...))
-adapter = TradingStrategyAdapter(
-    qc_strategy=qc_strategy,
-    config=StrategyConfig(...),
-)
-```
-
-### 3. EventHandler
-
-**文件位置**: `backend/worker/event_handler.py`
-
-**职责**: 处理交易引擎产生的交易事件，转换为 QuantCell 格式并同步到主进程。
-
-**支持的事件类型**:
-
-| 事件类型 | 说明 | 优先级 |
-|----------|------|--------|
-| OrderFilled | 订单成交 | 高（立即发送） |
-| OrderCanceled | 订单取消 | 中 |
-| OrderRejected | 订单拒绝 | 高 |
-| PositionOpened | 持仓开仓 | 中 |
-| PositionChanged | 持仓变更 | 中 |
-| PositionClosed | 持仓平仓 | 高 |
-| AccountEvent | 账户事件 | 低 |
-
-**事件缓冲配置**:
-
-```python
-from worker.event_handler import EventBufferConfig
-
-config = EventBufferConfig(
-    buffer_size=100,      # 缓冲队列最大大小
-    flush_interval=1.0,   # 自动刷新间隔（秒）
-    max_batch_size=50,    # 单次批量发送最大数量
-    enable_compression=False,  # 是否启用压缩
-)
-```
-
-### 4. TradingNodeWorkerManager
-
-**文件位置**: `backend/worker/manager.py`
-
-**职责**: 专门管理 TradingNodeWorkerProcess，提供实盘交易特定的功能。
-
-**核心功能**:
-
-- Worker 生命周期管理（启动、停止、重启）
-- 交易所适配器配置
-- TradingNode 状态获取
-- 性能指标收集
-- 告警和自动重启
-
-**使用示例**:
-
-```python
-from worker.manager import TradingNodeWorkerManager
-
-manager = TradingNodeWorkerManager(
-    max_workers=10,
-    comm_host="127.0.0.1",
-    data_port=5555,
-    control_port=5556,
-    status_port=5557,
-    enable_monitoring=True,
-)
-
-# 启动管理器
-await manager.start()
-
-# 启动 Worker
-worker_id = await manager.start_trading_worker(
-    strategy_path="backend/strategies/my_strategy.py",
-    config={
-        "symbols": ["BTCUSDT"],
-        "trading": {...}
-    },
-)
-
-# 获取 Worker 状态
-status = manager.get_trading_worker_status(worker_id)
-
-# 停止 Worker
-await manager.stop_trading_worker(worker_id)
-```
+1. **回测 / paper / live 一致性**:差异仅两处——数据泵(历史 build_frames vs 实时
+   `KernelPump`)与 `ExecutionSink`(`BacktestSink/PaperSink/LiveSink`)。主回路无
+   mode 分支,因此「回测通过的语义 = live 语义」,这是 RC 可信度的根基之一。
+2. **状态收口**:DB 是事实源(`worker/worker_state.py`,状态机转换表 + 30s 陈旧
+   自愈),不信任内存态。
+3. 历史上的 ZMQ orchestrator 多进程层、事件驱动链(`strategy/event_loop.py`)均已
+   冻结或删除,它们相关的一切文档不再描述。
 
 ---
 
-## 部署步骤
+## 2. 启停与生命周期(状态机纪律)
 
-### 1. 环境依赖说明
+### 2.1 启动全流程(`worker/core_service.py::start_worker`)
 
-#### Python 版本要求
+1. 启动编辑锁(canary,防重复启动同一 worker);
+2. 恢复收口:上次会话遗留的 `running` 经状态机收口 `interrupted`(合法转换,见下);
+3. 行情恢复(参数上一次收盘价或 `ref_price` 显式传入);
+4. **风控装配(fail-closed)**:DB 抖动宁可启动失败也不允许裸跑无风控;
+5. `LiveSink`/`PaperSink` + 数据泵组装;
+6. journal segment 收口(上轮未关 segment 或 recover adopt);
+7. resume 自动恢复判定(见 §7,锁了则走 resume adopt / 拒绝则自动恢复三阶段);
+8. 拉起驱动线程,状态 `running`。
 
-| 要求项 | 版本 | 说明 |
-|--------|------|------|
-| Python | >= 3.12 | 项目最低要求 |
-| 推荐版本 | 3.12.x | 经过完整测试 |
+启动/停止本质是**异步操作**:API 立即返回,`_spawn_background_task` 执行真实启停
+(强引用防 GC,否则卡 `starting/stopping`)。
 
-检查 Python 版本:
+### 2.2 状态机与恢复收口
 
-```bash
-python --version
-# 或
-python3 --version
-```
+合法转换由 `worker/worker_state.py` 的转换表强制;重启收口
+(`running → interrupted`,pid 清空)仅允许进程启动时进行。
 
-#### 交易引擎安装
+- **interrupted 语义** = 进程崩溃停摆(非交易员主动停止):驱动线程随进程消亡、
+  DB 中残留 `running` 是假象。进程启动时扫描并如实改记 `interrupted`
+  (reason=`process_restart`,该转换边唯一合法调用方在 `core/lifespan.py`,
+  经状态机 transition 写入,不走旁路 SQL)。
+- **恢复链**:人工 `start` 的 worker 与桌面重启后 restorer 自动拉起的
+  interrupted worker,都以 **resume(`KernelPump` + journal 接续)**
+  为起点;resume 被 Rust 守卫拒绝时进入 §7 的自动恢复三阶段;拒绝原因属
+  交易不一致类(持仓/现金/幽灵单差异)则终止于告警,等人工。
+- DB 是事实源,内存缓存 30s 内允许陈旧读,过期自动重建。
 
-项目使用 `uv` 作为包管理工具，依赖已在 `pyproject.toml` 中声明:
+### 2.3 停止与重启
 
-```toml
-# backend/pyproject.toml
-dependencies = [
-    "nautilus_trader>=1.222.0",
-    # ... 其他依赖
-]
-```
+- `stop_worker`:停驱动线程 → 收口 driver → 状态机置 `stopped`。
+  API/CLI 同链(进程内直调 `worker_system.stop_strategy`)。
+- `restart_worker` = 停止 + start(走完整恢复收口链)。
+- `delete_worker`:**红线**——先人工校验持仓/引擎余额至 0,再删;删除会一并清理
+  worker_log、订单、`worker_sync_cursor` 等归属数据,不可逆。
 
-安装步骤:
-
-```bash
-cd backend
-
-# 使用 uv 安装依赖
-uv sync
-
-# 验证安装
-uv run python -c "import trading_engine; print(trading_engine.__version__)"
-```
-
-#### 其他依赖
-
-| 依赖包 | 用途 | 版本 |
-|--------|------|------|
-| pyzmq | 进程间通信 | >=27.1.0 |
-| psutil | 系统监控 | >=7.1.3 |
-| uvicorn | ASGI 服务器 | >=0.38.0 |
-| fastapi | Web 框架 | >=0.121.3 |
-| aiohttp | 异步 HTTP | >=3.13.2 |
-| pandas | 数据处理 | >=2.3.3 |
-| torch | 深度学习 | >=2.9.1 |
-
-### 2. 配置准备
-
-#### 2.1 环境变量配置
-
-创建 `.env` 文件:
-
-```bash
-# 后端服务配置
-HOST=0.0.0.0
-PORT=8000
-LOG_LEVEL=info
-
-# 数据库配置
-DATABASE_URL=postgresql://user:password@localhost:5432/quantcell
-
-# Redis 配置（如使用）
-REDIS_URL=redis://localhost:6379/0
-
-# Binance API 配置（测试网）
-BINANCE_TESTNET_API_KEY=your_testnet_api_key
-BINANCE_TESTNET_API_SECRET=your_testnet_api_secret
-
-# Binance API 配置（生产环境）
-BINANCE_API_KEY=your_live_api_key
-BINANCE_API_SECRET=your_live_api_secret
-
-# 交易引擎配置
-TRADING_ENGINE_ID=QUANTCELL-001
-TRADING_ENVIRONMENT=SANDBOX
-
-# Worker 通信配置
-WORKER_COMM_HOST=127.0.0.1
-WORKER_DATA_PORT=5555
-WORKER_CONTROL_PORT=5556
-WORKER_STATUS_PORT=5557
-```
-
-#### 2.2 交易引擎配置文件
-
-创建 `config/trading.yaml`:
-
-```yaml
-# 交易引擎全局配置
-trader_id: "QUANTCELL-001"
-environment: "SANDBOX"  # 或 "LIVE"
-
-# 数据引擎配置
-data_engine:
-  time_bars_enabled: true
-  time_bars_interval: 60
-  time_bars_timestamp_on_close: true
-
-# 风险引擎配置
-risk_engine:
-  max_order_rate: [100, 60]  # 60秒内最多100个订单
-  max_notional_per_order:
-    BTCUSDT.BINANCE: 100000.0
-    ETHUSDT.BINANCE: 50000.0
-
-# 执行引擎配置
-exec_engine:
-  reconciliation: true
-  reconciliation_lookback_mins: 1440
-
-# 数据客户端配置
-data_clients:
-  binance:
-    api_key: ${BINANCE_TESTNET_API_KEY}
-    api_secret: ${BINANCE_TESTNET_API_SECRET}
-    testnet: true
-    use_usdt_margin: true
-
-# 执行客户端配置
-exec_clients:
-  binance:
-    api_key: ${BINANCE_TESTNET_API_KEY}
-    api_secret: ${BINANCE_TESTNET_API_SECRET}
-    testnet: true
-    use_usdt_margin: true
-```
-
-#### 2.3 策略目录准备
-
-```bash
-# 创建策略目录
-mkdir -p backend/strategies
-
-# 确保策略文件存在
-ls backend/strategies/
-# 输出示例:
-# sma_cross.py
-# bollinger_bands.py
-# custom_strategy.py
-```
-
-### 3. 启动 Worker
-
-#### 3.1 启动后端服务
-
-```bash
-cd backend
-
-# 开发模式启动
-uvicorn main:app --host 0.0.0.0 --port 8000 --reload
-
-# 生产模式启动
-uvicorn main:app --host 0.0.0.0 --port 8000 --workers 4
-```
-
-#### 3.2 通过 API 启动 Worker
-
-```python
-import asyncio
-import httpx
-
-async def start_worker():
-    async with httpx.AsyncClient() as client:
-        # 启动 Worker
-        response = await client.post(
-            "http://localhost:8000/api/workers/trading/start",
-            json={
-                "strategy_path": "backend/strategies/sma_cross.py",
-                "config": {
-                    "symbols": ["BTCUSDT"],
-                    "bar_type": "1-HOUR",
-                    "trading": {
-                        "trader_id": "QUANTCELL-001",
-                        "environment": "SANDBOX",
-                    }
-                }
-            }
-        )
-        result = response.json()
-        print(f"Worker ID: {result['worker_id']}")
-        return result['worker_id']
-
-asyncio.run(start_worker())
-```
-
-#### 3.3 编程方式启动 Worker
-
-```python
-import asyncio
-from worker.manager import TradingNodeWorkerManager
-from worker.config import build_binance_config
-
-async def main():
-    # 创建管理器
-    manager = TradingNodeWorkerManager(
-        max_workers=5,
-        enable_monitoring=True,
-    )
-
-    # 启动管理器
-    await manager.start()
-
-    # 构建交易所配置
-    binance_config = build_binance_config(
-        api_key="your_api_key",
-        api_secret="your_api_secret",
-        testnet=True,
-    )
-
-    # 启动 Worker
-    worker_id = await manager.start_trading_worker(
-        strategy_path="backend/strategies/sma_cross.py",
-        config={
-            "symbols": ["BTCUSDT"],
-            "trading": {
-                "trader_id": "QUANTCELL-001",
-                "environment": "SANDBOX",
-                "data_clients": {"binance": binance_config},
-                "exec_clients": {"binance": binance_config},
-            },
-        },
-    )
-
-    print(f"Worker 启动成功: {worker_id}")
-
-    # 保持运行
-    try:
-        while True:
-            await asyncio.sleep(1)
-    except KeyboardInterrupt:
-        await manager.stop_trading_worker(worker_id)
-        await manager.stop()
-
-if __name__ == "__main__":
-    asyncio.run(main())
-```
+进程级退出:`core/lifespan.py` 的优雅停机三阶段(排空 → 停服务 → 清理),
+每阶段预算受 `ShutdownConfig` 控制(`worker.shutdown.use_config_timeouts` 开关,
+默认开);watchdog 超时则强杀配置项由 `uvicorn_graceful_timeout` 收口,退出审计
+见 `shutdown_report`。
 
 ---
 
-## 配置指南
+## 3. 驱动线程:监督循环 + 单轮 tick
 
-### TradingNodeConfig 配置
+实盘驱动线程(每 Worker 一条)结构:
 
-**文件位置**: `backend/worker/config.py`
+1. **监督层**:单轮失败先经轮内快速重试(connect 幂等),轮级退避重跑;
+   累计连续失败触及熔断(长退避)则终态 `error`,交人工。
+2. **单轮**:`connect → resume/start → setup → tick 循环(1s)`。
+3. **tick 节拍序**(节拍 1s,coin-modify 前置换):
 
-```python
-from worker.config import build_trading_config
-
-config = build_trading_config({
-    # 交易者ID，格式为 "NAME-ID"
-    "trader_id": "QUANTCELL-001",
-
-    # 运行环境: LIVE 或 SANDBOX
-    "environment": "SANDBOX",
-
-    # 数据引擎配置
-    "data_engine": {
-        "time_bars_enabled": True,
-        "time_bars_interval": 60,
-        "time_bars_timestamp_on_close": True,
-    },
-
-    # 风险引擎配置
-    "risk_engine": {
-        "max_order_rate": (100, 60),  # 60秒内最多100个订单
-        "max_notional_per_order": {
-            "BTCUSDT.BINANCE": 100000.0,
-        },
-    },
-
-    # 执行引擎配置
-    "exec_engine": {
-        "reconciliation": True,
-        "reconciliation_lookback_mins": 1440,
-    },
-
-    # 数据客户端配置
-    "data_clients": {
-        "binance": {...}
-    },
-
-    # 执行客户端配置
-    "exec_clients": {
-        "binance": {...}
-    },
-})
+```
+执行锁(可选,P0-03) ──► trade_sync(10s) ──► 孤立成交观测 ──► 同步游标回补
+      ──(30s)──► 周期对账(默认开启) ──► 风控 PnL 回灌 ──► 风控决策 ──► 驱动内核
 ```
 
-### Binance 配置
+关键语义:
 
-#### 测试网配置
-
-```python
-from worker.config import build_binance_config
-
-binance_config = build_binance_config(
-    api_key="your_testnet_api_key",
-    api_secret="your_testnet_api_secret",
-    testnet=True,
-    use_usdt_margin=True,  # USDT 本位合约
-)
-```
-
-#### 生产环境配置
-
-```python
-from worker.config import build_binance_live_config
-
-binance_config = build_binance_live_config(
-    api_key="your_live_api_key",
-    api_secret="your_live_api_secret",
-    use_usdt_margin=True,
-)
-```
-
-#### 配置参数说明
-
-| 参数 | 类型 | 默认值 | 说明 |
-|------|------|--------|------|
-| api_key | str | 必填 | Binance API 密钥 |
-| api_secret | str | 必填 | Binance API 密钥 |
-| testnet | bool | True | 是否使用测试网 |
-| use_usdt_margin | bool | True | 是否使用 USDT 本位合约 |
-| base_url_http | str | None | 自定义 HTTP API URL |
-| base_url_ws | str | None | 自定义 WebSocket URL |
-
-### 风险引擎配置
-
-```python
-from trading_engine.live.config import LiveRiskEngineConfig
-
-risk_config = LiveRiskEngineConfig(
-    # 订单频率限制: (最大订单数, 时间窗口秒数)
-    max_order_rate=(100, 60),
-
-    # 单笔订单最大名义价值
-    max_notional_per_order={
-        "BTCUSDT.BINANCE": 100000.0,
-        "ETHUSDT.BINANCE": 50000.0,
-    },
-)
-```
+- **执行锁(`worker/execution_lock.py`,P0-03,当前默认关)**:同一
+  `(symbol, account)` 一次只允许一个驱动线程进入交易路径;`order_lease` 表行
+  `symbol:account_id` 唯一键 + TTL 30s/心跳 5s;`kill -9` 后靠 TTL 自愈换主。
+  失锁窗口内完全静默(不 tick、不回灌、不落成交)。**默认关闭意味着绝无二主
+  也绝无双进程同 symbol 并发的问题,但也放开了「同一进程内同 symbol 两 worker
+  并发下事单」的可能——启用前需逐 worker 检查 symbol 划分**,见 §9-C。
+- **风控三层**:配置源三态(DB 表行显式 `enabled=True` 赢过 `params.risk`;
+  `False` 强制停用;无行直通默认参数)。`max_position_value` 独立可配。
+  **转型核心**:日切、Daily PnL 由 `worker/risk_config.py` 的 `RiskPnlFeeder`
+  从成交和 equity 反推(daily reset 在 Python 侧跨日推进),回灌进风控上下文,
+  保证 kill-switch / 限额计算不走「DB 重放」存益路径。
+- **风控拒单去重**:同一原因的拒单日志窗口内只记一次,避免告警风暴。
 
 ---
 
-## API 文档
-
-### 主要类和方法
-
-#### TradingNodeWorkerManager
-
-```python
-class TradingNodeWorkerManager(WorkerManager):
-    """实盘交易 Worker 管理器"""
-
-    def __init__(
-        self,
-        max_workers: int = 10,
-        comm_host: str = "127.0.0.1",
-        data_port: int = 5555,
-        control_port: int = 5556,
-        status_port: int = 5557,
-        enable_monitoring: bool = True,
-    )
-
-    async def start(self) -> bool
-    """启动管理器"""
-
-    async def stop(self) -> bool
-    """停止管理器"""
-
-    async def start_trading_worker(
-        self,
-        strategy_path: str,
-        config: Dict[str, Any],
-        worker_id: Optional[str] = None,
-        exchange_config: Optional[Dict[str, Any]] = None,
-    ) -> Optional[str]
-    """启动交易 Worker"""
-
-    async def stop_trading_worker(
-        self,
-        worker_id: str,
-        timeout: float = 30.0,
-    ) -> bool
-    """停止交易 Worker"""
-
-    def get_trading_worker_status(
-        self,
-        worker_id: str,
-    ) -> Optional[Dict[str, Any]]
-    """获取 Worker 状态"""
-
-    def set_trading_config(self, config: Dict[str, Any]) -> None
-    """设置交易引擎全局配置"""
-
-    def register_exchange_adapter(
-        self,
-        exchange_name: str,
-        adapter_config: Dict[str, Any],
-    ) -> None
-    """注册交易所适配器"""
-```
-
-#### TradingStrategyAdapter
-
-```python
-class TradingStrategyAdapter(Strategy):
-    """QuantCell 策略适配器"""
-
-    def __init__(
-        self,
-        qc_strategy: QCStrategyBase,
-        config: StrategyConfig,
-    ) -> None
-
-    def on_start(self) -> None
-    """策略启动时调用"""
-
-    def on_stop(self) -> None
-    """策略停止时调用"""
-
-    def on_bar(self, bar: Bar) -> None
-    """收到 K 线数据时调用"""
-
-    def on_tick(self, tick: Union[QuoteTick, TradeTick]) -> None
-    """收到 Tick 数据时调用"""
-
-    def pause(self) -> None
-    """暂停策略执行"""
-
-    def resume(self) -> None
-    """恢复策略执行"""
-
-    def buy(
-        self,
-        instrument_id: QCInstrumentId,
-        quantity: Decimal,
-        price: Optional[Decimal] = None,
-        order_type: OrderType = OrderType.MARKET,
-        time_in_force: TimeInForce = TimeInForce.GTC,
-    ) -> None
-    """买入下单"""
-
-    def sell(
-        self,
-        instrument_id: QCInstrumentId,
-        quantity: Decimal,
-        price: Optional[Decimal] = None,
-        order_type: OrderType = OrderType.MARKET,
-        time_in_force: TimeInForce = TimeInForce.GTC,
-    ) -> None
-    """卖出下单"""
-
-    def get_stats(self) -> Dict[str, Any]
-    """获取适配器统计信息"""
-```
-
-#### EventHandler
-
-```python
-class EventHandler(Actor):
-    """交易事件处理器"""
-
-    def __init__(
-        self,
-        worker_id: str,
-        comm_client: Any,
-        buffer_config: Optional[EventBufferConfig] = None,
-    )
-
-    def on_start(self) -> None
-    """Actor 启动时调用"""
-
-    def on_stop(self) -> None
-    """Actor 停止时调用"""
-
-    def on_order_event(self, event: OrderEvent) -> None
-    """处理订单状态变更事件"""
-
-    def on_fill_event(self, event: OrderFilled) -> None
-    """处理成交事件"""
-
-    def on_position_event(self, event: PositionEvent) -> None
-    """处理持仓变更事件"""
-
-    async def send_event(
-        self,
-        event_type: str,
-        event_data: Dict[str, Any],
-    ) -> bool
-    """发送单个事件到主进程"""
-
-    async def batch_send_events(
-        self,
-        events: List[Dict[str, Any]],
-    ) -> bool
-    """批量发送事件到主进程"""
-
-    def get_event_stats(self) -> Dict[str, int]
-    """获取事件统计信息"""
-```
-
-### 数据转换函数
-
-```python
-# K线数据转换
-from strategy.trading_adapter import convert_bar_to_qc
-
-qc_bar = convert_bar_to_qc(trading_bar)
-
-# Tick 数据转换
-from strategy.trading_adapter import convert_tick_to_qc
-
-qc_tick = convert_tick_to_qc(trading_tick)
-
-# 订单转换
-from strategy.trading_adapter import convert_order_to_trading
-
-trading_order = convert_order_to_trading(qc_order)
-
-# 持仓转换
-from strategy.trading_adapter import convert_position_to_qc
-
-qc_position = convert_position_to_qc(trading_position)
-```
-
-### 使用示例
-
-#### 完整启动流程
-
-```python
-import asyncio
-from worker.manager import TradingNodeWorkerManager
-from worker.config import build_binance_config, build_trading_config
-
-async def main():
-    # 1. 创建管理器
-    manager = TradingNodeWorkerManager(
-        max_workers=5,
-        enable_monitoring=True,
-    )
-
-    # 2. 启动管理器
-    await manager.start()
-
-    # 3. 构建交易所配置
-    binance_config = build_binance_config(
-        api_key="your_api_key",
-        api_secret="your_api_secret",
-        testnet=True,
-    )
-
-    # 4. 启动 Worker
-    worker_id = await manager.start_trading_worker(
-        strategy_path="backend/strategies/sma_cross.py",
-        config={
-            "symbols": ["BTCUSDT"],
-            "trading": {
-                "trader_id": "QUANTCELL-001",
-                "environment": "SANDBOX",
-                "data_clients": {"binance": binance_config},
-                "exec_clients": {"binance": binance_config},
-            },
-        },
-    )
-
-    print(f"Worker 启动成功: {worker_id}")
-
-    # 5. 获取状态
-    status = manager.get_trading_worker_status(worker_id)
-    print(f"Worker 状态: {status}")
-
-    # 6. 运行一段时间后停止
-    await asyncio.sleep(60)
-
-    await manager.stop_trading_worker(worker_id)
-    await manager.stop()
-
-if __name__ == "__main__":
-    asyncio.run(main())
-```
-
-#### 策略适配示例
-
-```python
-from strategy.core.strategy import StrategyBase, StrategyConfig
-from strategy.trading_adapter import TradingStrategyAdapter
-from trading_engine.config import StrategyConfig as TradingStrategyConfig
-
-class MyQuantCellStrategy(StrategyBase):
-    """自定义 QuantCell 策略"""
-
-    def on_start(self):
-        print("策略启动")
-
-    def on_stop(self):
-        print("策略停止")
-
-    def on_bar(self, bar):
-        print(f"收到 K 线: {bar.close}")
-        # 策略逻辑...
-
-# 创建 QuantCell 策略
-qc_config = StrategyConfig(
-    instrument_ids=["BTCUSDT.BINANCE"],
-    bar_types=["1-HOUR"],
-)
-qc_strategy = MyQuantCellStrategy(qc_config)
-
-# 创建适配器
-trading_config = TradingStrategyConfig(
-    instrument_id=InstrumentId.from_str("BTCUSDT.BINANCE"),
-    bar_type=BarType.from_str("BTCUSDT.BINANCE-1-HOUR-LAST-EXTERNAL"),
-)
-adapter = TradingStrategyAdapter(qc_strategy, trading_config)
-
-# 添加到 TradingNode
-trading_node.add_strategy(adapter)
-```
+## 4. 成交同步:`live_trade_sync`(资金一致性地基)
+
+`backend/worker/live_trade_sync.py` 是实盘与交易所之间的**对账口径唯一来源**:
+
+- **取数通道**:签名 REST 直连(非 WS)。secret 由 Rust 层持有,明文不出
+  `SignedBinanceAdapter`。生产数据一致性:同取同签名时的精确订单/成交记录。
+- **fill 溯源**:取回成交按交易所原生「成交明细轮询」补齐
+  (fill_id 归一为 `{market}:{SYMBOL}:{tid}`,币安 USDT-M 前缀 `binfut`,
+  testnet `bitfut`),与本地下单/触发严格执行幂等(LRU 窗口去重)。
+- **归属**:账户级拉取成交 → 锚定 `LocalSnapshot.fill_ids` / per-worker 影子账,
+  **数据隔离由 API key 决定**(单 worker 一对 API key 或按账户隔离),不依赖
+  全局轮扫盲拉。
+- **同步游标**:持久化于 `worker_sync_cursor` 表,`(worker_id, account_id)` 行。
+  同步中断时:6h 以内告警日志提醒,超过 24h 的缺口直接**截断**(丢弃跨窗口
+  拉取,断言回不出一致性,宁缺勿错;env 可调)。
+- **证据链**:除 DB 外同步落 `fill evidence` 双写(worker_log 侧),供审计回溯。
+- **时钟与代理**:交易所时间偏移由 BinanceExchange `adjustForTimeDifference`
+  兜底;签名请求遇 `-1021`(时钟跳变)自动重校准重试一次;`recvWindow` 60s;
+  请求代理支持环境级透传(`resolve_exchange_proxy_url`,键位与 K 线取数同口径)。
+  **-1021 的根因治理在宿主机 NTP,不见 §9-A。**
+
+成交归属/争议排查:入口见 `worker/routes` 下 fill/snapshot 相关调试接口
+(查询 `LocalSnapshot`/`fill evidence` 双写一致性),不在本文展开。
 
 ---
 
-## 监控配置
+## 5. 对账:三层防线
 
-### 性能指标监控
+`worker/reconciliation.py` 与 Rust 侧 `axon-worker/src/reconcile.rs`:
 
-TradingNodeWorkerManager 内置性能监控，自动收集以下指标:
+| 层 | 时机 | 内容 | 失败语义 |
+|----|------|------|----------|
+| resume 守卫 | worker 启动/恢复时 | Rust 侧 resume 对账落盘 `worker_{id}.reconcile.json`(影子账 vs 交易所)**持仓差异 / 现金差异 / 幽灵单** 三类 | 拒绝恢复,禁止自动续跑 |
+| 周期对账 | 运行期,默认 30s(`worker.reconciliation.periodic_seconds`,可设 0 关闭) | 影子账 vs 交易所**三资源**(余额/持仓/挂单)六类 break:position / missing_fills / extra_fills / ghost_orders / orphan_local / cash | 记录 + 事件化上报,不对账失败即杀(避免抖动放大事故),恢复期产出报表 |
+| 资金费/平仓专项 | 附着于周期对账 | 资金费记账与逐笔平仓盈亏明细级对账 | break 落日志,供专项修复 |
 
-| 指标类别 | 指标名称 | 说明 |
-|----------|----------|------|
-| CPU | cpu_percent | CPU 使用率 |
-| 内存 | memory_percent | 内存使用率 |
-| 内存 | memory_rss_mb | 实际使用内存 |
-| 延迟 | avg_latency_ms | 平均延迟 |
-| 延迟 | p95_latency_ms | P95 延迟 |
-| 吞吐量 | events_per_second | 每秒事件数 |
-| 交易 | orders_per_second | 每秒订单数 |
-| 错误 | error_rate | 错误率 |
-| 交易 | active_strategies | 活跃策略数 |
-| 交易 | open_positions | 持仓数量 |
+约定:
 
-获取指标示例:
+- 首个周期对账窗(约 20s)允许,连续多窗 break 不收敛时升级告警(日志
+  `WARNING` 起步)。
+- resume 被守卫拒绝时的**人工介入**是唯一合法路径(自动恢复只能处理
+  reconnect 类残留,不掩盖对账不一致,见 §7)。
+- `import_reconcile_reports` 会把 Rust 对账报告写入 `worker_logs`,前端决策
+  详情/worker 展开面板可读。
 
-```python
-# 获取 Worker 指标
-metrics = await manager.monitor.collect_metrics(worker_id)
-print(f"CPU: {metrics.cpu_percent}%")
-print(f"内存: {metrics.memory_percent}%")
-print(f"延迟: {metrics.avg_latency_ms}ms")
-```
-
-### 告警配置
-
-```python
-from worker.manager import (
-    AlertConfig,
-    AlertRule,
-    AlertSeverity,
-    AlertRuleType,
-)
-
-# 创建告警配置
-config = AlertConfig(
-    worker_id="worker_001",
-    enabled=True,
-    auto_restart_enabled=True,
-    max_restart_attempts=3,
-    restart_cooldown=60,
-    webhook_url="https://hooks.slack.com/services/...",
-    email_recipients=["admin@example.com"],
-)
-
-# 添加告警规则
-config.add_rule(AlertRule(
-    rule_type=AlertRuleType.ERROR_RATE,
-    name="high_error_rate",
-    threshold=0.1,  # 错误率超过 10%
-    duration=60,
-    severity=AlertSeverity.ERROR,
-))
-
-config.add_rule(AlertRule(
-    rule_type=AlertRuleType.MEMORY_USAGE,
-    name="high_memory_usage",
-    threshold=80.0,  # 内存使用率超过 80%
-    severity=AlertSeverity.WARNING,
-))
-
-config.add_rule(AlertRule(
-    rule_type=AlertRuleType.CPU_USAGE,
-    name="high_cpu_usage",
-    threshold=90.0,  # CPU 使用率超过 90%
-    severity=AlertSeverity.WARNING,
-))
-
-config.add_rule(AlertRule(
-    rule_type=AlertRuleType.HEARTBEAT_TIMEOUT,
-    name="heartbeat_timeout",
-    threshold=60.0,  # 心跳超时 60 秒
-    severity=AlertSeverity.CRITICAL,
-))
-
-# 设置告警配置
-manager.monitor.set_alert_config("worker_001", config)
-```
-
-### 日志配置
-
-项目使用统一的日志系统，配置位于 `backend/utils/logger.py`:
-
-```python
-# 日志级别设置
-LOG_LEVEL = "INFO"  # DEBUG, INFO, WARNING, ERROR, CRITICAL
-
-# 日志输出配置
-LOG_HANDLERS = {
-    "console": True,      # 控制台输出
-    "file": True,         # 文件输出
-    "rotation": "500 MB", # 日志轮转大小
-    "retention": "30 days", # 日志保留时间
-}
-```
-
-日志文件位置:
-
-```
-backend/logs/
-├── application.log      # 应用日志
-├── trade.log           # 交易日志
-├── strategy.log        # 策略日志
-├── system.log          # 系统日志
-└── error.log           # 错误日志
-```
-
-查看实时日志:
-
-```bash
-# 查看所有日志
-tail -f backend/logs/*.log
-
-# 查看特定 Worker 日志
-tail -f backend/logs/worker_001.log
-
-# 查看错误日志
-tail -f backend/logs/error.log
-```
+> 引擎口径雷区(与对账精度直接相关):
+> ① 币本位(`cm`)**合约乘数尚未计入名义价值/盈亏**,账务为近似;
+> ② `bookDepth`/`bookTicker` 聚合出的是 mid-price 合成价,不可撮合;
+> ③ `fundingRate` 作为 data_type 是特征列,**不是**资金费结算通道,混用双重计费。
+> 币本位正式实盘前需先消这三条(见 engine_service.py 顶部注释)。
 
 ---
 
-## 故障排除指南
-
-### 常见问题
-
-#### 1. Worker 启动失败
-
-**症状**: Worker 启动后立即退出或无法启动
-
-**排查步骤**:
-
-```bash
-# 1. 检查日志
-tail -n 100 backend/logs/error.log
-
-# 2. 检查 Python 版本
-python --version  # 应 >= 3.12
-
-# 3. 检查依赖安装
-uv run python -c "import trading_engine; print(trading_engine.__version__)"
-
-# 4. 检查策略文件是否存在
-ls -la backend/strategies/your_strategy.py
-
-# 5. 检查 API 密钥配置
-echo $BINANCE_TESTNET_API_KEY
-```
-
-**常见原因**:
-
-| 原因 | 解决方案 |
-|------|----------|
-| Python 版本过低 | 升级到 Python 3.12+ |
-| 依赖未安装 | 运行 `uv sync` |
-| 策略文件不存在 | 检查文件路径 |
-| API 密钥无效 | 检查密钥配置 |
-| 端口被占用 | 更换通信端口 |
-
-#### 2. 连接交易所失败
-
-**症状**: 无法连接 Binance 或数据无法接收
-
-**排查步骤**:
-
-```python
-# 测试网络连接
-import asyncio
-import aiohttp
-
-async def test_connection():
-    # 测试 REST API
-    async with aiohttp.ClientSession() as session:
-        async with session.get("https://testnet.binancefuture.com/fapi/v1/ping") as resp:
-            print(f"REST API 状态: {resp.status}")
-
-    # 测试 WebSocket
-    # ...
-
-asyncio.run(test_connection())
-```
-
-**解决方案**:
-
-```python
-# 检查代理设置
-import os
-os.environ["HTTP_PROXY"] = "http://proxy:port"
-os.environ["HTTPS_PROXY"] = "http://proxy:port"
-
-# 检查防火墙设置
-# 确保端口 443 (HTTPS) 和 WebSocket 端口开放
-```
-
-#### 3. 内存占用过高
-
-**症状**: Worker 进程内存持续增长
-
-**排查步骤**:
-
-```python
-# 监控内存使用
-import psutil
-
-process = psutil.Process(worker_pid)
-print(f"内存使用: {process.memory_info().rss / 1024 / 1024:.2f} MB")
-print(f"内存百分比: {process.memory_percent():.2f}%")
-```
-
-**解决方案**:
-
-```python
-# 1. 调整事件缓冲配置
-from worker.event_handler import EventBufferConfig
-
-config = EventBufferConfig(
-    buffer_size=50,      # 减小缓冲区
-    flush_interval=0.5,  # 加快刷新频率
-)
-
-# 2. 设置内存告警
-config.add_rule(AlertRule(
-    rule_type=AlertRuleType.MEMORY_USAGE,
-    name="memory_warning",
-    threshold=70.0,
-    severity=AlertSeverity.WARNING,
-))
-
-# 3. 启用自动重启
-config.auto_restart_enabled = True
-config.max_restart_attempts = 3
-```
-
-#### 4. 订单执行失败
-
-**症状**: 下单被拒绝或执行异常
-
-**排查步骤**:
-
-```python
-# 检查账户余额
-# 检查订单参数
-order = {
-    "symbol": "BTCUSDT",
-    "side": "BUY",
-    "type": "LIMIT",
-    "quantity": 0.001,
-    "price": 50000,
-}
-
-# 检查最小下单量
-# BTCUSDT 最小下单量为 0.001
-```
-
-**解决方案**:
-
-```python
-# 1. 检查风险引擎配置
-risk_config = LiveRiskEngineConfig(
-    max_order_rate=(100, 60),
-    max_notional_per_order={
-        "BTCUSDT.BINANCE": 100000.0,
-    },
-)
-
-# 2. 检查账户权限
-# 确保 API Key 有交易权限
-# 确保账户有足够保证金
-```
-
-### 调试方法
-
-#### 1. 启用调试日志
-
-```python
-# 在配置中设置日志级别
-import logging
-
-logging.basicConfig(level=logging.DEBUG)
-
-# 或在环境变量中设置
-import os
-os.environ["LOG_LEVEL"] = "DEBUG"
-```
-
-#### 2. 使用调试模式启动 Worker
-
-```python
-# 创建测试配置
-test_config = {
-    "trading": {
-        "trader_id": "QUANTCELL-TEST",
-        "environment": "SANDBOX",
-        "log_level": "DEBUG",
-    }
-}
-
-# 启动测试 Worker
-worker_id = await manager.start_trading_worker(
-    strategy_path="backend/strategies/test_strategy.py",
-    config=test_config,
-)
-```
-
-#### 3. 本地调试策略
-
-```python
-# 使用回测引擎调试
-from backtest.engines.trading_engine import TradingBacktestEngine
-
-engine = TradingBacktestEngine()
-engine.run(
-    strategy_path="backend/strategies/my_strategy.py",
-    start_date="2024-01-01",
-    end_date="2024-01-31",
-    symbols=["BTCUSDT"],
-)
-```
-
-### 错误处理
-
-#### 常见错误代码
-
-| 错误代码 | 说明 | 解决方案 |
-|----------|------|----------|
-| WORKER_INIT_ERROR | Worker 初始化失败 | 检查配置和依赖 |
-| TRADING_NODE_ERROR | TradingNode 错误 | 检查交易引擎配置 |
-| STRATEGY_LOAD_ERROR | 策略加载失败 | 检查策略文件 |
-| CONNECTION_ERROR | 连接错误 | 检查网络和 API 密钥 |
-| ORDER_ERROR | 订单错误 | 检查订单参数和余额 |
-| RISK_ERROR | 风险限制 | 调整风险引擎配置 |
-
-#### 错误处理示例
-
-```python
-import asyncio
-from worker.manager import TradingNodeWorkerManager
-
-async def safe_start_worker(manager, strategy_path, config):
-    """安全启动 Worker，带错误处理"""
-    try:
-        worker_id = await manager.start_trading_worker(
-            strategy_path=strategy_path,
-            config=config,
-        )
-
-        if worker_id is None:
-            print("Worker 启动失败")
-            return None
-
-        # 等待 Worker 就绪
-        for _ in range(30):  # 最多等待 30 秒
-            await asyncio.sleep(1)
-            status = manager.get_trading_worker_status(worker_id)
-            if status and status.get("process_alive"):
-                print(f"Worker {worker_id} 启动成功")
-                return worker_id
-
-        print("Worker 启动超时")
-        await manager.stop_trading_worker(worker_id)
-        return None
-
-    except Exception as e:
-        print(f"启动异常: {e}")
-        return None
-
-# 使用示例
-manager = TradingNodeWorkerManager()
-await manager.start()
-
-worker_id = await safe_start_worker(
-    manager,
-    "backend/strategies/sma_cross.py",
-    config={...},
-)
-```
-
-#### 优雅关闭
-
-```python
-async def graceful_shutdown(manager, worker_id, timeout=30):
-    """优雅关闭 Worker"""
-    try:
-        # 发送停止命令
-        await manager.stop_trading_worker(worker_id, timeout=timeout)
-        print(f"Worker {worker_id} 已停止")
-
-    except asyncio.TimeoutError:
-        print(f"Worker {worker_id} 停止超时，强制终止")
-        # 强制终止
-        worker = manager.get_worker(worker_id)
-        if worker and worker.is_alive():
-            worker.terminate()
-            worker.join(timeout=5)
-
-    except Exception as e:
-        print(f"关闭异常: {e}")
-```
+## 6. 风控独立面板(部署/值班须知)
+
+- 风控配置来源三态(规则详见 §3),而非环境变量堆砌。面板读写
+  `params.risk` + DB 行级覆盖,平台、策略两层全兜住。
+- 默认生效动作(principal):
+  - `max_position_value`:单标的名义上限(必配,不配 = 无限仓名义);
+  - kill-switch:Daily 盈亏阈值(Python 侧维护,跨日自动清零);
+  - 拒单去重窗口:同因告警去重。
+- 全部参数 schema 与默认值见 `backend/settings/schema.py`(env 后备)与
+  风控面板 API。
 
 ---
 
-## 生产环境部署检查清单
+## 7. 故障恢复:自动三阶段 + 熔断
 
-### 部署前检查
+`resume_auto_recovery.py`(设计文档:
+`docs/design/2026-11-28-worker-resume-auto-recovery-design.md`,P1~P8 计划):
 
-- [ ] Python 版本 >= 3.12
-- [ ] 所有依赖已安装 (`uv sync`)
-- [ ] 数据库连接正常
-- [ ] API 密钥有效且有足够权限
-- [ ] 防火墙端口已开放
-- [ ] 日志目录已创建且有写入权限
-- [ ] 策略文件已验证
+1. **触发**:驱动线程 resume 被守卫拒绝(Rust 对账不一致),或上次会话残留。
+   注意:*守卫拒绝 ≠ 直接送恢复*——交易不一致类差异(持仓/现金/幽灵单)mail
+   人工;**只有安全的 reconnect 残留**(如引擎重启前无需强制的状态)透明进入
+   自动恢复。
+2. **三阶段**:撤单(尽力清理残留挂单)→ 停机归档(写 journal 终态)→
+   fresh start adopt(新 segment 起新带,历史归属保留)。
+3. **熔断**:单 worker 24h 窗口内最多 **3 次**;超限置熔断锁并告警,必须人工
+   「复位恢复锁」(面板/接口 reset-recovery-lock)后才能再次自动恢复。
+   间隔静默期(上次恢复 → 下次)同样强制。
 
-### 部署时检查
-
-- [ ] 使用生产环境配置
-- [ ] 启用监控和告警
-- [ ] 配置自动重启
-- [ ] 设置资源限制 (CPU/内存)
-- [ ] 配置日志轮转
-
-### 部署后检查
-
-- [ ] Worker 启动成功
-- [ ] 数据连接正常
-- [ ] 订单可以正常提交
-- [ ] 事件可以正常接收
-- [ ] 监控指标正常
-- [ ] 告警可以正常触发
+值班原则:**机制运作了 ≠ 可以不看**。每次自动恢复都要在事后核对对账 break
+列表与人工校验成交是否已全部入库(fill evidence 对齐)。
 
 ---
 
-## 相关文件
+## 8. 已知边界(上线前必读)
 
-| 文件 | 说明 |
+1. **时间精度链**:内部金额路径 Decimal→Float 的精度重整,长跑对账漂移评估
+   在 1e-10 量级(评估文档 `docs/.temp/QuantCell_精度链技术债评估_20261117.md`),
+   本 RC 批次明确不改造。对账阈值设置时应显式考虑该量级兜底。
+2. **引擎口径三条**(币本位乘数 / bookDepth 合成价 / fundingRate 特征列混用),
+   见 §5 末尾;建议首版只跑 USDT-M 线性永续。币本位乘数近似(2026-12-04
+   放行)的入口现状:前端界面无 market 选择器即**无 cm 回测入口**;后端对
+   `market=cm` + 杠杆规格直接拒绝(`engine_service.py`),空杠杆规格可达但
+   仅 API/CLI 层暴露——真正修复需面值表 + 引擎乘数入账,独立立项。
+3. **resume/对账不自动 heal 非致命差异**(2026-12-04 放行):resume 守卫仅拒
+   致命三类(持仓/现金/幽灵单),拒绝即走自动恢复(撤单→归档→adopt,\S7);
+   missing_fills / extra_fills / orphan_local 守卫放行,周期对账只记录 +
+   事件上报**不自愈**,处置靠对账报表人工决策。在引擎侧做资金账自愈属
+   高风险改动,当前防线(守卫+熔断+报表)已兜住资金安全。
+4. OKX/Bybit 数据适配为 TODO(`collector/services/market_data_factory.py`
+   TODO 标记 4 处),首版适配仅 **Binance**(现货为辅)。
+5. **限速与退避**:下单内置风控层有突发速率窗治理
+   (`axon-worker risk_check`);对交易所 `RateLimited` 响应**未做 wait_ms
+   精确退避**(sink 按 retryable 退避预算重试,见 live_sink.rs ponytail 注释)。
+   密集多 worker 并发打满买单/卖单预算时,预算规划需人工排布(单 worker
+   典型形态无问题)。
+6. 声音/推送告警未内建,监控告警依赖日志(WARNING/ERROR 扫描)与
+   Prometheus 端点,哨兵需自行配置(见 §9-E)。
+
+---
+
+## 9. 上线 Checklist
+
+> 用法:由部署负责人逐项打勾存档;B/C/D 各节全部勾完才允许进入下一节。
+> 配合 `docs/testing/pages/strategy-worker.md`(L2 验证项)与
+> `docs/testing/README.md`(L1 打包协议)一起使用。
+
+### A. 环境与数据(一次性,部署机)
+
+- [ ] Python 3.15 GIL 版(`freethreaded` 不可用;uv 锁定环境,uv.lock 勿手改)
+- [ ] DB:`sqlite`(默认)数据目录落盘在带加密/备份策略的卷;`.env` 中
+      `QUANTCELL_DATA_DIR` 一次定义,后续不迁移
+- [ ] 宿主机 NTP 已校准且持续同步(`timedatectl` / chrony;-1021 根因治理)
+- [ ] 交易所 API 出网可达(直连或代理;代理键位与 K 线取数一致)
+- [ ] 桌面端打包产物 L1 验证 16/16 通过(含 `desktop/scripts/verify-sidecar.sh`)
+- [ ] **Binance API key 权限单据化**:只开「读取 + 合约交易」,**禁提币**;
+      IP 白名单(如架构允许);testnet 与主网密钥分表
+- [ ] `credentials.db`(Fernet 加密)已备份并离线存放,恢复流程演练过一次
+
+### B. 配置核对(每环境)
+
+- [ ] 运行环境 `mode=testnet` 起步,主网切换是显式动作(别靠配置继承)
+- [ ] `worker.reconciliation.periodic_enabled = true`,
+      `periodic_seconds = 30`(默认即可)
+- [ ] 执行锁 `order_lease`(P0-03)决策记录:默认关;若开,核对各 worker
+      symbol/账户唯一映射,无同 symbol 并发
+- [ ] 风控面板:每个实盘 worker 有一个 DB 行覆盖,`enabled=true` 且
+      `max_position_value` 按币种显式配置;无表行直通默认参数的情况不许出现
+- [ ] 同步游标阈值采用默认(6h 告警 / 24h 截断),修改需值班两人复核
+- [ ] 所有实盘 worker `paper`→`live` 二次确认(操作人 + 复核人两栏留痕)
+
+### C. 冒烟(testnet 必须全绿)
+
+- [ ] L2:`docs/testing/pages/strategy-worker.md` 实盘相关验证项全部通过
+      (含展开面板「累计盈亏 30d」图卡、对账事件展示)
+- [ ] paper worker 启跑 ≥ 30 分钟:tick 正常、journal 起包、断线重连演练
+      (杀网络/杀进程,重启确认 interrupted 收口 + 恢复路径)
+- [ ] live(testnet)小仓位启动:resume 守卫、周期对账 30s×5 窗 break=0,
+      截图存档
+- [ ] fill 链路:人工撮合一单 → `fill evidence` 双写一致、
+      `worker_sync_cursor` 推进、资金费记账正确
+- [ ] kill -9 演练:重启后 authorized 走自动恢复(或熔断提示),对账不破坏
+- [ ] **resume 守卫拒绝路径演练**:手工制造持仓差异后重启,确认拒绝续跑且
+      告警可见(这条必须演练,不能假设)
+- [ ] 资金费专项对账:跨一个资金费时点(UTC 0/8/16 任一)后 break=0
+
+### D. 主网准入(从 testnet 摘牌)
+
+- [ ] 主网最低仓位跑 ≥ 48h(覆盖至少 2 个资金费时点),期间周期对账 break=0
+- [ ] 主网密钥权限按 §A 单据核对(禁提币 + 白名单)
+- [ ] 风控演练:临时下调 `max_position_value` 触发拒单,恢复;kill-switch
+      触发路演一次(纸面记录)
+- [ ] 日志扫描:连续 24h 无未解释 ERROR(Prometheus/日志端点)
+- [ ] 值班表与应急联系人就位(见 §E)
+
+### E. 应急与值班
+
+- [ ] 监控:Prometheus 端点接入(核心看板:对账 break 计数、
+      trade_sync 滞后、驱动重试 streak、风控拒单计数)
+- [ ] 日志告警:WARNING/ERROR 扫描(或接入告警通道),值班须知见 §7 原则
+- [ ] **对账 break > 0 的处置路径**:立即 `stop` 涉事 worker(勿 restart)
+      → 按对账报告人工核对 → 处置完成后再人工拉起;全过程不使用自动恢复
+- [ ] 熔断/恢复锁复位流程(§7)有双人复核
+- [ ] 每日复盘节奏:窗口期(开/收盘、资金费时点)人工看一眼对账面板
+
+---
+
+## 10. 相关阅读
+
+| 文档 | 内容 |
 |------|------|
-| `backend/worker/worker_process.py` | Worker 进程实现 |
-| `backend/worker/manager.py` | Worker 管理器 |
-| `backend/worker/event_handler.py` | 事件处理器 |
-| `backend/worker/config.py` | 配置构建器 |
-| `backend/strategy/trading_adapter.py` | 策略适配器 |
-| `backend/exchange/binance/live_adapter.py` | Binance 适配器 |
-| `backend/pyproject.toml` | 依赖配置 |
+| `backend/worker/README.md` | worker 模块自述:启动九步、状态机与驱动线程拓扑 |
+| `docs/design/2026-11-28-worker-resume-auto-recovery-design.md` | 恢复机制设计(P0-P8 分层) |
+| `docs/design/2026-11-28-worker-resume-auto-recovery-plan.md` | 恢复机制落地计划(勾选状态) |
+| `docs/testing/pages/strategy-worker.md` | 策略智能体页面 L2 验证项 + 实盘历史雷区 |
+| `docs/testing/README.md` | L1 打包验证协议 |
+| `docs/zh/troubleshooting.md` | 运维通病(含 -1021 等)排查手册 |
+| axon_quant `docs` | 内核九步编排、订单生命周期、reconcile 纯函数约定 |
