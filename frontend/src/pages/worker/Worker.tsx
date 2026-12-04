@@ -36,7 +36,7 @@ import {
   ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useWorkerStore } from '../../store/workerStore';
-import { WorkerCreateModal, WorkerEditModal, WorkerLogsPanel } from '../../components/worker';
+import { WorkerCreateModal, WorkerEditModal, WorkerLogsPanel, WorkerPnlChart } from '../../components/worker';
 import StartPlanConfirm from '../../components/worker/StartPlanConfirm';
 import { triggerOptimize } from '../../api/workerApi';
 import { strategyApi } from '../../api';
@@ -127,6 +127,13 @@ const Worker = () => {
   const toggleExpand = useCallback((worker: WorkerType) => {
     setExpandedId(expandedId === worker.id ? null : worker.id);
   }, [expandedId]);
+
+  // 策略详情：跳策略管理并定位展开该策略（与回测中心「查看策略」跳转同一交互闭环）
+  const gotoStrategy = useCallback((worker: WorkerType) => {
+    const name = worker.strategy_info?.name;
+    if (!name) return;
+    navigate(`/strategy-management?focus=${encodeURIComponent(name)}`);
+  }, [navigate]);
 
   // 筛选 / 搜索 / 翻页变化 → 收起（面板与已被筛掉的行否则会失联）
   // 取原始值做依赖：pagination.current 是对象成员，eslint 的 exhaustive-deps 不把它当合法依赖
@@ -940,27 +947,19 @@ const Worker = () => {
     );
   };
 
-  // 列表操作列：详情跳转 + 就地展开 + 更多下拉（启停/重启/编辑/删除）
-  // 详情改文字按钮、展开用眼睛图标（对齐 demo：详情文字 + 眼睛就地展开），避免两个眼睛图标含义打架
+  // 列表操作列：眼睛图标进 Worker 详情页 + 更多下拉（启停/重启/编辑/删除）
+  // 就地展开只保留行点击入口（行首三角/行本体）；眼睛不再承担展开，语义固定为「查看详情」
+  // 策略档案入口在展开面板首行（对齐回测中心「查看策略」），不放操作列
   const renderListActions = (worker: WorkerType) => {
-    const isOpen = expandedId === worker.id;
     return (
       <div className="qc-row-actions" onClick={(e) => e.stopPropagation()}>
-        <Button
-          type="text"
-          size="small"
-          onClick={() => navigate(`/strategy-worker/${worker.id}`)}
-        >
-          {t('detail')}
-        </Button>
-        <Tooltip title={isOpen ? t('collapse') : t('expand')}>
+        <Tooltip title={t('detail')}>
           <Button
             type="text"
             size="small"
             icon={<EyeOutlined />}
-            aria-label={isOpen ? t('collapse') : t('expand')}
-            aria-expanded={isOpen}
-            onClick={() => toggleExpand(worker)}
+            aria-label={t('detail')}
+            onClick={() => navigate(`/strategy-worker/${worker.id}`)}
           />
         </Tooltip>
         <Dropdown
@@ -1077,17 +1076,25 @@ const Worker = () => {
             <span className="qc-mono" style={{ fontSize: 11, color: 'var(--qc-text-quaternary)' }}>#{worker.id}</span>
             {renderStatusChip(worker.status)}
           </Flex>
-          <span className="qc-mono" style={{ fontSize: 11.5, color: 'var(--qc-text-tertiary)' }}>
-            {t('total_profit')}{' '}
-            <b
-              style={{
-                fontWeight: 600,
-                color: profit > 0 ? QUANT_COLORS.positive : profit < 0 ? QUANT_COLORS.negative : 'var(--qc-text)',
-              }}
-            >
-              {profit > 0 ? '+' : ''}${profit.toFixed(2)}
-            </b>
-          </span>
+          {/* 策略档案入口：形制对齐回测中心「查看策略 →」，跳策略管理 focus 定位展开该策略 */}
+          <Flex align="center" gap={12} wrap>
+            <span className="qc-mono" style={{ fontSize: 11.5, color: 'var(--qc-text-tertiary)' }}>
+              {t('total_profit')}{' '}
+              <b
+                style={{
+                  fontWeight: 600,
+                  color: profit > 0 ? QUANT_COLORS.positive : profit < 0 ? QUANT_COLORS.negative : 'var(--qc-text)',
+                }}
+              >
+                {profit > 0 ? '+' : ''}${profit.toFixed(2)}
+              </b>
+            </span>
+            {worker.strategy_info?.name && (
+              <Button size="small" onClick={() => gotoStrategy(worker)}>
+                {t('sm_detail_title')} →
+              </Button>
+            )}
+          </Flex>
         </Flex>
 
         <div
@@ -1108,6 +1115,9 @@ const Worker = () => {
           {worker.started_at ? kv(t('worker_started_at'), formatTimestamp(worker.started_at)) : null}
           {worker.stopped_at ? kv(t('worker_stopped_at'), formatTimestamp(worker.stopped_at)) : null}
         </div>
+
+        {/* 累计盈亏迷你图：数据源/口径与详情页总览一致（getOverview 30d），hover 有数据点提示 */}
+        <WorkerPnlChart workerId={worker.id} />
 
         {/* 价格计划摘要：固化状态 + 触发比例（无计划 / 未固化自动隐藏整段） */}
         <PlanSummaryChips workerId={worker.id} />
