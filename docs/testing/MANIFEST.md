@@ -8,7 +8,7 @@
 | `/login` | 登录注册 | `pages/login.md` | ✅ | L1+L2 | 无（守卫外；真实登录见文档 A4 条件式） |
 | `/home` | 首页看板 | `pages/home.md` | ✅ | L1 | token 注入 |
 | `/chart` | 行情图表 | `pages/chart.md` | ✅ | L1+L2 | token 注入；实时行情按需 |
-| `/strategy-worker` `/strategy-worker/:workerId` | 策略智能体/运行中策略 | `pages/strategy-worker.md` | ✅ | L1+L2 | token 注入；创建 worker 需策略库非空 |
+| `/strategy-worker` `/strategy-worker/:workerId` | 策略任务/运行中策略 | `pages/strategy-worker.md` | ✅ | L1+L2 | token 注入；创建 worker 需策略库非空 |
 | `/strategy-management` | 策略管理列表 | `pages/strategy-management.md` | ✅ | L1+L2 | token 注入 |
 | `/strategy-editor` `/strategy-editor/:strategyName` | 策略编辑器 + AI 生成 | `pages/strategy-editor.md` | ✅ | L1+L2 | token 注入 |
 | `/backtest` `/backtest/config` | 回测中心 | `pages/backtest.md` | ✅ | L1+L2 | token 注入；详情/回放需有效 backtestId |

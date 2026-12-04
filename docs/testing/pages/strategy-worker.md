@@ -1,4 +1,4 @@
-# 策略智能体（/strategy-worker、/strategy-worker/:workerId）
+# 策略任务（/strategy-worker、/strategy-worker/:workerId）
 
 ## 前置
 - 环境与 token 注入见 `../README.md` 第一节
@@ -11,7 +11,7 @@
 
 | # | 操作 | 预期（可观测信号） | 层级 |
 |---|---|---|---|
-| W1 | 直接打开 `/strategy-worker` | 页头为 §5 page-head 制式：标题「策略智能体」（16px/650）+ 副标 mono 11px 真值行「任务 N · 运行 N · 已暂停 N · 停止 N · 错误 N · 累计盈亏 $N」随列表实时口径变化（四项状态之和应等于任务数，paused 单独成档）；统计区为 §6.4 四张 `.qc-kpi`（label 11px 灰 + mono 22px/650 数字，「总盈亏」按方向染涨跌色、计数类恒中性），「总任务」卡副标同为含「已暂停」的五档口径；工具栏为 §6.6 单行（搜索框 + 状态筛选 + 右侧计数「显示 x-y / 共 z」+「刷新」与「创建Worker」30px 钮）；列表视图表头为 4 列：**名称**（行首三角 `.qc-cell-caret` + 名称 mono 截断 + 弱化 `#id` + 状态 chip + 名称格内 9px 类型徽章 rule=info「规则」/ rl=pri「RL」/ 取不到显示 `—`，同一格第二行弱化次级信息「策略名 · 交易所 · 周期」单行省略并带 title）、**累计盈亏**（mono 右对齐涨跌色，0 中性）、**运行时长**（mono 弱文本）、**操作**（「详情」文字钮 + 眼睛图标「就地展开」+「更多」下拉）；独立的「类型」「交易所」「周期」列已移除；空表显示 `.qc-empty` 空态；`GET /api/v1/workers` 返回 200；URL 保持 `/strategy-worker`（不被踢回 `/login`） | L1 |
+| W1 | 直接打开 `/strategy-worker` | 页头为 §5 page-head 制式：标题「策略任务」（16px/650）+ 副标 mono 11px 真值行「任务 N · 运行 N · 已暂停 N · 停止 N · 错误 N · 累计盈亏 $N」随列表实时口径变化（四项状态之和应等于任务数，paused 单独成档）；统计区为 §6.4 四张 `.qc-kpi`（label 11px 灰 + mono 22px/650 数字，「总盈亏」按方向染涨跌色、计数类恒中性），「总任务」卡副标同为含「已暂停」的五档口径；工具栏为 §6.6 单行（搜索框 + 状态筛选 + 右侧计数「显示 x-y / 共 z」+「刷新」与「创建Worker」30px 钮）；列表视图表头为 4 列：**名称**（行首三角 `.qc-cell-caret` + 名称 mono 截断 + 弱化 `#id` + 状态 chip + 名称格内 9px 类型徽章 rule=info「规则」/ rl=pri「RL」/ 取不到显示 `—`，同一格第二行弱化次级信息「策略名 · 交易所 · 周期」单行省略并带 title）、**累计盈亏**（mono 右对齐涨跌色，0 中性）、**运行时长**（mono 弱文本）、**操作**（「详情」文字钮 + 眼睛图标「就地展开」+「更多」下拉）；独立的「类型」「交易所」「周期」列已移除；空表显示 `.qc-empty` 空态；`GET /api/v1/workers` 返回 200；URL 保持 `/strategy-worker`（不被踢回 `/login`） | L1 |
 | W2 | 在列表点某行操作列的「详情」文字钮（卡片视图是文字按钮「详情」） | URL 变为 `/strategy-worker/<id>`；页头为 PageContainer 详情制式：返回箭头 + worker 名称标题 + 副标 mono「#ID · 交易对 · 交易所」+ 右侧状态 chip 与「分享」「归档重锚」两个 30px 钮；标题下有一条 `.qc-strip` 事实条（周期/交易模式/累计盈亏/初始资金/杠杆/下单方式 + 最右「最后更新于 …」）；页签「总览」「交易」「决策」「风控」「参数」「日志」六个齐全（§6.8 下划线式，无边框无底色）；`GET /api/v1/workers/<id>` 返回 200。注：操作列的眼睛图标是「就地展开」，不跳转 | L1 |
 | W3 | 点「创建Worker」 | 弹窗标题「创建Worker」，分区「基本信息」「交易配置」可见；**「策略」在左、「Worker名称」在右（位置互换）**；名称非必填——选策略后自动填充 `<策略名>_<4位短码>`（去掉易混淆字符），再次切换策略会重新生成不冲突名称；用户手动键入过名称后不再被覆盖；交易模式默认「本地模拟」；改名称为 `zz_test_probe_worker` + 选交易标的 → 点「创建」→ 提示「Worker创建成功」，`POST /api/v1/workers` 200，列表出现该行。另验一条：只选策略不改名称直接提交，应成功（名称兜底自动生成）。收尾删除（见前置） | L2 |
 | W3a | 在「创建Worker」弹窗点开「交易标的」下拉（编辑弹窗同项） | 上部自选组组项在前（组色圆点 + 组名 + 弱色『(自选组)』小字，圆点颜色与数据管理页该组自定义色一致，不再用固定警示色星标图标）、下部裸标的后；搜索输入组名或 symbol 均能过滤；选组提交创建后，worker 详情页「交易对」事实条/参数页签显示组内全部货币对（`pool_` 前缀在提交时展开） | L2 |
@@ -61,6 +61,73 @@
 | W40 | 点某运行中 worker 的「重启」（下拉菜单 / 卡片按钮 / 展开面板按钮） | 转圈只出现在**该 worker 自己的重启按钮**上（行级 `submittingWorkerIds`），整页无加载遮罩——其余行的「详情/展开/重启」在整个重启期间均可正常点击；W29 同步回归：展开面板内启停/重启钮也是行级 loading；重启后约 3 秒静默刷新一次，该行状态 tag 按 stopping→starting→(running/error) 流转，其余行数据仅正常例行更新 | L2 |
 | W41 | 多 worker 共享 testnet 账户的数据隔离（P0-03，2026-11-29）：至少两个同账户 live/testnet worker 各产生过成交，逐个打开详情页「交易」tab | 每个页签只显示该 worker 自己的数据——①「历史成交」= 仅本 worker 引擎成交（写入侧 `LiveTradeSync.sync_once` 按影子账本 `fill_ids` 锚点过滤，共享账户里他人/无法归属的成交不落库，日志可见「归属他人/无法归属跳过」计数）；②「仓位」= 仅本 worker 影子账本净值，账户级仓位（Rust 签名直连 get_positions）里其他 worker 的仓位不得出现（如他人 1.217 ETH 而影子账本 0）；③ 对照口径：账户级 myTrades 总笔数 > 各 worker 页面成交之和（差额=未归属笔数，不再被张冠李戴） | L2 |
 
+## 策略事件回调与受控簿回放（无独立页面）
+
+该能力通过 worker 的策略参数启用，前端没有新增开关；验证时使用实现了 `on_quote` / `on_trade` / `on_order` / `on_fill` 的测试策略，并在回调内记录事件与 `ctx`。
+
+- [ ] **默认关闭**：不配置 `enable_event_callbacks` 或将其设为 `false` 时，原有 `on_bar`、成交落库、持仓和 snapshot 行为不变，不收到行情/订单/成交事件。
+- [ ] **行情与上下文**：设 `enable_event_callbacks=true` 并启动 paper worker；有实时簿或回放簿时，`on_quote` 收到 `symbol`、`timestamp_ns`、`book.bids/asks`，`ctx.instrument` 与事件品种一致，`ctx.books` / `ctx.last_price` / `ctx.positions` / `ctx.account_equity`（Rust `equity` 映射）为只读快照；多标的时 ETH 事件不能广播给只注册 BTC 的策略实例。
+- [ ] **成交只通知一次**：触发目标调仓或显式市价单后，`on_fill` 收到 `price`、`quantity`、`side`、`fill_id` 和订单号；同一 `fill_id` 不因后续 `tick()`、`run()` 或成交落库轮询重复出现。`on_order=submitted` 不保证存在：内部 Submit / bar 末目标调仓可能直接进撮合与账务，不能把缺少 Submitted 误判为成交丢失。
+- [ ] **异常隔离**：让回调抛出一次异常，driver 不退出，后续行情仍能进入；Python 异常不得穿透 Rust 主循环。回调返回值会被忽略，本阶段不支持在回调内下单。
+- [ ] **受控回放路径**：把符合 axon book JSONL 格式的文件放入 `get_book_data_dir()` 指向的目录（桌面/数据目录模式为 `<data_dir>/books`，开发态为 `backend/data/books`），配置 `book_replay_path=<相对路径>`、`book_replay_rows_per_tick=<非负整数>`、`book_replay_tick_interval_ms=<正整数>`，并同时开启事件。启动后按行收到 quote；`rows_per_tick=0` 时暂停推进（该值仅在启动时读取，需以正数配置重启后继续，不支持运行中动态修改）。文件不存在、绝对路径或 `..`/符号链接解析后越界应在启动前报错；只配 `book_replay_path` 却未开事件也必须拒绝。
+- [ ] **回放不放大 REST 落库节拍**：两次收市 K 线轮询之间 driver 可高频 `tick()`，但 K 线拉取、成交落库和 snapshot 推送仍按原 bar 轮次执行。JSONL 耗尽后的行为以 Rust 回放器为准，不把它当作实时行情或 tick 级历史回测。
+- [ ] **live 边界**：testnet 外部订单/成交回报按内核订单号归因；未实际连接 testnet WS 前，不得把该项记为已验证。未知品种或无法确认归属的订单/成交不应猜测后广播。
+
+### 实时 gateway 簿与逐笔（无 API Key，paper）
+
+该模式只用于规则/LLM paper worker，RL paper 暂未接入。worker 的公共 `params` 配置：
+
+```json
+{
+  "enable_event_callbacks": true,
+  "book_gateway_enabled": true,
+  "book_gateway_tick_interval_ms": 50
+}
+```
+
+- [ ] **无 Key 启动**：不要配置 `credentials_account`，并清空/不设置该交易所的 testnet Key；保持 `book_gateway_enabled=true`、`enable_event_callbacks=true`，以 `binance` + 合约/paper 启动。启动日志出现 `gateway_books=True, bar_source=REST`，不需要 `/fapi/v1/listenKey`，策略进入 running。若要求 Key、报鉴权错误或 worker 启动失败，记为不通过。
+- [ ] **真实 quote/trade**：保持 worker 运行，`on_quote` 收到非空 BTC 盘口（`bids/asks`、sequence/timestamp），`on_trade` 收到真实逐笔价格/数量；`ctx.books`、`ctx.last_price` 有对应 `BTC/USDT` 数据。多标的时只注册 BTC 的实例不得收到 ETH 事件。
+- [ ] **REST 是唯一 K 线来源**：观察同一根已收市 K 线只触发一次 `on_bar`/决策；gateway 不订阅/不处理 WS Kline，也不触发 WS 缺口补灌。两轮 REST 之间日志不出现按 50ms 放大的 K 线 REST 拉取、成交落库或 snapshot 请求；`driver.tick()` 只推进行情与簿。
+- [ ] **失败与簿降级**：断开网络或使用不可达代理时，初始连接失败应使 worker 进入 error 并显示原因；单个品种 `subscribe_book` 失败只告警，不得阻断其他品种的 trade/bar，也不得给失败品种伪造空盘口为有效快照。恢复网络后的重连行为按现有监督日志记录，不把“进程仍在”当作行情已恢复。
+- [ ] **停止清理**：停止 worker 后线程退出，driver shutdown 断开行情 WS/簿任务，不再出现该 worker 的行情回调或重连日志；重复停止不应抛错。
+- [ ] **互斥与默认兼容**：`book_gateway_enabled` 未配置时走原 feed_bar 路径且不调用 connect；与 `book_replay_path` 或 `book_recording_path` 同配、未开事件开关、非 binance 均应在启动前报可读错误。QuantCell 不开放录制路径，即使传入 `book_recording_path` 也不得创建文件。
+- [ ] **真网记录口径**：若当前环境无法访问 testnet 公共 WS，本项记为「blocked（网络/代理）」，不能用 mock 测试或 ignored 测试的 `0 passed` 代替真实 quote/trade 验收。报告记录启动时间、worker id、品种、quote/trade 计数、最后事件时间、REST bar 次数和停止清理结果，不记录任何 Key/Secret。
+
+### 真实 testnet WS 验证（会真实下单，仅用专用合约测试网账户）
+
+当前可直接执行的是 axon_quant 的 Rust 真网冒烟，它验证真实 depth/trade 推流、user data stream 撤单/成交回报与内核归因。**QuantCell 的 testnet `LiveDriver` 装配尚未透传 `enable_events`，因此不能通过给 QuantCell worker 配置 `enable_event_callbacks=true` 来宣称 live 事件已接通**；该项在接通前记为「阻塞/未验证」，不是「通过」。
+
+前置与安全要求：
+
+1. 使用独立的 **Binance USDⓈ-M 合约 testnet** API Key/Secret（`testnet.binancefuture.com`），不能用现货 `testnet.binance.vision` 凭证，也不要使用存有真实资金的主网 Key。
+2. 账户允许合约交易；测试会把持仓模式切成**单向持仓**，撤销该账户的遗留挂单、平掉遗留持仓，并开/平固定 **0.001 BTCUSDT**。不要与其他正在运行的 testnet worker 共用账户，避免互相撤单/平仓或污染持仓归因。
+3. 确认网络可访问 REST `testnet.binancefuture.com` 与 WS `fstream.binancefuture.com`；需要代理时在 shell 的 `HTTPS_PROXY` / `ALL_PROXY` 中配置（该测试自身的 `testnet_config` 不读取 QuantCell 系统代理设置）。先校准本机时钟，签名请求持续 `-1021` 时不要继续重试下单。
+4. 在 axon_quant 仓库执行，凭证只放环境变量，不写入命令历史文件、源码或文档：
+
+```bash
+cd /Volumes/ExtDisk/workspace/quant/axon_quant
+read -s "BINANCE_API_KEY?testnet API Key: " && export BINANCE_API_KEY
+read -s "BINANCE_API_SECRET?testnet API Secret: " && export BINANCE_API_SECRET
+CARGO_TARGET_DIR=target cargo test -p axon-worker --test testnet_smoke \
+  testnet_book_and_strategy_callbacks \
+  -- --ignored --exact --nocapture --test-threads=1
+```
+
+执行与判定：
+
+- [ ] 连接与行情：日志出现「合约 testnet 已连接」或等价成功信息；30 秒内拿到非空完整盘口，随后 `quote > 0`、`trade > 0`。`on_quote` 时 `ctx.books` 含同一 BTC 品种，盘口买价/卖价与 testnet 行情量级一致。
+- [ ] 撤单订单回报：测试提交远离盘口的限价买单，先通过 REST 确认订单为 `NEW`，再**故意用 REST 撤单**；WS 终态回报驱动 OMS 进入 `Cancelled`，并出现 `on_order`，而不是仅由测试本地合成撤单事件。记录 `order_id`、状态和事件时间。
+- [ ] 市价成交回报：市价买入 0.001 BTCUSDT 后，OMS 累计成交量达到 0.001；出现至少一条 `on_fill`，事件含 `price`、`quantity`、订单号和品种。允许部分成交产生多条事件，**不能要求第一条的数量/持仓立即等于 0.001**；最后一次成交回调后的 `ctx.positions` 应累计到约 0.001 BTC。
+- [ ] 账户归因与去重：`strategy_positions` 与 `/fapi/v2/positionRisk` 的 `positionAmt` 一致；同一交易所 `trade_id` / 内核订单号不重复广播。外部 live Fill 不写 paper 的 `fills_detail`，因此不得同时出现一条相同成交的账务补偿回调。
+- [ ] 收尾：测试市价平仓并确认 `positionAmt=0`、无遗留挂单。若断言失败或进程中断，立即在 testnet 网页/API 检查并手动撤销全部挂单、平仓；测试的 Drop 清理只覆盖部分 panic 路径，清理失败会打印警告，不能假定它一定完成。
+- [ ] 网络失败归类：连接超时、WS 握手失败或 `-1021` 属于环境/链路失败，应记为「未通过（外部依赖）」并保留错误，不能把 ignored 测试的 `0 passed` 当成验证成功。
+
+补充边界：
+
+- 该 Rust 用例直接实现 `StrategyHost`，**不经过 Python `PythonEventHost` / `RustStrategyAdapter`**。Python 事件 dict、异常隔离和 QuantCell ctx 映射目前由 paper 真实扩展链路覆盖；testnet 的 Python 投影仍需另做一次 `PyLiveDriver` 真网演练（或新增自动化用例）后才能勾选。
+- 若要验证 QuantCell 页面上的 live 成交落库与多 worker 隔离，可在 live 事件开关接通后按 W41 同口径检查「历史成交」、`fill_ids` 归属和共享账户跳过计数；当前不得用页面有成交反推策略 `on_fill` 已收到事件。
+- 验证报告应记录：执行时间、commit、命令、testnet 环境、quote/trade/order/fill 计数、订单号/trade_id（脱敏）、最终持仓与清理结果；不要记录 API Key/Secret。
+
 ## Resume 自动恢复（以交易所为准）
 
 - [ ] 开关验证：`worker.resume_auto_recovery.enabled` 置 false（系统配置表）→ 制造切换为 error 的 live worker（如改端口/断网启动）→ worker 落「实盘连接/恢复失败」错误，行为与旧版本一致，不触发归档
@@ -82,6 +149,7 @@ connect 秒级快速重试（3 次，5s/10s 退避）→ 上层慢退避重跑�
 
 ## 历史雷区
 
+- **目标调仓/显式 Submit 的即时成交不会重新进入 `Event::Fill` 队列**：它们由 `BacktestSink` 直接撮合，只写 `fills_detail`；只监听内核事件队列会漏掉 `on_fill`。现由内核账务成交游标增量补发，游标先推进再回调，重演期只推进不通知，EOD 强平也不补发策略回调。改这条链路时必须同时验证目标调仓、显式 Submit 和重复 `tick()` 的 fill ID 去重；`FillRecord.taker_side` 是实际提交方向，不要拿交易所逐笔主动方方向替换。
 - **列表行收起后 `.ant-table-expanded-row` 隐藏节点不卸载（2026-12-03 确认存量行为，非 bug）**：收起后 tbody 会残留一条 `display:none` 的 expanded-row（DOM 计数不回落），切行还会累计多条隐藏面板——antd v6 rc-motion 的 motion-first 固有实现（收起仅隐藏不卸载），旧代码同样如此（git stash 对照已证实），视觉与 aria-expanded 语义均正常、console 无错。做 DOM 断言时必须过滤 `display:none` 的 expanded-row，别把隐藏节点计数当幽灵面板 bug 上报
 - **live 成交落库轮询连续 -1021 / 首启拉不到 exchangeInfo（2026-12-01 修）**：worker 启动后 `live 成交落库轮询失败` 反复报 Binance `-1021 Timestamp outside of recvWindow`（请求 URL 里的 timestamp 与日志时间差 -12min/+4.4h/-18min 震荡 → 宿主机时钟被跳变式修改，睡眠唤醒/NTP 步进；本地时钟偏差超出 recvWindow 后所有签名请求全挂，`adjustForTimeDifference` 只对齐 load_markets 一次，长跑中时钟再校正反留反向偏差）。三层修复：① `BinanceExchange` ccxt options 开 `adjustForTimeDifference`（loads 市场时校准 timeDifference）；② `LiveTradeSync` 用 `_signed_call` 包住 `fetch_my_trades`/`fetch_positions` 两处签名调用，捕 `-1021` 后 `load_time_difference()` 重校准再重试一次（只重试一次，不吞其他错误码——ccxt 对 -1021 异常类型不统一，按错误码匹配）；③ 该实例 recvWindow 放宽到 60s（切签名 timestamp 在本地生成，慢速代理链路下签名到抵达可超 10s）。**同场雷**：`LiveTradeSync` 构造 `BinanceExchange` 不带 proxy_url，是国内网络直连交易所首启拉 exchangeInfo 即被重置的根因，现经 `resolve_exchange_proxy_url` 读系统交易所代理设置（键位与 kline_factory 同口径）。验证：`tests/unit/worker/test_live_trade_sync.py` 三个 `-1021` 用例；机器时钟跳变的根因在宿主机侧（保持自动对时开启），代码层只做自愈不掉队- **共享 testnet 账户下的跨 worker 脏数据（2026-11-29 修，P0-03）**：`LiveTradeSync` 原本把账户级 `fetch_my_trades` 全部成交以 `worker_id=self.worker_id` 落库、`fetch_positions` 账户级仓位直接落行——同 API key 下多 worker 互相张冠李戴（worker 9 页面 273 条成交全是 worker 3/10 的，仓位 1.217 ETH 也是别人的）。现写入侧统一以引擎影子账本（driver.snapshot）为归属锚点：成交按 `fill_ids`（Rust 归一 `binfut:{SYM}:{trade_id}`，与 ccxt trade id 同源）过滤、仓位以 positions 净额为权威（fetch_positions 降级为富化列）；影子账本拿不到时保守跳过（None=宁漏勿脏）。注意存量数据不会自愈：修复只管新写入，历史脏行要手工清理（本例已备份 /tmp/worker9_dirty_backup_20261129_131125.json 后清空 worker 9 的 trades/orders/positions）。**改 sync 逻辑时别把 skip 分支的游标推进会去掉**，否则每轮空转重拉同一批
 - **worker_8 意外停机根因链与根治（2026-11-29 修）**：现场 = 行情 WS 假活下 Rust `connect_wss` 无握手超时（SYN 黑洞挂死），user stream 看门狗 30s 击落后 Python 侧**一次 connect 失败即线程退出的规则终止**，worker 直接停机无人重启。三层修复：① Rust 层 `connect_wss` 15s 握手超时 + 行情 stream ready 门（20s fail-fast，`MARKET_STREAM_READY_TIMEOUT`）+ 重连超限不再放弃（升级日志，binance/okx 同步）；② Python 层 `_driver_live_thread_main` 改监督循环（快速重试 → 慢退避自愈 → 连败 5 轮熔断落 error），journal 归档路径与 resume 守卫语义不变；③ 监护线程 10s 兜底扫描死驱动线程。改监督循环时注意熔断计数与 auto-recover 交互：守卫拒绝（账务处置）不计连败，别把恢复路径的拒绝误当网络故障
