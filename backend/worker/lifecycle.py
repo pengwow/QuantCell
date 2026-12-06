@@ -22,6 +22,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
+from instrument_ids import to_raw_symbol
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -33,8 +34,8 @@ class WorkerLifecycleConfig:
 
     worker_id: int
     strategy_type: str = "rule"  # rule / rl
-    # 品种配置(默认 BTCUSDT 15min)
-    symbol: str = "BTCUSDT"
+    # 策略/回测身份使用完整 ID；行情加载和 RL 配置在边界转 raw symbol。
+    instrument_id: str = ""
     interval: str = "15m"
     candle_type: str = "spot"
     # 优化参数
@@ -165,11 +166,11 @@ class WorkerLifecycle:
         return self._should_retrain(metrics)
 
     @staticmethod
-    def _load_market_data(symbol: str = "BTCUSDT", interval: str = "15min"):
-        """加载本地K线数据（统一走 BacktestDataProvider，替代旧 rl.service 的下发逻辑）。"""
+    def _load_market_data(symbol: str = "BTCUSDT", interval: str = "1h", candle_type: str = "spot"):
+        """加载本地K线数据；调用方传 raw symbol，合约类别必须与 worker 一致。"""
         from backtest.data_provider import BacktestDataProvider
 
-        return BacktestDataProvider().load_klines(symbol, interval)
+        return BacktestDataProvider().load_klines(symbol, interval, candle_type)
 
     def _run_rule_backtest(self, df, params: dict) -> dict:
         """跑一次 DualMA 规则策略回测,返回指标字典。
@@ -193,12 +194,15 @@ class WorkerLifecycle:
         strategy = DualMA(
             StrategyConfig(
                 name="dual_ma",
-                symbol=self.config.symbol,
+                instrument_id=self.config.instrument_id,
                 params={"fast": fast, "slow": slow},
             )
         )
         result = BacktestLoop(initial_cash=self.config.initial_capital).run(
-            strategy=strategy, data=df, symbol=self.config.symbol
+            strategy=strategy,
+            data=df,
+            instrument_id=self.config.instrument_id,
+            trading_mode="futures" if self.config.candle_type == "future" else "spot",
         )
         return {
             "_valid": True,
@@ -213,8 +217,10 @@ class WorkerLifecycle:
         from services.rl_service import RLService, RLTrainConfig
 
         config = RLTrainConfig(
-            symbol=self.config.symbol,
+            # RL 训练数据配置仍是交易所/数据集 raw symbol。
+            symbol=to_raw_symbol(self.config.instrument_id),
             interval=self.config.interval,
+            candle_type=self.config.candle_type,
             algorithm="ppo",
             total_timesteps=self.config.retrain_timesteps,
             model_name=f"worker_{self.config.worker_id}",
@@ -255,14 +261,16 @@ class WorkerLifecycle:
         if pool_enabled():
             trial_executor = PoolTrialExecutor(
                 {
-                    "symbol": self.config.symbol,
+                    "instrument_id": self.config.instrument_id,
                     "interval": self.config.interval,
+                    "trading_mode": "futures" if self.config.candle_type == "future" else "spot",
                     "initial_cash": self.config.initial_capital,
                     "metric": "total_pnl",
                 }
             )
         else:
-            df = self._load_market_data(self.config.symbol, self.config.interval)
+            raw_symbol = to_raw_symbol(self.config.instrument_id)
+            df = self._load_market_data(raw_symbol, self.config.interval, self.config.candle_type)
 
             def build_strategy(params: dict):
                 fast, slow = int(params["fast"]), int(params["slow"])
@@ -271,18 +279,19 @@ class WorkerLifecycle:
                 return DualMA(
                     StrategyConfig(
                         name="dual_ma",
-                        symbol=self.config.symbol,
+                        instrument_id=self.config.instrument_id,
                         params={"fast": fast, "slow": slow},
                     )
                 )
 
             objective_fn = BacktestEvaluator(
                 data=df,
-                symbol=self.config.symbol,
+                instrument_id=self.config.instrument_id,
                 build_strategy=build_strategy,
                 param_space=param_space,
                 initial_cash=self.config.initial_capital,
                 metric="total_pnl",
+                trading_mode="futures" if self.config.candle_type == "future" else "spot",
             ).evaluate
 
         result = HPORunner().optimize(
@@ -305,7 +314,12 @@ class WorkerLifecycle:
         """评估 RL 模型（使用统一 RLService 的真实回测指标）。"""
         from services.rl_service import RLService
 
-        bt = RLService().run_backtest(model_path, self.config.symbol, self.config.interval)
+        bt = RLService().run_backtest(
+            model_path,
+            self.config.instrument_id,
+            self.config.interval,
+            candle_type=self.config.candle_type,
+        )
         return {
             "pnl": bt.get("total_pnl", 0.0),
             "sharpe": bt.get("sharpe_ratio", 0.0),
@@ -321,7 +335,8 @@ class WorkerLifecycle:
         返回字段保持和 _evaluate_current/_evaluate_model 同结构,drawdown 是百分比
         (BacktestResult.max_drawdown_pct 的绝对值),和 config.max_drawdown_pct 一致。
         """
-        df = self._load_market_data(self.config.symbol, self.config.interval)
+        raw_symbol = to_raw_symbol(self.config.instrument_id)
+        df = self._load_market_data(raw_symbol, self.config.interval, self.config.candle_type)
         result = self._run_rule_backtest(df, params)
 
         if not result.get("_valid"):
@@ -356,10 +371,22 @@ if __name__ == "__main__":
         strategy_type: Annotated[str, typer.Option("--type", help="策略类型 (rule/rl)")] = "rule",
         check_hours: Annotated[int, typer.Option("--check-hours", help="检查间隔（小时）")] = 24,
     ):
-        """运行 Worker 生命周期。"""
+        """运行 Worker 生命周期；标的以数据库中的 worker 配置为准。"""
+        from database import SessionLocal
+
+        from worker.models import Worker
+
+        with SessionLocal() as db:
+            worker = db.query(Worker).filter(Worker.id == worker_id).first()
+            if worker is None:
+                raise typer.BadParameter(f"Worker {worker_id} 不存在")
+            instrument_ids = worker.get_instrument_ids()
+        if not instrument_ids:
+            raise typer.BadParameter("自选组 worker 需先展开为具体合约")
         config = WorkerLifecycleConfig(
             worker_id=worker_id,
             strategy_type=strategy_type,
+            instrument_id=instrument_ids[0],
             check_interval_hours=check_hours,
         )
         WorkerLifecycle(config).run()

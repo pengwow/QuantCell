@@ -7,7 +7,7 @@
 - 报告为单文件 HTML（PNG 图 base64 内嵌），双击即可离线打开，可浏览器打印为 PDF。
 - 图内文字统一用英文（matplotlib 不内置中文字体，跨环境渲染中文会出现豆腐块），
   中文叙述全部放在 HTML 层。
-- 归一化口径复用 BacktestService 的 staticmethod（extract_symbol_entries /
+- 归一化口径复用 BacktestService 的 staticmethod（extract_instrument_entries /
   build_portfolio_view / filter_contract_trades），保证与详情页数据一致。
 """
 
@@ -78,8 +78,8 @@ def _metrics_dict(metrics: list | None) -> dict[str, float]:
     return {m.get("key"): m.get("value") for m in (metrics or []) if isinstance(m, dict) and m.get("key")}
 
 
-def _collect_report_data(backtest_id: str, symbol: str | None) -> dict:
-    """汇总报告所需全部数据，口径对齐详情接口（组合视图/单品种分支一致）。"""
+def _collect_report_data(backtest_id: str, instrument_id: str | None) -> dict:
+    """汇总报告数据；instrument_id 使用完整统一 ID，"all" 表示组合视角。"""
     svc = BacktestService()
     meta = _load_backtest_meta(backtest_id)
 
@@ -88,25 +88,25 @@ def _collect_report_data(backtest_id: str, symbol: str | None) -> dict:
         raise ValueError(f"回测结果文件不存在: {backtest_id}")
 
     results = json_result.get("results") or {}
-    entries = svc.extract_symbol_entries(results)
+    entries = svc.extract_instrument_entries(results)
     if not entries:
         raise ValueError(f"回测结果中无品种数据: {backtest_id}")
 
     is_multi = len(entries) > 1
-    use_portfolio = is_multi and (symbol in (None, "all"))
+    use_portfolio = is_multi and (instrument_id in (None, "all"))
     if use_portfolio:
         view = svc.build_portfolio_view(results)
         metrics, trades, equity_curve = view["metrics"], view["trades"], view["equity_curve"]
-        view_symbol = "all"
+        view_instrument_id = "all"
     else:
-        entry = entries.get(symbol) if symbol else None
-        if entry is None and symbol:
-            logger.warning(f"结果中未找到品种 {symbol}，回退到第一个品种")
+        entry = entries.get(instrument_id) if instrument_id else None
+        if entry is None and instrument_id:
+            raise ValueError(f"结果中不存在 instrument_id={instrument_id}")
         if entry is None:
             entry = next(iter(entries.values()), {})
         metrics, trades = entry.get("metrics") or [], entry.get("trades") or []
         equity_curve = entry.get("equity_curve") or []
-        view_symbol = entry.get("symbol") or symbol
+        view_instrument_id = entry.get("instrument_id") or instrument_id
 
     # 仅保留 round-trip 契约成交；旧结果无契约字段时展示占位说明
     contract_trades = svc.filter_contract_trades(trades)
@@ -115,29 +115,29 @@ def _collect_report_data(backtest_id: str, symbol: str | None) -> dict:
     raw_trades_count = sum(len(e.get("trades") or []) for e in entries.values()) if use_portfolio else len(trades)
 
     # 多品种摘要：逐品种抽取贡献类指标（与品种视角前端卡片同源字段）
-    symbols_summary = [
+    instruments_summary = [
         {
-            "symbol": sym,
+            "instrument_id": instrument_id,
             **{k: _metrics_dict(e.get("metrics")).get(k) for k in ("total_return", "total_pnl", "total_trades")},
         }
-        for sym, e in entries.items()
+        for instrument_id, e in entries.items()
     ]
 
     return {
         **meta,
         "backtest_id": backtest_id,
-        "view_symbol": view_symbol,
+        "view_instrument_id": view_instrument_id,
         "is_portfolio": use_portfolio,
         "capital_mode": (meta.get("backtest_config") or {}).get("capital_mode", "per_symbol"),
         "metrics": metrics,
         "equity_curve": equity_curve,
-        "factors": (entries.get(view_symbol) or {}).get("factors") if not use_portfolio else {},
+        "factors": (entries.get(view_instrument_id) or {}).get("factors") if not use_portfolio else {},
         "trades_total": len(trades),
         "legacy_trades": raw_trades_count > 0 and not contract_trades,
         "trades_shown": contract_trades[:_TRADES_LIMIT],
         "trades_truncated": len(contract_trades) > _TRADES_LIMIT,
-        "symbols_summary": symbols_summary if is_multi else [],
-        "skipped_symbols": results.get("skipped_symbols") or {},
+        "instruments_summary": instruments_summary if is_multi else [],
+        "skipped_instrument_ids": results.get("skipped_instrument_ids") or {},
     }
 
 
@@ -238,15 +238,17 @@ def _build_env() -> Environment:
     )
 
 
-def build_config_rows(backtest_config: dict, view_symbol: str, capital_mode: str) -> list[tuple[str, str]]:
+def build_config_rows(backtest_config: dict, view_instrument_id: str, capital_mode: str) -> list[tuple[str, str]]:
     """报告「回测配置」区块的键值行（模板不感知 config 具体键名）。"""
     cfg = backtest_config or {}
-    symbols = cfg.get("symbols") or ([view_symbol] if view_symbol else [])
+    instrument_ids = cfg.get("instrument_ids") or (
+        [view_instrument_id] if view_instrument_id and view_instrument_id != "all" else []
+    )
     mode_label = {"shared": "共享资金池（单账户）", "per_symbol": "独立资金池（每品种各一份初始资金）"}.get(
         capital_mode, capital_mode or "—"
     )
     rows = [
-        ("交易品种", "、".join(symbols) or "—"),
+        ("交易标的", "、".join(instrument_ids) or "—"),
         ("K线周期", cfg.get("interval") or "—"),
         ("时间范围", f"{cfg.get('start_time') or '—'} ~ {cfg.get('end_time') or '—'}"),
         ("初始资金", cfg.get("initial_cash", "—")),
@@ -258,20 +260,20 @@ def build_config_rows(backtest_config: dict, view_symbol: str, capital_mode: str
     return rows
 
 
-def render_backtest_report(backtest_id: str, symbol: str | None = None) -> str:
-    """渲染回测报告 HTML。
-
-    Raises:
-        ValueError: 任务/结果不存在或无品种数据（路由层转 404）
-    """
-    data = _collect_report_data(backtest_id, symbol)
+def render_backtest_report(backtest_id: str, instrument_id: str | None = None) -> str:
+    """渲染回测报告 HTML；instrument_id=None/all 为组合视角。"""
+    data = _collect_report_data(backtest_id, instrument_id)
     data["config_rows"] = build_config_rows(
-        data.get("backtest_config") or {}, data["view_symbol"], data["capital_mode"]
+        data.get("backtest_config") or {}, data["view_instrument_id"], data["capital_mode"]
     )
     data["equity_img"] = _equity_chart_base64(data["equity_curve"])
     data["generated_at"] = datetime.now(UTC).isoformat(timespec="seconds")
     html = _build_env().get_template("backtest_report.html.j2").render(**data)
-    logger.info(f"回测报告渲染完成 backtest_id={backtest_id} symbol={symbol or 'all'}")
+    logger.info(
+        "回测报告渲染完成 backtest_id=%s instrument_id=%s",
+        backtest_id,
+        instrument_id or "all",
+    )
     return html
 
 

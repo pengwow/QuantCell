@@ -316,12 +316,12 @@ class StrategyService:
     def list_strategies_overview(self) -> list[dict[str, Any]]:
         """策略管理页列表聚合：策略 × worker × 最近回测（只读，不写库）。
 
-        在 /strategy/list 的每项字段上追加 kind / interval / symbols / state /
+        在 /strategy/list 的每项字段上追加 kind / interval / instrument_ids / state /
         worker_count / latest_backtest / backtest_count；/list 的既有契约不变（其他页面在用）。
 
         数据源全部取自真实表，不造字段：
           - worker：workers.strategy_name（冗余列 + 索引）分组，trading_config
-            是 JSON 文本（interval / symbols_config.symbols / trading_mode）；
+            是 JSON 文本（interval / instruments_config.instrument_ids / trading_mode）；
           - 最近回测 / 累计回测次数：与回测中心同源扫 task_*.json（见
             _backtest_task_index），total_return 取任务文件摘要，取不到就是 null；
           - 版本历史条数：strategy_versions 一次 GROUP BY 聚合（不是 N+1）。
@@ -373,7 +373,7 @@ class StrategyService:
                     **info,
                     "kind": self._strategy_kind(info),
                     "interval": self._first_interval(ordered_workers),
-                    "symbols": self._merged_symbols(ordered_workers),
+                    "instrument_ids": self._merged_instrument_ids(ordered_workers),
                     "state": self._aggregate_worker_state(workers),
                     "worker_count": len(workers),
                     "backtest_count": task_counts.get(name, 0),
@@ -438,21 +438,20 @@ class StrategyService:
         return None
 
     @staticmethod
-    def _merged_symbols(ordered_workers: list[Any]) -> list[str]:
-        """关联 worker 的标的去重并集（按活跃度排序）。
+    def _merged_instrument_ids(ordered_workers: list[Any]) -> list[str]:
+        """关联 worker 的完整合约 ID 去重并集（按活跃度排序）。
 
-        取舍：单 worker 时即其 trading_config.symbols_config.symbols；多 worker 时
-        取并集而非只取最活跃一条，避免同一策略换标的后的旧 worker 让列表漏显示
-        品种。自选组（symbols_config.type=pool）读不到成分，该 worker 不贡献标的
-        （不查库造数）。
+        自选组的 raw 成分需要在启动/编辑时结合交易所展开；总览不查库猜测 venue，
+        因此 pool worker 在此不贡献 ID。
         """
-        symbols: list[str] = []
+        instrument_ids: list[str] = []
         for worker in ordered_workers:
             config = worker.get_trading_config_dict()
-            for symbol in (config.get("symbols_config") or {}).get("symbols") or []:
-                if symbol and symbol not in symbols:
-                    symbols.append(symbol)
-        return symbols
+            section = config.get("instruments_config") or {}
+            for instrument_id in section.get("instrument_ids") or []:
+                if instrument_id and instrument_id not in instrument_ids:
+                    instrument_ids.append(instrument_id)
+        return instrument_ids
 
     @staticmethod
     def _strategy_kind(info: dict[str, Any]) -> str:

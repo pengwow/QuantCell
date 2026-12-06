@@ -107,7 +107,7 @@ def test_price_as_float_readout_types() -> None:
             WorkerTrade(
                 worker_id=1,
                 fill_id="f1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=0.1,
@@ -119,7 +119,7 @@ def test_price_as_float_readout_types() -> None:
             WorkerPosition(
                 worker_id=1,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=2.0,
                 entry_price="123.45678901",

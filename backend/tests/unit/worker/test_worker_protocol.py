@@ -18,7 +18,7 @@ UPDATE_FLAT_FIELDS = ["exchange", "symbols", "timeframe", "trading_mode"]
 
 TRADING_CONFIG = {
     "exchange": "okx",
-    "symbols_config": {"type": "symbols", "symbols": ["ETHUSDT"]},
+    "instruments_config": {"type": "instruments", "instrument_ids": ["ETHUSDT.OKX"]},
     "timeframe": "4h",
     "market_type": "futures",
     "trading_mode": "live",
@@ -43,7 +43,7 @@ def test_worker_create_accepts_trading_config():
     """新协议：trading_config 正常解析。"""
     payload = schemas.WorkerCreate(name="proto-worker", trading_config=TRADING_CONFIG)
     assert payload.trading_config.exchange == "okx"
-    assert payload.trading_config.symbols_config.symbols == ["ETHUSDT"]
+    assert payload.trading_config.instruments_config.instrument_ids == ["ETHUSDT.OKX"]
 
 
 def test_create_then_read_trading_config_roundtrip(db_session):
@@ -54,7 +54,7 @@ def test_create_then_read_trading_config_roundtrip(db_session):
 
     stored = json.loads(worker.trading_config)
     assert stored["exchange"] == "okx"
-    assert stored["symbols_config"]["symbols"] == ["ETHUSDT"]
+    assert stored["instruments_config"]["instrument_ids"] == ["ETHUSDT.OKX"]
     assert stored["timeframe"] == "4h"
     assert stored["market_type"] == "futures"
     assert stored["trading_mode"] == "live"

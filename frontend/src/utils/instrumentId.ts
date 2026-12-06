@@ -1,0 +1,120 @@
+/**
+ * 统一合约身份工具：instrument_id = SYMBOL.VENUE。
+ *
+ * 数据池、采集接口和 K 线原始数据仍是 raw symbol（如 BTCUSDT）；只有回测、
+ * Worker、订单/成交/持仓等统一身份链路才使用这里的映射。venue 必须来自当前
+ * 表单显式选择的交易所，绝不默认 BINANCE，也不从 raw symbol 猜测。
+ */
+export type InstrumentId = string;
+
+export class InstrumentIdError extends Error {
+  constructor(
+    readonly code: 'VENUE_REQUIRED' | 'INVALID_INSTRUMENT_ID',
+    readonly value?: string,
+  ) {
+    super(code);
+    this.name = 'InstrumentIdError';
+  }
+}
+
+export function normalizeInstrumentId(value: string): InstrumentId {
+  const text = String(value ?? '').trim().toUpperCase();
+  const separator = text.lastIndexOf('.');
+  if (separator <= 0 || separator === text.length - 1 || /\s/.test(text)) {
+    throw new InstrumentIdError('INVALID_INSTRUMENT_ID', value);
+  }
+  const venue = text.slice(separator + 1);
+  if (venue.includes('.')) {
+    throw new InstrumentIdError('INVALID_INSTRUMENT_ID', value);
+  }
+  return `${text.slice(0, separator)}.${venue}`;
+}
+
+export function isInstrumentId(value: unknown): value is InstrumentId {
+  if (typeof value !== 'string') return false;
+  try {
+    normalizeInstrumentId(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 当前加密市场的显式边界映射。market_type=futures 表示加密永续，canonical
+ * symbol 追加 -PERP；现货/其他非永续市场保持 raw symbol。
+ *
+ * 已经是完整 ID 的输入只做规范化，不用当前交易所覆盖其原有 venue。
+ */
+export function buildCryptoInstrumentId(
+  rawSymbol: string,
+  exchange: string | undefined | null,
+  marketType: string | undefined | null,
+): InstrumentId {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  if (raw.includes('.')) return normalizeInstrumentId(raw);
+
+  const venue = String(exchange ?? '').trim().toUpperCase();
+  if (!venue) throw new InstrumentIdError('VENUE_REQUIRED', raw);
+  if (!raw || /\s/.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+
+  const alreadyPerp = raw.endsWith('-PERP');
+  const compact = alreadyPerp ? raw.slice(0, -'-PERP'.length) : raw.replace(/[/_-]/g, '');
+  if (!compact) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+  const suffix = alreadyPerp || marketType === 'futures' ? '-PERP' : '';
+  return `${compact}${suffix}.${venue}`;
+}
+
+/**
+ * 用数据层 raw symbol 在“本次已选择的完整 ID 列表”中反查对应身份。
+ * 只做候选内匹配，绝不根据 raw 猜测 venue；找不到时返回 null。
+ */
+export function findInstrumentIdByRawSymbol(
+  rawSymbol: string,
+  candidates: InstrumentId[],
+): InstrumentId | null {
+  if (isInstrumentId(rawSymbol)) return normalizeInstrumentId(rawSymbol);
+  const compact = String(rawSymbol ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!compact) return null;
+  return candidates.find((instrumentId) => {
+    try {
+      return instrumentIdToRawSymbol(instrumentId)
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '') === compact;
+    } catch {
+      return false;
+    }
+  }) ?? null;
+}
+
+/** 读取显式 venue；不提供默认交易所。 */
+export function instrumentIdVenue(instrumentId: string): string {
+  const normalized = normalizeInstrumentId(instrumentId);
+  return normalized.slice(normalized.lastIndexOf('.') + 1);
+}
+
+/** 仅用于采集/行情边界：去掉 venue 与 canonical 的 -PERP 身份后缀。 */
+export function instrumentIdToRawSymbol(instrumentId: string): string {
+  if (!instrumentId) return '';
+  const normalized = normalizeInstrumentId(instrumentId);
+  const symbol = normalized.slice(0, normalized.lastIndexOf('.'));
+  return symbol.endsWith('-PERP') ? symbol.slice(0, -'-PERP'.length) : symbol;
+}
+
+/** 统一身份展示必须保留完整 SYMBOL.VENUE，禁止截取首个代码或推断交易所。 */
+export function formatInstrumentId(value: string | null | undefined): string {
+  return value ? String(value) : '—';
+}
+
+/** 精确按完整 ID 筛选；禁止 includes/normalize 后互相包含的跨品种串号匹配。 */
+export function isSameInstrument(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  if (!left || !right) return false;
+  try {
+    return normalizeInstrumentId(left) === normalizeInstrumentId(right);
+  } catch {
+    return false;
+  }
+}

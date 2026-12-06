@@ -21,7 +21,7 @@ import pytest
 def _fake_strategy() -> SimpleNamespace:
     """最小 BaseStrategy 替身：RustStrategyAdapter 构造期需要 config 与 on_start。"""
     return SimpleNamespace(
-        config=SimpleNamespace(name="dual_ma", symbol="BTCUSDT"),
+        config=SimpleNamespace(name="dual_ma", instrument="BTC/USDT"),
         on_start=lambda ctx: None,
         on_bar=lambda bar, ctx: None,
     )
@@ -79,7 +79,7 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
 
         def add_strategy(self, adapter, **kwargs):
             calls["adapter"] = adapter
-            calls["register_symbol"] = kwargs.get("symbol")
+            calls["register_instrument_id"] = kwargs.get("instrument_id")
 
         def connect(self):
             calls["connect"] = True
@@ -111,11 +111,17 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
     mgr = StrategyManager(max_workers=1)
     good = {"credentials_account": "acct-1"}
     with pytest.raises(ValueError, match="仅支持永续合约"):
-        mgr.start_crypto_live(7, dict(good), {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "spot")
+        mgr.start_crypto_live(
+            7, dict(good), {"BTCUSDT-PERP.BINANCE": _fake_strategy()}, "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "spot"
+        )
     with pytest.raises(ValueError, match="暂只支持 binance"):
-        mgr.start_crypto_live(7, dict(good), {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "okx", "swap")
+        mgr.start_crypto_live(
+            7, dict(good), {"BTCUSDT-PERP.BINANCE": _fake_strategy()}, "1h", ["BTCUSDT"], "okx", "swap"
+        )
     with pytest.raises(ValueError, match="credentials_account"):
-        mgr.start_crypto_live(7, {}, {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_crypto_live(
+            7, {}, {"BTCUSDT-PERP.BINANCE": _fake_strategy()}, "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap"
+        )
 
     runtime = StrategyRuntime(worker_id=7, strategy_id=0, name="live-test", status="starting")
     strategy_registry.register(runtime)
@@ -126,7 +132,15 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
         )
 
         strategy_instance = _fake_strategy()
-        mgr.start_crypto_live(7, dict(good), {"BTCUSDT": strategy_instance}, "1h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_crypto_live(
+            7,
+            dict(good),
+            {"BTCUSDT-PERP.BINANCE": strategy_instance},
+            "1h",
+            ["BTCUSDT-PERP.BINANCE"],
+            "binance",
+            "swap",
+        )
 
         assert first_tick_done.wait(timeout=10), "驱动线程应在超时前完成首次 tick"
         cfg = calls["config"]
@@ -135,13 +149,13 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
         assert "binancefuture" in cfg.ws_url
         assert cfg.api_key == "key-1"
         assert calls["credential"] == "acct-1"
-        assert calls["symbols"] == ["BTC/USDT"]
+        assert calls["symbols"] == ["BTCUSDT-PERP.BINANCE"]
         assert calls["start"] == journal, "journal 不存在时走全新 start"
         # 费率走引擎默认（与 paper/回测同口径），不传训练环境费率
         assert "fee_rate" not in calls["init"]
         adapter = calls["adapter"]
-        assert adapter.symbol == "BTC/USDT", "适配器按 BASE/QUOTE 归一化品种"
-        assert calls["register_symbol"] == "BTC/USDT"
+        assert adapter.instrument_id == "BTCUSDT-PERP.BINANCE"
+        assert calls["register_instrument_id"] == "BTCUSDT-PERP.BINANCE"
 
         # 停机：事件唤醒 tick 循环 → join → driver.shutdown → 运行态清理
         asyncio.run(mgr.stop_strategy(7))
@@ -206,7 +220,13 @@ def test_start_crypto_live_connect_failure_trips_breaker(monkeypatch, tmp_path):
     strategy_registry.register(runtime)
     try:
         mgr.start_crypto_live(
-            8, {"credentials_account": "acct-1"}, {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "swap"
+            8,
+            {"credentials_account": "acct-1"},
+            {"BTCUSDT-PERP.BINANCE": _fake_strategy()},
+            "1h",
+            ["BTCUSDT-PERP.BINANCE"],
+            "binance",
+            "swap",
         )
         # 熔断前会经历 3 轮 connect 重试 + 2 次退避（0.02 + 0.04），远小于 10s
         deadline = time.time() + 10
@@ -303,7 +323,7 @@ def test_do_start_strategy_routes_rule_modes(monkeypatch, tmp_path):
             strategy_id=1,
             get_trading_config_dict=lambda: {"trading_mode": mode, "timeframe": "1h", "market_type": "swap"},
             get_config_dict=lambda: {},  # L466 策略参数覆盖链路：空配置走公式缺省推导
-            get_symbols=lambda: ["BTCUSDT"],
+            get_instrument_ids=lambda: ["BTCUSDT-PERP.BINANCE"],
             strategy=SimpleNamespace(
                 strategy_type="rule",
                 strategy_name="dual_ma",
@@ -382,6 +402,141 @@ def test_resolve_live_credentials_falls_back_to_system_config(monkeypatch):
     assert _resolve_live_credentials(1, "binance", {}) == ("cfg-key", "cfg-secret")
 
 
+@pytest.mark.asyncio
+async def test_stop_waits_for_in_progress_start_lifecycle(monkeypatch):
+    """启动 lifecycle 未释放前，stop 不得写 stopping 或触碰 driver。"""
+    from worker.state import StrategyRuntime, strategy_registry
+    from worker.strategy_manager import StrategyManager
+
+    manager = StrategyManager()
+    lock = manager._rule_paper_start_lock(23)
+    lock.acquire()
+    runtime = StrategyRuntime(worker_id=23, strategy_id=0, name="w23", status="starting")
+    strategy_registry.register(runtime)
+    transitions = []
+
+    async def _fake_transition(worker_id, to_status, **kwargs):
+        transitions.append(to_status)
+        return True
+
+    monkeypatch.setattr(
+        "worker.strategy_manager.worker_state_manager",
+        SimpleNamespace(transition=_fake_transition),
+    )
+    monkeypatch.setattr("worker.strategy_manager.append_worker_error_log", lambda *a, **k: None)
+    monkeypatch.setattr("worker.strategy_manager.stop_worker_log_sink", lambda *a, **k: None)
+
+    try:
+        stop_task = asyncio.create_task(manager.stop_strategy(23))
+        await asyncio.sleep(0.1)
+        assert transitions == [], "启动完整收口前 stop 必须等待生命周期锁"
+        assert not stop_task.done()
+        lock.release()
+        assert await stop_task is True
+        assert transitions == ["stopping", "stopped"]
+    finally:
+        if lock.locked():
+            lock.release()
+        strategy_registry.unregister(23)
+
+
+@pytest.mark.asyncio
+async def test_old_stop_cannot_mark_new_generation_stopped(monkeypatch):
+    """R3-F3：旧 stop 在 shutdown 阻塞期间，新代不得启动；恢复后也不能写 stopped。"""
+    from worker.state import StrategyRuntime, strategy_registry
+    from worker.strategy_manager import StrategyManager
+
+    manager = StrategyManager()
+    old_thread = threading.Thread(target=lambda: None)
+    old_thread.start()
+    old_thread.join()
+    shutdown_started = threading.Event()
+    release_shutdown = threading.Event()
+
+    class _OldDriver:
+        def shutdown(self):
+            shutdown_started.set()
+            assert release_shutdown.wait(timeout=5)
+
+    old_run = {
+        "generation": "old",
+        "stop_event": threading.Event(),
+        "thread": old_thread,
+        "driver": _OldDriver(),
+    }
+    manager._kernel_runs[24] = old_run
+    runtime = StrategyRuntime(worker_id=24, strategy_id=0, name="w24", status="running")
+    strategy_registry.register(runtime)
+    transitions = []
+
+    async def _transition(worker_id, status, **kwargs):
+        transitions.append(status)
+        return True
+
+    monkeypatch.setattr(
+        "worker.strategy_manager.worker_state_manager",
+        SimpleNamespace(transition=_transition),
+    )
+    monkeypatch.setattr("worker.strategy_manager.append_worker_error_log", lambda *a, **k: None)
+    monkeypatch.setattr("worker.strategy_manager.stop_worker_log_sink", lambda *a, **k: None)
+    monkeypatch.setattr(manager, "_persist_worker_error_db", lambda *a, **k: None)
+
+    stop_result = []
+
+    def _run_stop():
+        stop_result.append(asyncio.run(manager.stop_strategy(24)))
+
+    stop_thread = threading.Thread(target=_run_stop, daemon=True)
+    stop_thread.start()
+    while not shutdown_started.is_set():
+        await asyncio.sleep(0.01)
+    assert not manager.is_stop_settled(24)
+    # 模拟旧 stop 尚未完成时的新启动尝试：生命周期锁应拒绝，不能覆盖 old run。
+    assert not manager._rule_paper_start_lock(24).acquire(blocking=False)
+    release_shutdown.set()
+    await asyncio.to_thread(stop_thread.join, 5)
+    assert stop_result == [True]
+    assert 24 not in manager._kernel_runs
+    assert transitions == ["stopping", "stopped"]
+    assert manager.is_stop_settled(24)
+    strategy_registry.unregister(24)
+
+
+@pytest.mark.asyncio
+async def test_stopped_registry_does_not_bypass_stop_during_startup(monkeypatch):
+    """registry 仍 stopped 但启动锁持有时，stop 必须等待并检查 run，不得提前返回。"""
+    from worker.state import StrategyRuntime, strategy_registry
+    from worker.strategy_manager import StrategyManager
+
+    manager = StrategyManager()
+    lock = manager._rule_paper_start_lock(25)
+    lock.acquire()
+    manager._starting_workers.add(25)
+    runtime = StrategyRuntime(worker_id=25, strategy_id=0, name="w25", status="stopped")
+    strategy_registry.register(runtime)
+    transitions = []
+
+    async def _transition(worker_id, status, **kwargs):
+        transitions.append(status)
+        return True
+
+    monkeypatch.setattr(
+        "worker.strategy_manager.worker_state_manager",
+        SimpleNamespace(transition=_transition),
+    )
+    monkeypatch.setattr("worker.strategy_manager.stop_worker_log_sink", lambda *a, **k: None)
+
+    stop_task = asyncio.create_task(manager.stop_strategy(25))
+    await asyncio.sleep(0.1)
+    assert not stop_task.done()
+    assert transitions == []
+    # 不清除 starting 标记：模拟启动操作仍处于活动状态，stop 不得走幂等 stopped 捷径。
+    lock.release()
+    assert await stop_task is True
+    assert transitions == ["stopping", "stopped"]
+    strategy_registry.unregister(25)
+
+
 def test_stop_strategy_join_timeout_fail_closed(monkeypatch, tmp_path):
     """P0-4 停止链竞态：join 超时（线程卡死 tick）时必须 fail-closed——
 
@@ -437,7 +592,9 @@ def test_stop_strategy_join_timeout_fail_closed(monkeypatch, tmp_path):
         assert driver.shutdown_called is False, "join 超时时绝不能收口仍被活线程持有的 driver"
         assert 21 in mgr._kernel_runs, "超时后运行条目必须保留，供下次 stop 重试 join"
         assert strategy_registry.get(21).status == "error", "超时须落 error，而非继续走 stopped"
-        assert transitions[0][1] == "stopping"
+        assert transitions == [(21, "stopping"), (21, "error")], (
+            "超时分支必须在当前事件循环内直接 await error transition，不能再用 asyncio.run"
+        )
     finally:
         release.set()
         stuck_thread.join(timeout=5)

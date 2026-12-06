@@ -26,6 +26,7 @@ from axon_bridge import (
     spot_instrument,
     swap_instrument,
 )
+from instrument_ids import InstrumentId, split_legacy_crypto_symbol, to_raw_symbol
 from strategy.base import BaseStrategy, StrategyConfig, StrategyContext
 from strategy.loader import StrategyLoader
 from utils import get_source_data_dir
@@ -81,7 +82,7 @@ class BaselineReport:
     """基线回测报告数据。"""
 
     template: str
-    symbol: str
+    instrument_id: str
     period: str
     interval: str
     candle_type: str
@@ -106,7 +107,7 @@ class BaselineBacktestService:
     def __init__(
         self,
         strategy_name: str,
-        symbol: str,
+        instrument_id: str,
         start: str,
         end: str,
         interval: str = "1h",
@@ -114,11 +115,12 @@ class BaselineBacktestService:
         output_dir: Path | None = None,
         data: pd.DataFrame | None = None,
         funding_history_path: str | None = None,
-        spot_symbol: str | None = None,
+        spot_instrument_id: str | None = None,
         funding_injection_window_hours: float = 8.0,  # 新增: funding 注入窗口 (小时)
     ):
         self.strategy_name = strategy_name
-        self.symbol = symbol
+        self.instrument_id = str(instrument_id)
+        self.raw_symbol = to_raw_symbol(instrument_id)
         self.start = start
         self.end = end
         self.interval = interval
@@ -127,7 +129,7 @@ class BaselineBacktestService:
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.data = data
         self.funding_history_path = funding_history_path
-        self.spot_symbol = spot_symbol
+        self.spot_instrument_id = spot_instrument_id
         self.funding_injection_window_hours = funding_injection_window_hours  # 新增
         self._funding_history: dict[int, float] | None = None
 
@@ -218,7 +220,7 @@ class BaselineBacktestService:
         利用 0.10.0 能力:
         - with_seed(42): RNG 种子确保回测可复现
         - with_seed_liquidity / with_auto_rebalance 链式调用
-        - begin_bar_multi(legs=[(instrument, price)]) 单次多 leg
+        - begin_bar_multi_for_id(legs=[(instrument_id, instrument, price)]) 单次多 leg
         - result.total_pnl / total_fees / total_funding_pnl / win_rate
         - result.max_drawdown / max_drawdown_pct
         - result.bar_nav_curve: sharpe 手动重算(引擎短样本返回 0)
@@ -227,13 +229,15 @@ class BaselineBacktestService:
         """
         df = self._load_kline()
         if df is None or df.empty:
-            msg = f"K 线数据为空: {self.symbol} {self.interval} {self.start}~{self.end}"
+            msg = f"K 线数据为空: {self.instrument_id} {self.interval} {self.start}~{self.end}"
             raise ValueError(msg)
 
-        # 1) 解析 instrument (spot + perp / 单 perp)
-        base, quote = self._parse_symbol(self.symbol)
+        # 当前 baseline 只支持加密永续；股票/期货需要先补 Instrument 规格与适配器。
+        base, quote = split_legacy_crypto_symbol(self.raw_symbol)
         perp = swap_instrument(base, quote, settle="usd_margin", contract_size=1.0)
-        spot = spot_instrument(base, quote) if self.spot_symbol else None
+        perp_id = str(InstrumentId(self.instrument_id))
+        spot = spot_instrument(base, quote) if self.spot_instrument_id else None
+        spot_id = str(InstrumentId(self.spot_instrument_id)) if self.spot_instrument_id else None
 
         # 2) 构造 BacktestEngine (0.10.0: with_seed + 链式 with_*)
         initial_cash = 100_000.0
@@ -255,12 +259,15 @@ class BaselineBacktestService:
 
         # 4) 加载策略
         strategy_cls = StrategyLoader.get(self.strategy_name)
-        config = StrategyConfig(name=self.strategy_name, symbol=self.symbol)
+        config = StrategyConfig(
+            name=self.strategy_name,
+            instrument_id=self.instrument_id,
+        )
         strategy: BaseStrategy = strategy_cls(config)
-        ctx = StrategyContext(symbol=self.symbol)
+        ctx = StrategyContext(instrument_id=self.instrument_id)
         ctx.spot_target_position = 0.0
-        if self.spot_symbol:
-            ctx.spot_symbol = self.spot_symbol
+        if self.spot_instrument_id:
+            ctx.spot_instrument_id = self.spot_instrument_id
         strategy.on_start(ctx)
 
         # 5) 主循环: 每根 bar → begin_bar_multi → strategy.on_bar → set_target_position
@@ -291,17 +298,17 @@ class BaselineBacktestService:
                     break
 
             # 5c) 注入 spot 字段 (单 symbol 模式: spot=perp)
-            if self.spot_symbol:
+            if self.spot_instrument_id:
                 ctx.spot_close = close
                 ctx.spot_volume = float(row.get("volume", 0.0))
             ctx.account_equity = initial_cash  # 简化: 固定 equity, ponytail
 
             # 5d) 同步 begin_bar_multi (0.7.1 PR-A: 接受 list[tuple[InstrumentDict, f64]])
             engine.set_clock(ts_ns)
-            if spot:
-                engine.begin_bar_multi(legs=[(perp, close), (spot, close)])
+            if spot and spot_id:
+                engine.begin_bar_multi_for_id(legs=[(perp_id, perp, close), (spot_id, spot, close)])
             else:
-                engine.begin_bar_multi(legs=[(perp, close)])
+                engine.begin_bar_multi_for_id(legs=[(perp_id, perp, close)])
 
             # 5e) 策略决策
             action = strategy.on_bar(bar, ctx)
@@ -312,12 +319,12 @@ class BaselineBacktestService:
             # 转换: qty = ratio * equity / close
             perp_ratio = float(getattr(action, "target_position", 0.0) or 0.0)
             perp_qty = (perp_ratio * ctx.account_equity / close) if close > 0 else 0.0
-            engine.set_target_position(perp, perp_qty)
-            if spot:
+            engine.set_target_position_for_id(perp_id, perp, perp_qty)
+            if spot and spot_id:
                 # spot_target_position 同 perp 语义(ratio)
                 spot_ratio = float(getattr(ctx, "spot_target_position", 0.0) or 0.0)
                 spot_qty = (spot_ratio * ctx.account_equity / close) if close > 0 else 0.0
-                engine.set_target_position(spot, spot_qty)
+                engine.set_target_position_for_id(spot_id, spot, spot_qty)
 
             # 5f.5) 手动 rebalance: 触发 set_target_position 累积的 leg 实际下单
             # set_target_position 仅设目标,需调 rebalance_to_target 才发市价单。
@@ -330,7 +337,8 @@ class BaselineBacktestService:
             # position 已被后续 bar 的 rebalance 改变,导致 funding 读错 position。
             if funding_history and ts_ms in funding_history:
                 rate_at = funding_history[ts_ms]
-                engine.push_funding(
+                engine.push_funding_for_id(
+                    instrument_id=perp_id,
                     instrument=perp,
                     funding_rate=rate_at,
                     mark_price=close,
@@ -357,7 +365,7 @@ class BaselineBacktestService:
 
         report = BaselineReport(
             template=self.strategy_name,
-            symbol=self.symbol,
+            instrument_id=self.instrument_id,
             period=f"{self.start}~{self.end}",
             interval=self.interval,
             candle_type=self.candle_type,
@@ -407,23 +415,8 @@ class BaselineBacktestService:
         except ValueError, TypeError:
             return 0.0
 
-    @staticmethod
-    def _parse_symbol(symbol: str) -> tuple[str, str]:
-        """解析 'BTCUSDT' / 'BTC-USDT' / 'BTCUSDT-PERP' 为 (base, quote)。
-
-        ponytail: 简单规则, 不覆盖所有 symbol 格式; 错误回退到 'BTC'/'USDT'。
-        """
-        s = symbol.upper().replace("-", "").replace("_", "")
-        s = s.removesuffix("PERP")
-        # 已知 quote 列表
-        for q in ("USDT", "USDC", "USD", "BTC", "ETH"):
-            if s.endswith(q) and len(s) > len(q):
-                return s[: -len(q)], q
-        # 兜底
-        return "BTC", "USDT"
-
     def _write_reports(self, report: BaselineReport) -> None:
-        base = f"{report.template}_{report.symbol}_{report.period.replace('~', '_')}"
+        base = f"{report.template}_{report.instrument_id}_{report.period.replace('~', '_')}"
         json_path = self.output_dir / f"{base}.json"
         md_path = self.output_dir / f"{base}.md"
         json_path.write_text(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
@@ -433,7 +426,7 @@ class BaselineBacktestService:
         return f"""# {r.template} 基线回测报告
 
 - **模板**: {r.template}
-- **标的**: {r.symbol}
+- **标的**: {r.instrument_id}
 - **周期**: {r.period}
 - **K线**: {r.interval} ({r.candle_type})
 - **报告 ID**: {r.report_id}

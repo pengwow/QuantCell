@@ -19,7 +19,7 @@ DAY_NS = 86_400_000_000_000
 
 
 def _mk(params: dict | None = None) -> MarketMaker:
-    cfg = StrategyConfig(name="market_maker", symbol="BTCUSDT", position_limit=0.1, params=params or {})
+    cfg = StrategyConfig(name="market_maker", instrument_id="BTCUSDT.BINANCE", position_limit=0.1, params=params or {})
     return MarketMaker(cfg)
 
 

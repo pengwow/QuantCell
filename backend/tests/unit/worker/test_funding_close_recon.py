@@ -77,9 +77,9 @@ def test_funding_summary_then_absent_break(db_session):
     ok = rec.funding_breaks(
         WID,
         _FundingAdapter([_income("0.25"), _income("-0.1", ts=2)]),
-        "BTC/USDT",
+        "BTCUSDT.BINANCE",
         since_ms=0,
-        local_positions={"BTC/USDT": 0.5},
+        local_positions={"BTCUSDT.BINANCE": 0.5},
         db=db_session,
     )
     assert ok["ok"] is True and ok["income_count"] == 2
@@ -89,30 +89,30 @@ def test_funding_summary_then_absent_break(db_session):
 
     # 单边缺失：持续在仓（本地影子账非空）而交易所 income 为空
     absent = rec.funding_breaks(
-        WID, _FundingAdapter([]), "BTC/USDT", 0, local_positions={"BTC/USDT": 0.5}, db=db_session
+        WID, _FundingAdapter([]), "BTCUSDT.BINANCE", 0, local_positions={"BTCUSDT.BINANCE": 0.5}, db=db_session
     )
     assert absent["ok"] is False and absent["counts"]["venue_absent"] == 1
     (warn,) = [r for r in _recon_logs(db_session) if r.level == "WARNING"]
     assert json.loads(warn.message)["kind"] == "funding"
 
     # 无交易所 income 但本地无仓（空窗）不误报
-    idle = rec.funding_breaks(WID, _FundingAdapter([]), "BTC/USDT", 0, local_positions={}, db=db_session)
+    idle = rec.funding_breaks(WID, _FundingAdapter([]), "BTCUSDT.BINANCE", 0, local_positions={}, db=db_session)
     assert idle["ok"] is True and idle["income_count"] == 0
 
 
 def test_funding_income_query_contract(db_session):
     """get_income 调用参数契约：合约域 symbol 直传，无现货 skip 分支"""
     adapter = _FundingAdapter([])
-    rec.funding_breaks(WID, adapter, "BTC/USDT", since_ms=5, local_positions={}, db=db_session)
-    assert adapter.calls == [{"symbol": "BTC/USDT", "income_type": "FUNDING_FEE", "start_ms": 5}]
+    rec.funding_breaks(WID, adapter, "BTCUSDT.BINANCE", since_ms=5, local_positions={}, db=db_session)
+    assert adapter.calls == [{"symbol": "BTCUSDT", "income_type": "FUNDING_FEE", "start_ms": 5}]
 
 
-def _add_trade(session, fill_id, symbol, rt=None, pnl=0.25):
+def _add_trade(session, fill_id, instrument_id, rt=None, pnl=0.25):
     session.add(
         WorkerTrade(
             worker_id=WID,
             fill_id=fill_id,
-            symbol=symbol,
+            instrument_id=instrument_id,
             side="buy",
             order_type="market",
             quantity=1.0,
@@ -127,8 +127,8 @@ def _add_trade(session, fill_id, symbol, rt=None, pnl=0.25):
 def test_close_consistency_healthy(db_session):
     """正常配对：finalize 行已回填 pnl + 无 CLOSED 残破 → ok"""
     # 一组正常 rt：组键尾部 fill7，finalize 行 fill_id=...:fill7:...，pnl 已回填
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=-2.5)
-    _add_trade(db_session, "paper:9:fill2:90", "BTC/USDT", rt="rt:9:fill7", pnl=None)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=-2.5)
+    _add_trade(db_session, "paper:9:fill2:90", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=None)
 
     out = rec.close_consistency(WID, db=db_session)
     assert out["ok"] is True and out["counts"] == {"closed_without_rt": 0, "rt_unfilled_pnl": 0}
@@ -141,22 +141,22 @@ def test_close_consistency_breaks(db_session):
         WorkerPosition(
             worker_id=WID,
             position_id="pos1",
-            symbol="ETH/USDT",
+            instrument_id="ETHUSDT.BINANCE",
             position_side="long",
             quantity=0.0,
             entry_price=1.0,
             status="CLOSED",
         )
     )
-    _add_trade(db_session, "paper:9:fill3:88", "ETH/USDT")  # 无 rt 组
+    _add_trade(db_session, "paper:9:fill3:88", "ETHUSDT.BINANCE")  # 无 rt 组
     # break 2：rt 组产出但 finalize 行 realized_pnl 为 NULL（回填断裂）
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=None)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=None)
     db_session.commit()
 
     out = rec.close_consistency(WID, db=db_session)
     assert out["ok"] is False
     assert out["counts"] == {"closed_without_rt": 1, "rt_unfilled_pnl": 1}
-    assert out["symbols"] == ["ETH/USDT"]
+    assert out["instrument_ids"] == ["ETHUSDT.BINANCE"]
     (row,) = _recon_logs(db_session)
     assert row.level == "WARNING" and json.loads(row.message)["kind"] == "close"
 
@@ -168,16 +168,16 @@ def test_run_funding_close_reconcile_critical(tmp_path, db_session):
     class _Driver:
         def snapshot(self):
             # 引擎 LocalSnapshot 是属性对象（.positions），非 dict
-            return SimpleNamespace(positions={"BTC/USDT": 0.5}, cash=1.0, fill_ids=[])
+            return SimpleNamespace(positions={"BTCUSDT.BINANCE": 0.5}, cash=1.0, fill_ids=[])
 
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=1.2)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=1.2)
     db_session.commit()
 
     out = rec.run_funding_close_reconcile(
         WID,
         _Driver(),
         _FundingAdapter([_income("0.5")]),
-        "BTC/USDT",
+        "BTCUSDT.BINANCE",
         since_ms=0,
         db=db_session,
     )

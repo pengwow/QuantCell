@@ -40,7 +40,7 @@ def _peak_rss_mb() -> float:
 
 def main(
     strategy: str = typer.Option("sma_crossover", help="策略模块名（backend/strategies 下的文件名）"),
-    symbol: str = typer.Option("BTC/USDT", help="回测标的"),
+    instrument_id: str = typer.Option(..., "--instrument-id", help="完整标的 ID（SYMBOL.VENUE），必填"),
     interval: str = typer.Option("1h", help="K 线周期"),
     start: str | None = typer.Option(None, help="开始日期 YYYY-MM-DD，默认 180 天前"),
     end: str | None = typer.Option(None, help="结束日期 YYYY-MM-DD，默认今天"),
@@ -51,7 +51,7 @@ def main(
     start_date = start or (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
 
     config = BacktestConfig(
-        symbols=[symbol],
+        instrument_ids=[instrument_id],
         interval=interval,
         start_time=f"{start_date} 00:00:00",
         end_time=f"{end_date} 23:59:59",
@@ -61,13 +61,13 @@ def main(
     task_id = service.create_task(
         strategy_name=strategy,
         strategy_params=json.loads(params),
-        symbols=[symbol],
+        instrument_ids=[instrument_id],
         timeframes=[interval],
         engine_type=config.engine_type,
         config=config.model_dump(),
     )
 
-    logger.info(f"基线回测开始: {strategy} {symbol} {interval} {start_date} ~ {end_date}")
+    logger.info(f"基线回测开始: {strategy} {instrument_id} {interval} {start_date} ~ {end_date}")
     wall_started = time.monotonic()
     cpu_started = time.process_time()
     result = service.run_backtest(task_id)
@@ -77,7 +77,7 @@ def main(
     metrics = {
         "task_id": str(task_id),
         "strategy": strategy,
-        "symbol": symbol,
+        "instrument_id": instrument_id,
         "interval": interval,
         "range": f"{start_date} ~ {end_date}",
         "status": result.get("status"),

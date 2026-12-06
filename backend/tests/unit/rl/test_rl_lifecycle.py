@@ -187,9 +187,10 @@ def test_run_backtest_passes_config_and_returns_metrics(monkeypatch):
     result = lc.run_backtest(INITIAL_MODEL)
 
     assert fake.bt_calls[0][0] == INITIAL_MODEL
-    assert fake.bt_calls[0][1] == "BTCUSDT"
+    assert fake.bt_calls[0][1] == "BTCUSDT.BINANCE"
     assert fake.bt_calls[0][2] == "1h"
     assert fake.bt_calls[0][3]["reward_type"] == "pnl"
+    assert fake.bt_calls[0][3]["candle_type"] == "spot"
     assert result["sharpe_ratio"] == 1.5
 
 

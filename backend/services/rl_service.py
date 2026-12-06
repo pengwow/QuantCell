@@ -19,6 +19,7 @@ from axon_quant.rl import run_kernel_backtest
 
 from backtest.hpo_runner import HPORunner
 from backtest.walk_forward import WalkForwardService
+from instrument_ids import InstrumentId, to_raw_symbol, validate_instrument_ids_for_trading_mode
 from services.ensemble_aggregator import make_ensemble_predict_fn
 from services.rl_task_runner import NullReporter, ScaledReporter, learn_in_chunks
 from services.slippage import SlippageCurve
@@ -1343,7 +1344,7 @@ class RLService:
             rl_meta_path(str(target)).unlink()
         logger.info(f"[RLService] 模型已删除: {model_id}")
 
-    def build_deploy_spec(self, model_path: str, *, symbol: str | None = None) -> dict[str, Any]:
+    def build_deploy_spec(self, model_path: str, *, instrument_id: str | None = None) -> dict[str, Any]:
         """把训练产物登记成可部署的 RL 策略行，返回可直接 POST /workers 的 payload。
 
         为什么要 upsert 策略行：worker 创建只认 `strategy_id`，而 RL 启动要求该行
@@ -1424,7 +1425,11 @@ class RLService:
             strategy_id = row.id
             strategy_name = row.name
 
-        symbol_norm = str(symbol or "").strip().upper()
+        instrument_id_norm = str(instrument_id or "").strip().upper()
+        if instrument_id_norm:
+            from instrument_ids import InstrumentId
+
+            instrument_id_norm = str(InstrumentId(instrument_id_norm))
         initial_capital = float(effective.get("initial_capital") or 100_000.0)
         worker_body = {
             "name": f"rl-{model_id}",
@@ -1435,7 +1440,10 @@ class RLService:
             # RL paper v1 边界（strategy_manager.start_rl_paper）：binance + 永续 + 这些周期
             "trading_config": {
                 "exchange": "binance",
-                "symbols_config": {"type": "symbols", "symbols": [symbol_norm] if symbol_norm else []},
+                "instruments_config": {
+                    "type": "instruments",
+                    "instrument_ids": [instrument_id_norm] if instrument_id_norm else [],
+                },
                 "interval": "1h",
                 "market_type": "futures",
                 "trading_mode": "paper",
@@ -1485,7 +1493,7 @@ class RLService:
     def run_backtest(
         self,
         model_path: str,
-        symbol: str,
+        instrument_id: str,
         interval: str = "1h",
         candle_type: str = "spot",
         initial_capital: float = 100_000.0,
@@ -1517,6 +1525,11 @@ class RLService:
         if ensemble_id and engine != "kernel":
             msg = "ensemble_id 仅支持 kernel 引擎回测(trading_env 口径按单模型加载)"
             raise ValueError(msg)
+        instrument_id = str(InstrumentId(instrument_id))
+        mode = "futures" if candle_type == "future" else "spot"
+        validate_instrument_ids_for_trading_mode([instrument_id], mode)
+        # raw symbol 只在行情加载边界使用，策略/结果始终保留完整 ID。
+        symbol = to_raw_symbol(instrument_id)
 
         provider = BacktestDataProvider()
         meta = load_rl_meta(model_path)
@@ -1538,7 +1551,7 @@ class RLService:
 
         if engine == "kernel":
             return self._run_kernel_backtest(
-                model_path, data, symbol, interval, initial_capital, ensemble_id=ensemble_id
+                model_path, data, instrument_id, interval, initial_capital, ensemble_id=ensemble_id
             )
 
         # 不能提升到模块顶部：rl/__init__ 反向 import 本模块（GymnasiumWrapper 等），
@@ -1588,7 +1601,7 @@ class RLService:
         self,
         model_path: str,
         data: pd.DataFrame,
-        symbol: str,
+        instrument_id: str,
         interval: str,
         initial_capital: float,
         ensemble_id: str | None = None,
@@ -1603,7 +1616,6 @@ class RLService:
         """
         from backtest.backtest_loop import clean_ohlcv_df
         from backtest.engine_service import EventDrivenBacktestService
-        from vocab import expand_symbol
 
         if ensemble_id:
             # 集成:成员 ratio predict_fn 组合,spec 以基准成员 meta 为准(spec §4.4)
@@ -1634,8 +1646,8 @@ class RLService:
             features = KERNEL_FEATURES
             stats = load_observation_stats(model_path)
 
-        # 内核按 BASE/QUOTE 建 instrument；直接用交易所原始 symbol 会退化成默认品种
-        rust_symbol = expand_symbol(symbol)
+        instrument_id = str(InstrumentId(instrument_id))
+        symbol = to_raw_symbol(instrument_id)
         bars = EventDrivenBacktestService._df_to_rust_bars(clean_ohlcv_df(data))
 
         # 费率与训练环境同源：取模型 meta 记录的训练费率（旧 meta 回落 `RL_TRANSACTION_COST`），
@@ -1646,7 +1658,7 @@ class RLService:
         result = run_kernel_backtest(
             bars,
             predict_fn,
-            rust_symbol,
+            instrument_id,
             interval,
             {
                 "spec_version": KERNEL_SPEC_VERSION,
@@ -1659,7 +1671,8 @@ class RLService:
             stats=stats,
             model_id=model_id,
         )
-        # 设施回显内核 symbol 与 len(bars)；对外契约沿用原始 symbol 与清洗前行数
+        # symbol 保留为数据定位 raw；instrument_id 是策略/订单/持仓统一身份。
+        result["instrument_id"] = instrument_id
         result["symbol"] = symbol
         result["data_bars"] = len(data)
         return result
@@ -1667,7 +1680,7 @@ class RLService:
     def run_backtest_task(
         self,
         model_id: str,
-        symbol: str,
+        instrument_id: str,
         interval: str = "1h",
         candle_type: str = "spot",
         initial_capital: float = 100_000.0,
@@ -1688,6 +1701,10 @@ class RLService:
         from backtest.result_formatter_service import ResultFormatterService
         from backtest.service import BacktestService
 
+        # 对外任务/结果使用完整 ID；Parquet 与内核 BASE/QUOTE 仍在 raw 边界转换。
+        instrument_id = str(InstrumentId(instrument_id))
+        validate_instrument_ids_for_trading_mode([instrument_id], "futures" if candle_type == "future" else "spot")
+        symbol = to_raw_symbol(instrument_id)
         model_path = self.resolve_saved_model_path(model_id)
         if ensemble_id:
             strategy_name = f"rl_ensemble:{ensemble_id}"
@@ -1703,14 +1720,14 @@ class RLService:
             raise ValueError(msg)
 
         kernel_result = self._run_kernel_backtest(
-            str(model_path), data, symbol, interval, initial_capital, ensemble_id=ensemble_id
+            str(model_path), data, instrument_id, interval, initial_capital, ensemble_id=ensemble_id
         )
 
         # 引擎逐 bar 产物适配策略回测格式化契约（ms 时间戳 / 前端 Trade 契约 / kline records）
         nav_curve = kernel_result["bar_nav_curve"]
         equity_curve = EventDrivenBacktestService.nav_curves_to_equity(nav_curve, kernel_result["bar_balance_curve"])
         trade_records = BacktestLoop._format_round_trip_trades(
-            kernel_result["trades"], symbol, kernel_result["fills_detail"]
+            kernel_result["trades"], instrument_id, kernel_result["fills_detail"]
         )
         # RL 目标仓位策略持仓可长期不归零，round-trip trades 天然稀疏甚至为空
         # （同名指标 total_trades 数的是 fills，配对口径数的是 round-trip）。
@@ -1750,13 +1767,13 @@ class RLService:
             "data_start_ns": int(cleaned.index.as_unit("ns").asi8[0]) if len(cleaned) else 0,
             "data_end_ns": int(cleaned.index.as_unit("ns").asi8[-1]) if len(cleaned) else 0,
         }
-        formatted = ResultFormatterService.format_axon_results(adapted, symbol, interval, strategy_name)
+        formatted = ResultFormatterService.format_axon_results(adapted, instrument_id, interval, strategy_name)
 
         # 落盘契约与策略回测 service.run_backtest 的顶层结构对齐（列表/详情共用读取口）
         result = {
             "status": "completed",
             "message": "RL 模型回测完成",
-            "successful_currencies": [symbol],
+            "successful_currencies": [instrument_id],
             "failed_currencies": [],
             "results": formatted,
         }
@@ -1772,11 +1789,11 @@ class RLService:
                 "engine": "kernel",
                 "spec_version": KERNEL_SPEC_VERSION,
             },
-            symbols=[symbol],
+            instrument_ids=[instrument_id],
             timeframes=[interval],
             engine_type="axon",
             config={
-                "symbols": [symbol],
+                "instrument_ids": [instrument_id],
                 "interval": interval,
                 "market": "spot" if candle_type == "spot" else "um",
                 "initial_capital": initial_capital,
@@ -1790,7 +1807,7 @@ class RLService:
         return {
             "task_id": task_id,
             "strategy_name": strategy_name,
-            "symbol": symbol,
+            "instrument_id": instrument_id,
             "interval": interval,
             "total_pnl": kernel_result["total_pnl"],
             "total_return_pct": kernel_result["total_return_pct"],

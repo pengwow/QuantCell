@@ -104,7 +104,7 @@ class StrategyRuntime:
 
     # 运行时状态字段（供 worker_system 与 WebSocket 状态广播消费）
     strategy: Any = None
-    symbols: list[str] = field(default_factory=list)
+    instrument_ids: list[str] = field(default_factory=list)
     params: dict[str, Any] = field(default_factory=dict)
     mode: str = "paper"
     order_count: int = 0
@@ -137,7 +137,7 @@ class StrategyRuntime:
             "stopped_at": self.stopped_at,
             # 新增字段
             "strategy_name": self.name,
-            "symbols": self.symbols,
+            "instrument_ids": self.instrument_ids,
             "params": self.params,
             "mode": self.mode,
             "order_count": self.order_count,

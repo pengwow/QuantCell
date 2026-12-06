@@ -14,7 +14,7 @@ from strategy.price_plan import PricePlan, PricePlanLevel, PricePlanSummary
 
 
 def _cfg(name, **params):
-    return StrategyConfig(name=name, symbol="BTCUSDT", position_limit=0.1, params=params)
+    return StrategyConfig(name=name, instrument_id="BTCUSDT.BINANCE", position_limit=0.1, params=params)
 
 
 def _bar(close, **_ignored):

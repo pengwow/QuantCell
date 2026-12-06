@@ -158,8 +158,8 @@ def test_build_venue_snapshot_caliber():
             {},
         ],
     )
-    venue = rec.build_venue_snapshot(adapter, "BTC/USDT")
-    assert venue["positions"] == {"BTC/USDT": 1.0}
+    venue = rec.build_venue_snapshot(adapter, "BTCUSDT.BINANCE")
+    assert venue["positions"] == {"BTCUSDT.BINANCE": 1.0}
     assert venue["cash"] == 12_000.0 - (100.0 - 30.0)
     assert venue["fill_ids"] == ["binfut:BTCUSDT:1", "binfut:BTCUSDT:2"]
 
@@ -168,14 +168,14 @@ def test_run_periodic_reconcile_clean_writes_ok_report(db_session, tmp_path):
     """干净对账：落盘 *_reconcile_last_ok.json 并 INFO 落库"""
     journal_dir = _journal_dir(tmp_path)
     # 影子账本锚点新口径：fill_id = Rust trade_id 归一串（与引擎同源），直接集合比对
-    driver = _FakeDriver({"positions": {"BTC/USDT": 0.5}, "cash": 10_000.0, "fill_ids": ["binfut:BTCUSDT:7"]})
+    driver = _FakeDriver({"positions": {"BTCUSDT.BINANCE": 0.5}, "cash": 10_000.0, "fill_ids": ["binfut:BTCUSDT:7"]})
     adapter = _FakeAdapter(
         positions=[{"symbol": "BTCUSDT", "side": "Buy", "quantity": 0.5, "unrealized_pnl": 0.0}],
         balance={"USDT": {"available": 10_000.0, "locked": 0.0}},
         trades=[{"trade_id": "binfut:BTCUSDT:7"}],
     )
 
-    imported = rec.run_periodic_reconcile(WID, driver, adapter, "BTC/USDT", journal_dir)
+    imported = rec.run_periodic_reconcile(WID, driver, adapter, "BTCUSDT.BINANCE", journal_dir)
 
     assert len(imported) == 1 and imported[0]["ok"] is True
     on_disk = json.loads(Path(journal_dir, f"worker_{WID}.reconcile_last_ok.json").read_text())

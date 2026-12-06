@@ -7,6 +7,7 @@ Task 7/9 结束后 routes helper 与前端类型对齐的验收用例也从这�
 import pytest
 from pydantic import ValidationError
 
+from vocab import expand_symbol
 from worker.vocab import normalize_position_side, normalize_side
 
 
@@ -50,6 +51,26 @@ class TestNormalizePositionSide:
             normalize_position_side(raw)
 
 
+class TestExpandSymbol:
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("BTCUSDT", "BTC/USDT"),
+            ("eth-usdt", "ETH/USDT"),
+            ("BTC/USDT", "BTC/USDT"),
+            # 命名空间标识不是紧缩交易对，不能删除合约代码中的 -/_。
+            ("cffex:IF2512", "CFFEX:IF2512"),
+            ("XSHG:600000", "XSHG:600000"),
+            ("CFFEX:IF_2512-DEBUG", "CFFEX:IF_2512-DEBUG"),
+            # 无冒号的旧输入仍走既有分隔符清洗；识别不出报价币时不再猜测拆分。
+            ("ABC-DEF", "ABCDEF"),
+            ("ABC_DEF", "ABCDEF"),
+        ],
+    )
+    def test_preserves_crypto_and_market_namespaces(self, raw: str, expected: str) -> None:
+        assert expand_symbol(raw) == expected
+
+
 class TestSchemaLiteral:
     """schemas 的方向字段必须 Literal 强校验（裸 str 是脏数据的入口之一）。"""
 
@@ -59,7 +80,7 @@ class TestSchemaLiteral:
         from worker import schemas
 
         p = schemas.PositionInfo(
-            symbol="BTC/USDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="long",
             quantity=1.0,
             entry_price=50000.0,
@@ -77,7 +98,7 @@ class TestSchemaLiteral:
 
         with pytest.raises(ValidationError):
             schemas.PositionInfo(
-                symbol="BTC/USDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="LONG",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -95,7 +116,7 @@ class TestSchemaLiteral:
         with pytest.raises(ValidationError):
             schemas.OrderInfo(
                 order_id="o1",
-                symbol="BTC/USDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="BUY",
                 order_type="market",
                 quantity=1.0,

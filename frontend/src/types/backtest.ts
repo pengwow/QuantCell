@@ -5,6 +5,7 @@
 
 // 方向词汇值域事实源：生成的 vocab.generated.ts（P2-5），不再散写 'buy' | 'sell'
 import type { Side } from './vocab.generated';
+import type { InstrumentId } from '@/utils/instrumentId';
 
 // 回放数据中的 K 线原始字段（后端字段名与前端类型存在差异，按 index signature 兜底）
 export interface ReplayKline {
@@ -35,7 +36,7 @@ export interface TradeFill {
 // 2026-10-20 契约调整：side → entry_side，新增 exit_side / direction 语义（多空）/ fills
 export interface Trade {
   trade_id: string;
-  symbol: string;
+  instrument_id: InstrumentId;
   timestamp: number;        // 开仓时间（秒级）
   formatted_time: string;   // 开仓展示时间
   entry_time: string;       // 开仓 ISO UTC
@@ -70,7 +71,7 @@ export interface BacktestMetric {
 
 // 回测配置接口
 export interface BacktestConfig {
-  symbols: string[];
+  instrument_ids: InstrumentId[];
   start_time: string;
   end_time: string;
   interval: string;
@@ -119,8 +120,8 @@ export interface BacktestTask {
   status: string;
   total_return?: number;
   max_drawdown?: number;
-  /** /backtest/list 行附带字段（RL 回测历史页展示参数用；老页面未引用） */
-  symbols?: string[];
+  /** /backtest/list 行附带的统一标的身份 */
+  instrument_ids?: InstrumentId[];
   intervals?: string[];
   engine_type?: string;
   updated_at?: string;
@@ -146,7 +147,7 @@ export interface BacktestSummaryData {
   id: string;
   strategy_name: string;
   status: string;
-  symbols?: string[];
+  instrument_ids?: InstrumentId[];
   intervals?: string[];
   engine_type?: string;
   created_at?: string;
@@ -155,7 +156,7 @@ export interface BacktestSummaryData {
   metrics: Record<string, number | string>;
   /** 回测配置（任务文件常缺，从 DB 任务行补全；缺哪些键就省略哪些段） */
   backtest_config?: {
-    symbols?: string[];
+    instrument_ids?: InstrumentId[];
     interval?: string;
     start_time?: string;
     end_time?: string;
@@ -181,7 +182,7 @@ export interface BacktestDetailData {
   backtest_config: BacktestConfig;
   strategy_config?: {
     params?: Record<string, unknown>;
-    strategy_params_by_symbol?: Record<string, Record<string, unknown>>;
+    strategy_params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
   };
   metrics: BacktestMetric[];
   equity_curve: EquityData[];
@@ -270,20 +271,20 @@ export interface FactorSnapshotRow {
 // 生效保证金规格：引擎回显实际生效值（含档位来源）；旧任务回退配置时没有 bracket_source。
 // 详情页与回放页（单品种/组合）共用，交易表「保证金占用」列的杠杆来源
 export interface EffectiveMarginSpec {
-  symbol: string;
+  instrument_id: InstrumentId;
   leverage: number;
   margin_mode?: 'isolated' | 'cross';
   bracket_source?: 'db' | 'snapshot' | 'default';
 }
 
 // 详情/回放三处共用的「保证金占用」列杠杆表构造：
-// 仅启用保证金（margin_applied=true）时返回 symbol -> leverage 映射，否则 undefined（表格不渲染该列）
+// 仅启用保证金（margin_applied=true）时返回 instrument_id -> leverage 映射，否则 undefined
 export const buildLeverageMap = (
   marginApplied: boolean | undefined,
   specs: EffectiveMarginSpec[] | undefined
-): Record<string, number> | undefined =>
+): Record<InstrumentId, number> | undefined =>
   marginApplied && specs?.length
-    ? Object.fromEntries(specs.map((item) => [item.symbol, item.leverage]))
+    ? Object.fromEntries(specs.map((item) => [item.instrument_id, item.leverage]))
     : undefined;
 
 // 回放数据类型（字段与后端 /replay 接口返回保持宽松兼容）
@@ -298,10 +299,10 @@ export interface ReplayData {
   }>;
   strategy_name: string;
   backtest_config: Partial<BacktestConfig> & {
-    symbol?: string;
+    instrument_id?: InstrumentId;
     interval?: string;
   };
-  symbol: string;
+  instrument_id: InstrumentId;
   interval: string;
   factors?: BacktestFactors | null;
   // 生效保证金回显：与 /detail 同源；仅启用保证金时回放交易表显示「保证金占用」列
@@ -309,9 +310,9 @@ export interface ReplayData {
   margin_specs_effective?: EffectiveMarginSpec[];
 }
 
-// 货币对信息类型
-export interface SymbolInfo {
-  symbol: string;
+// 回测标的信息（统一身份，不是采集 raw symbol）
+export interface InstrumentInfo {
+  instrument_id: InstrumentId;
   status: string;
   message: string;
 }
@@ -324,7 +325,7 @@ export type PortfolioAccountPoint = [number, number, number, number, number, num
 export interface PortfolioPositionEvent {
   t: number;          // 归属网格点（ms）
   ts: number;         // 成交时间（秒）
-  symbol: string;
+  instrument_id: InstrumentId;
   side: string;       // buy / sell（canonical 小写）
   quantity: number;        // 成交后净持仓（正多 / 负空 / 0 平仓；原 qty）
   traded_quantity: number; // 本次成交数量（带方向；原 traded_qty）
@@ -334,7 +335,7 @@ export interface PortfolioPositionEvent {
 }
 
 export interface PortfolioReplayData {
-  symbols: string[];
+  instrument_ids: InstrumentId[];
   interval: string;
   init_cash: number;
   start_ms: number;       // 统一网格起点（ms）
@@ -343,8 +344,8 @@ export interface PortfolioReplayData {
   grid_step_ms: number;   // 网格步长（ms）
   account: PortfolioAccountPoint[];
   position_events: PortfolioPositionEvent[];
-  // 持仓期收盘价点（仅净持仓非零网格）：{ symbol: [[t(ms), close], ...] }
-  position_prices: Record<string, Array<[number, number]>>;
+  // 持仓期收盘价点（仅净持仓非零网格）：{ instrument_id: [[t(ms), close], ...] }
+  position_prices: Record<InstrumentId, Array<[number, number]>>;
   trades: ReplayTrade[];
   capital_mode?: 'per_symbol' | 'shared';   // 本次回测的资金使用方式，供口径说明按模式渲染
   // 生效保证金回显：与单品种 /replay 口径一致；仅启用保证金时显示「保证金占用」列
@@ -352,10 +353,9 @@ export interface PortfolioReplayData {
   margin_specs_effective?: EffectiveMarginSpec[];
 }
 
-// 回测货币对列表数据类型
-// 后端返回数据结构: { symbols: ["ETH/USDT", "BTC/USDT"], total: 2 }
-export interface BacktestSymbols {
-  symbols: string[];
+// 回测标的列表：{ instrument_ids: ["ETHUSDT.BINANCE"], total: 1 }
+export interface BacktestInstruments {
+  instrument_ids: InstrumentId[];
   total: number;
 }
 
@@ -373,7 +373,9 @@ export type DataPrepStep = 'checking' | 'downloading' | 'loading';
 
 // 下载进度信息
 export interface DownloadProgressInfo {
-  symbol: string;
+  instrument_id?: InstrumentId;
+  /** 采集下载任务的原生交易代码，保留 raw 语义 */
+  symbol?: string;
   progress: number;
 }
 
@@ -382,8 +384,8 @@ export interface DataPrepProgress {
   status: StageStatus;
   progress: number;
   current_step: DataPrepStep;
-  checked_symbols: number;
-  total_symbols: number;
+  checked_instruments: number;
+  total_instruments: number;
   downloading?: DownloadProgressInfo;
   message?: string;
 }
@@ -392,9 +394,9 @@ export interface DataPrepProgress {
 export interface ExecutionProgress {
   status: StageStatus;
   progress: number;
-  current_symbol: string;
-  completed_symbols: number;
-  total_symbols: number;
+  current_instrument_id: InstrumentId | '';
+  completed_instruments: number;
+  total_instruments: number;
   message?: string;
 }
 
@@ -437,7 +439,7 @@ export interface ProgressData {
     percent: number;
     current: number;
     total: number;
-    currentSymbol?: string;
+    currentInstrument?: InstrumentId | '';
   };
 }
 

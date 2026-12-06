@@ -44,6 +44,8 @@ from pathlib import Path
 BACKEND = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
+from instrument_ids import to_raw_symbol
+
 DATA_DIR = BACKEND / "data"
 TASKS_DIR = DATA_DIR / "backtest_tasks"
 RESULTS_DIR = DATA_DIR / "backtest_results"
@@ -62,7 +64,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "sma_crossover",
         "params": {"fast": 10, "slow": 30, "trend_ma": 200, "atr_period": 14},
-        "symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "interval": "15m",
         "start": "2025-01-01",
         "end": "2026-11-19",
@@ -70,7 +72,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "sma_crossover",
         "params": {"fast": 10, "slow": 30, "trend_ma": 200, "atr_period": 14},
-        "symbol": "BNBUSDT",
+        "instrument_id": "BNBUSDT.BINANCE",
         "interval": "1h",
         "start": "2025-11-24",
         "end": "2026-11-22",
@@ -78,7 +80,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "momentum",
         "params": {"bb_period": 20, "bb_std_dev": 2.0, "lookback": 20, "threshold": 0.05},
-        "symbol": "ETHUSDT",
+        "instrument_id": "ETHUSDT.BINANCE",
         "interval": "15m",
         "start": "2025-01-01",
         "end": "2026-11-19",
@@ -86,7 +88,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "momentum",
         "params": {"bb_period": 20, "bb_std_dev": 2.0, "lookback": 20, "threshold": 0.05},
-        "symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "interval": "1h",
         "start": "2026-07-01",
         "end": "2026-11-07",
@@ -94,7 +96,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "trend_follow",
         "params": {"atr_period": 14, "channel_ma_period": 20, "atr_multiplier": 2.0, "lookback": 20, "atr_mult": 3.0},
-        "symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "interval": "15m",
         "start": "2025-01-01",
         "end": "2026-11-19",
@@ -102,7 +104,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "trend_follow",
         "params": {"atr_period": 14, "channel_ma_period": 20, "atr_multiplier": 2.0, "lookback": 20, "atr_mult": 3.0},
-        "symbol": "ETHUSDT",
+        "instrument_id": "ETHUSDT.BINANCE",
         "interval": "1h",
         "start": "2026-06-30",
         "end": "2026-11-06",
@@ -112,7 +114,7 @@ SEED_MATRIX: list[dict] = [
         # 换成 momentum BNB 1h 展示真实成交
         "strategy": "momentum",
         "params": {"bb_period": 20, "bb_std_dev": 2.0, "lookback": 20, "threshold": 0.05},
-        "symbol": "BNBUSDT",
+        "instrument_id": "BNBUSDT.BINANCE",
         "interval": "1h",
         "start": "2025-11-24",
         "end": "2026-11-22",
@@ -121,7 +123,7 @@ SEED_MATRIX: list[dict] = [
         "strategy": "grid",
         # 该区间 BTC 4h close 约 75.6k~84.5k，网格上下界按此量级取
         "params": {"lower": 70000.0, "upper": 86000.0, "levels": 20},
-        "symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "interval": "4h",
         "start": "2026-10-07",
         "end": "2026-11-06",
@@ -131,7 +133,7 @@ SEED_MATRIX: list[dict] = [
         # cascade_signal 在回测里缺 state.features（sma5_vs_sma20），stub+force_rule 仍恒 Hold
         # → 0 单，改用 ETH 4h 网格；该区间 ETH close 约 2227~2616，上下界按此量级取
         "params": {"lower": 2200.0, "upper": 2650.0, "levels": 20},
-        "symbol": "ETHUSDT",
+        "instrument_id": "ETHUSDT.BINANCE",
         "interval": "4h",
         "start": "2026-10-07",
         "end": "2026-11-06",
@@ -139,7 +141,7 @@ SEED_MATRIX: list[dict] = [
     {
         "strategy": "martingale",
         "params": {"base_position": 0.1, "multiplier": 2.0, "max_multiplier": 4.0, "direction": "long"},
-        "symbol": "LTCUSDT",
+        "instrument_id": "LTCUSDT.BINANCE",
         "interval": "15m",
         "start": "2026-04-21",
         "end": "2026-11-19",
@@ -152,7 +154,7 @@ SEED_MATRIX: list[dict] = [
 FAILED_JOB: dict = {
     "strategy": "TestStrategy",
     "params": {},
-    "symbol": "BTCUSDT",
+    "instrument_id": "BTCUSDT.BINANCE",
     "interval": "15m",
     "start": "2026-01-01",
     "end": "2026-02-01",
@@ -283,8 +285,9 @@ def _archive_seed_ids(ids: set[str]) -> None:
 
 
 def _job_config(job: dict) -> dict:
+    instrument_id = job["instrument_id"]
     return {
-        "symbols": [job["symbol"]],
+        "instrument_ids": [instrument_id],
         "interval": job["interval"],
         "start_time": f"{job['start']} 00:00:00",
         "end_time": f"{job['end']} 23:59:59",
@@ -301,12 +304,13 @@ def _job_config(job: dict) -> dict:
     }
 
 
-def _data_bounds(symbol: str, interval: str) -> tuple[datetime | None, datetime | None]:
+def _data_bounds(instrument_id: str, interval: str) -> tuple[datetime | None, datetime | None]:
     """读 parquet timestamp 列最小/最大值，自动兼容 ns/µs/ms/s 时间戳单位。"""
     from utils import _find_parquet_file
     from utils.data_utils import _infer_ts_scale
 
-    path = _find_parquet_file(symbol, interval, "spot")
+    # 本地 parquet 仍按交易所 raw symbol 定位；完整 ID 只用于任务/结果身份。
+    path = _find_parquet_file(to_raw_symbol(instrument_id), interval, "spot")
     if path is None or not Path(path).is_file():
         return None, None
     import pyarrow.parquet as pq
@@ -322,9 +326,9 @@ def _data_bounds(symbol: str, interval: str) -> tuple[datetime | None, datetime 
 
 def _check_data_range(job: dict) -> str | None:
     """区间必须落在本地数据范围内；不满足返回原因，满足返回 None。"""
-    lo, hi = _data_bounds(job["symbol"], job["interval"])
+    lo, hi = _data_bounds(job["instrument_id"], job["interval"])
     if lo is None:
-        return f"缺少本地数据文件: {job['symbol']} {job['interval']}"
+        return f"缺少本地数据文件: {job['instrument_id']} {job['interval']}"
     start = datetime.fromisoformat(f"{job['start']} 00:00:00")
     end = datetime.fromisoformat(f"{job['end']} 23:59:59")
     # 日粒度比较：数据末日可能只到当天某根 bar，不苛求 23:59:59 精确覆盖
@@ -347,7 +351,7 @@ def _resolve_fallback(job: dict) -> tuple[dict, str | None]:
         StrategyLoaderService.load_strategy(
             strategy_name=job["strategy"],
             strategy_params=dict(job["params"]),
-            instrument_ids=[{"symbol": job["symbol"], "venue": "BINANCE"}],
+            instrument_ids=[job["instrument_id"]],
             bar_types=[job["interval"]],
             run_mode="backtest",
         )
@@ -464,7 +468,7 @@ def run_seed(force: bool, with_failed: bool) -> int:
 
     for idx, raw_job in enumerate(jobs):
         job, fallback_reason = _resolve_fallback(raw_job)
-        label = f"{job['strategy']} {job['symbol']} {job['interval']} {job['start']}→{job['end']}"
+        label = f"{job['strategy']} {job['instrument_id']} {job['interval']} {job['start']}→{job['end']}"
         print(f"\n[seed] ({idx + 1}/{n}) {label}")
         if fallback_reason:
             print(f"[seed]   {fallback_reason}")
@@ -479,7 +483,7 @@ def run_seed(force: bool, with_failed: bool) -> int:
             service.create_task(
                 strategy_name=job["strategy"],
                 strategy_params=job["params"],
-                symbols=[job["symbol"]],
+                instrument_ids=[job["instrument_id"]],
                 timeframes=[job["interval"]],
                 engine_type="kernel",
                 config=config,
@@ -498,7 +502,7 @@ def run_seed(force: bool, with_failed: bool) -> int:
         service.create_task(
             strategy_name=job["strategy"],
             strategy_params=job["params"],
-            symbols=[job["symbol"]],
+            instrument_ids=[job["instrument_id"]],
             timeframes=[job["interval"]],
             engine_type="kernel",
             config=config,
@@ -527,7 +531,7 @@ def run_seed(force: bool, with_failed: bool) -> int:
         entry = {
             "id": task_id,
             "strategy_name": task.get("strategy_name"),
-            "symbol": job["symbol"],
+            "instrument_id": job["instrument_id"],
             "interval": job["interval"],
             "status": status,
             "total_return": summary.get("total_return"),
@@ -546,12 +550,14 @@ def run_seed(force: bool, with_failed: bool) -> int:
             unexpected.append(label)
 
     print("\n[seed] 结果汇总")
-    header = f"{'task_id':38} {'strategy':16} {'symbol':10} {'tf':4} {'status':10} {'total_return':>12} {'trades':>8}"
+    header = (
+        f"{'task_id':38} {'strategy':16} {'instrument_id':20} {'tf':4} {'status':10} {'total_return':>12} {'trades':>8}"
+    )
     print(header)
     print("-" * len(header))
     for e in entries:
         print(
-            f"{e['id']:38} {str(e.get('strategy_name'))[:16]:16} {e.get('symbol', ''):10} "
+            f"{e['id']:38} {str(e.get('strategy_name'))[:16]:16} {e.get('instrument_id', ''):20} "
             f"{e.get('interval', ''):4} {e.get('status')!s:10} "
             f"{_fmt(e.get('total_return')):>12} {e.get('total_trades')!s:>8}"
         )
@@ -569,7 +575,7 @@ def _manifest_entry(task_id: str, job: dict, status: str) -> dict:
     return {
         "id": task_id,
         "strategy_name": job["strategy"],
-        "symbol": job["symbol"],
+        "instrument_id": job["instrument_id"],
         "interval": job["interval"],
         "status": status,
     }
@@ -592,7 +598,7 @@ def _preview() -> None:
         return
     print(f"[dry-run] --seed 将用真实引擎串行跑 {len(SEED_MATRIX) + 1} 个任务：")
     for job in [*SEED_MATRIX, FAILED_JOB]:
-        print(f"  - {job['strategy']:16} {job['symbol']:9} {job['interval']:4} {job['start']}→{job['end']}")
+        print(f"  - {job['strategy']:16} {job['instrument_id']:9} {job['interval']:4} {job['start']}→{job['end']}")
 
 
 def main(argv: list[str] | None = None) -> int:

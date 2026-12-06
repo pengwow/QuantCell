@@ -9,7 +9,7 @@ def test_spec_roundtrip_keeps_payload_and_resources():
     spec = JobSpec(
         job_id="job-1",
         kind="backtest",
-        payload={"symbols": ["BTC/USDT"], "config": {"start": "2024-01-01", "leverage": 3}},
+        payload={"instrument_ids": ["BTCUSDT.BINANCE"], "config": {"start": "2024-01-01", "leverage": 3}},
         resources={"cores": 2},
     )
 

@@ -45,7 +45,7 @@ def test_build_rl_kernel_uses_meta_transaction_cost(monkeypatch, tmp_path):
 
     mgr = StrategyManager(max_workers=1)
     try:
-        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT"])
+        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT.BINANCE"])
     finally:
         mgr.shutdown()
 
@@ -74,7 +74,7 @@ def test_build_rl_kernel_falls_back_to_constant_without_meta_field(monkeypatch, 
 
     mgr = StrategyManager(max_workers=1)
     try:
-        mgr.build_rl_kernel(2, {"model_path": str(model_path)}, "1h", ["BTCUSDT"])
+        mgr.build_rl_kernel(2, {"model_path": str(model_path)}, "1h", ["BTCUSDT.BINANCE"])
     finally:
         mgr.shutdown()
 
@@ -121,7 +121,14 @@ def test_start_rl_paper_driver_gets_meta_transaction_cost(monkeypatch, tmp_path)
     strategy_registry.register(runtime)
     mgr = StrategyManager(max_workers=1)
     try:
-        mgr.start_rl_paper(11, {"model_path": str(model_path)}, "1h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_rl_paper(
+            11,
+            {"model_path": str(model_path)},
+            "1h",
+            ["BTCUSDT-PERP.BINANCE"],
+            "binance",
+            "swap",
+        )
         assert calls["init"]["fee_rate"] == 3e-4
         assert first_round_done.wait(timeout=10)
     finally:

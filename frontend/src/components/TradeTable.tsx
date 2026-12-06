@@ -19,8 +19,8 @@ export interface TradeTableProps {
   pagination?: boolean;
   // 可选行类名（如组合回放中新成交行高亮）
   rowClassName?: (record: Trade) => string;
-  // 可选：品种 → 杠杆。传了才显示「保证金占用」列（未启用保证金时不传，避免误导）
-  leverageBySymbol?: Record<string, number>;
+  // 可选：完整 instrument_id → 杠杆。传了才显示「保证金占用」列。
+  leverageByInstrument?: Record<string, number>;
 }
 
 const formatPrice = (price: number): string => fmtNum(price, 4);
@@ -29,28 +29,18 @@ const formatQuantity = (quantity: number): string => fmtNum(quantity, 4);
 
 const formatVolume = (volume: number): string => fmtNum(volume, 2);
 
-// 引擎回显的 symbol 可能是 ETH//USDT（Rust instrument key），交易契约是 ETH/USDT，统一后再查表
-const normalizeSymbolKey = (symbol: string): string =>
-  (symbol || '').toUpperCase().replace(/\/+/g, '/').trim();
-
 const TradeTable = ({
   data,
   loading = false,
   pagination = true,
   rowClassName,
-  leverageBySymbol,
+  leverageByInstrument,
 }: TradeTableProps) => {
   const { token } = theme.useToken();
   // 分页大小跟随全局配置（条数切换器即全站开关），未指定 current 时页码仍由表格内部管理
   const [pageSize, setPageSize] = useGlobalPageSize();
 
-  // 归一化杠杆表，避免调用方还要关心 symbol 分隔符差异
-  const leverageMap: Record<string, number> = Object.fromEntries(
-    Object.entries(leverageBySymbol ?? {}).map(([symbol, leverage]) => [
-      normalizeSymbolKey(symbol),
-      leverage,
-    ])
-  );
+  const leverageMap = leverageByInstrument ?? {};
   const showMarginColumn = Object.keys(leverageMap).length > 0;
 
   const columns: ColumnsType<Trade> = [
@@ -109,7 +99,7 @@ const TradeTable = ({
             ),
             key: 'initial_margin',
             render: (_: unknown, record: Trade) => {
-              const leverage = leverageMap[normalizeSymbolKey(record.symbol)];
+              const leverage = leverageMap[record.instrument_id];
               if (!leverage || leverage <= 0) return '-';
               return formatVolume((record.entry_price * record.quantity) / leverage);
             },
@@ -146,8 +136,8 @@ const TradeTable = ({
     },
     {
       title: '标的',
-      dataIndex: 'symbol',
-      key: 'symbol',
+      dataIndex: 'instrument_id',
+      key: 'instrument_id',
       render: (value: string) => <span style={{ fontFamily: 'monospace' }}>{value || '-'}</span>,
       ellipsis: true,
     },
@@ -191,8 +181,8 @@ const TradeTable = ({
       columns={columns}
       dataSource={data}
       expandable={{ expandedRowRender: renderFills }}
-      // 旧版多品种结果各品种独立编号 rt-N 会重复，叠加 symbol 保证 rowKey 唯一
-      rowKey={(record) => `${record.symbol}-${record.trade_id}`}
+      // 多品种 round-trip 编号可能重复，叠加完整 instrument_id 保证唯一。
+      rowKey={(record) => `${record.instrument_id}-${record.trade_id}`}
       loading={loading}
       pagination={
         pagination

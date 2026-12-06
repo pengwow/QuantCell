@@ -16,7 +16,7 @@ def _worker_payload(**overrides):
         "name": "strategy-type-test",
         "trading_config": {
             "exchange": "binance",
-            "symbols_config": {"type": "symbols", "symbols": ["BTCUSDT"]},
+            "instruments_config": {"type": "instruments", "instrument_ids": ["BTCUSDT.BINANCE"]},
             "interval": "1h",
             "market_type": "futures",
             "trading_mode": "paper",

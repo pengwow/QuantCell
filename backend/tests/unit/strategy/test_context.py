@@ -7,25 +7,25 @@ from strategy.base import StrategyContext
 
 class TestStrategyContext:
     def test_default_values(self):
-        ctx = StrategyContext(symbol="BTCUSDT")
+        ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
         assert ctx.features == {}
         assert ctx.feature_dataframe is None
         assert ctx.data_type == "kline"
 
     def test_get_feature(self):
         ctx = StrategyContext(
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             features={"funding_rate": 0.0001},
         )
         assert ctx.get_feature("funding_rate") == 0.0001
 
     def test_get_feature_default(self):
-        ctx = StrategyContext(symbol="BTCUSDT")
+        ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
         assert ctx.get_feature("nonexistent", -1.0) == -1.0
 
     def test_has_feature(self):
         ctx = StrategyContext(
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             features={"funding_rate": 0.0001},
         )
         assert ctx.has_feature("funding_rate") is True
@@ -39,7 +39,7 @@ class TestStrategyContext:
             }
         )
         ctx = StrategyContext(
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             feature_dataframe=df,
             data_type="fundingRate",
         )

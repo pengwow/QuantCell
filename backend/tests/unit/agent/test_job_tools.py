@@ -48,7 +48,7 @@ class TestSubmitBacktest:
         out = _run(
             SubmitBacktestTool().execute(
                 strategy_name="SmaCross",
-                symbols=["BTCUSDT"],
+                instrument_ids=["BTCUSDT.BINANCE"],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
             )
@@ -65,7 +65,7 @@ class TestSubmitBacktest:
 
         assert isinstance(calls[0], BacktestRunRequest)
         assert calls[0].strategy_config.strategy_name == "SmaCross"
-        assert calls[0].backtest_config.symbols == ["BTCUSDT"]
+        assert calls[0].backtest_config.instrument_ids == ["BTCUSDT.BINANCE"]
 
     def test_http_exception_maps_to_business_error(self, monkeypatch):
         def boom(request):
@@ -75,7 +75,7 @@ class TestSubmitBacktest:
         out = _run(
             SubmitBacktestTool().execute(
                 strategy_name="llm_strategy",
-                symbols=["BTCUSDT"],
+                instrument_ids=["BTCUSDT.BINANCE"],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
             )
@@ -91,7 +91,7 @@ class TestSubmitBacktest:
         out = _run(
             SubmitBacktestTool().execute(
                 strategy_name="SmaCross",
-                symbols=["BTCUSDT"],
+                instrument_ids=["BTCUSDT.BINANCE"],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
             )

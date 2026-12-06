@@ -73,9 +73,9 @@ const RLBacktestDetailDrawer = ({ taskId, onClose }: RLBacktestDetailDrawerProps
             items={[
               { key: 'strategy', label: t('backtest_strategy_name'), children: data.strategy_name || '-' },
               {
-                key: 'symbol',
-                label: t('rlbt_res_symbol'),
-                children: `${config?.symbols?.[0] ?? '-'} ${config?.interval ?? ''}`,
+                key: 'instrument_id',
+                label: t('instrument_id'),
+                children: `${config?.instrument_ids?.[0] ?? '-'} ${config?.interval ?? ''}`,
               },
               ...metricItems,
             ]}

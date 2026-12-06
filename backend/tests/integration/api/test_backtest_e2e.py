@@ -23,7 +23,7 @@ class TestBacktestE2E:
                 "params": {"fast": 10, "slow": 30},
             },
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
                 "end_time": "2024-01-02 23:59:59",
@@ -68,7 +68,7 @@ class TestBacktestE2E:
             request_data = {
                 "strategy_config": {"strategy_name": strategy_name, "params": {}},
                 "backtest_config": {
-                    "symbols": ["BTCUSDT"],
+                    "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": "1h",
                     "start_time": "2024-01-01 00:00:00",
                     "end_time": "2024-01-02 23:59:59",
@@ -94,7 +94,7 @@ class TestBacktestE2E:
         request_data = {
             "strategy_config": {"strategy_name": "nonexistent_strategy", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
                 "end_time": "2024-01-02 23:59:59",
@@ -116,14 +116,11 @@ class TestBacktestE2E:
         assert data["code"] == 0
 
     def test_backtest_api_with_instrument_ids_format(self, client: TestClient, mocker):
-        """测试前端传递的 instrument_ids 格式兼容
-
-        前端可能传递不同格式的 instrument_ids，验证策略加载能正确处理。
-        """
+        """测试完整 instrument_id 请求格式能通过配置校验。"""
         request_data = {
             "strategy_config": {"strategy_name": "dual_ma", "params": {"window": 10}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
                 "end_time": "2024-01-02 23:59:59",
@@ -156,7 +153,7 @@ class TestBacktestE2E:
                 },
             },
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
                 "end_time": "2024-01-02 23:59:59",

@@ -386,7 +386,7 @@ class TestIntegration:
         from strategy.base import StrategyContext
 
         ctx = StrategyContext(
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             data_type="fundingRate",
             features={"funding_rate": 0.0001},
         )

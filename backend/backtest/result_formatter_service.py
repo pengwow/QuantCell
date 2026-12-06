@@ -11,6 +11,7 @@
 """
 
 from datetime import UTC, datetime
+from typing import Any
 
 from backtest import derived_metrics, robustness
 from utils.logger import LogType, get_logger
@@ -32,7 +33,7 @@ class ResultFormatterService:
     使用示例：
         formatted = ResultFormatterService.format_event_results(
             results=raw_results,
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             timeframe="1h",
             strategy_name="sma_cross"
         )
@@ -70,24 +71,23 @@ class ResultFormatterService:
         return mapping.get(timeframe, "1-HOUR")
 
     @staticmethod
-    def format_event_results(results: dict, symbol: str, timeframe: str, strategy_name: str) -> dict:
-        """
-        格式化事件驱动回测结果为QuantCell标准格式（单品种版本）
+    def format_event_results(results: dict, instrument_id: str, timeframe: str, strategy_name: str) -> dict:
+        """格式化事件驱动回测结果（单标的），使用完整 instrument_id。
 
         Args:
             results: 事件驱动回测原始结果
-            symbol: 品种符号
+            instrument_id: 统一标的 ID
             timeframe: 时间周期
             strategy_name: 策略名称
 
         Returns:
             dict: 格式化的回测结果
         """
-        key = f"{symbol}_{timeframe}"
+        key = f"{instrument_id}_{timeframe}"
 
         formatted = {
             key: {
-                "symbol": symbol,
+                "instrument_id": instrument_id,
                 "timeframe": timeframe,
                 "metrics": results.get("metrics", {}),
                 "trades": results.get("trades", []),
@@ -120,22 +120,16 @@ class ResultFormatterService:
     @staticmethod
     def format_event_results_multi(
         results: dict,
-        symbols: list[str],
+        instrument_ids: list[str],
         timeframe: str,
         strategy_name: str,
         instruments: dict,
     ) -> dict:
-        """
-        格式化多品种事件驱动回测结果（修复版）
-
-        核心改进：
-        1. 从 results['trades'] 和 results['positions'] 提取数据（而非 portfolio）
-        2. 使用字典的 'symbol' 字段进行过滤（修复 hasattr 问题）
-        3. 为每个品种独立计算 metrics
+        """格式化多标的事件驱动结果，按完整 instrument_id 过滤成交和持仓。
 
         Args:
-            results: 事件驱动回测原始结果（来自 EventDrivenBacktestEngine._process_results()）
-            symbols: 品种列表
+            results: 事件驱动回测原始结果
+            instrument_ids: 完整标的 ID 列表
             timeframe: 时间周期
             strategy_name: 策略名称
             instruments: Instrument映射
@@ -152,38 +146,36 @@ class ResultFormatterService:
         global_metrics = results.get("metrics", {})  # 全局指标
         equity_curve = results.get("equity_curve", [])  # 权益曲线
 
-        logger.info(f"[format_event_results_multi] 开始格式化，共 {len(symbols)} 个品种")
+        logger.info(f"[format_event_results_multi] 开始格式化，共 {len(instrument_ids)} 个标的")
         logger.info(f"[format_event_results_multi] 总交易数: {len(all_trades)}, 总持仓数: {len(all_positions)}")
 
-        # 为每个品种提取单独结果
-        for symbol in symbols:
-            key = f"{symbol}_{timeframe}"
-
-            # ✅ 正确过滤：使用字典的 'symbol' 字段（修复 hasattr 问题）
-            symbol_trades = [t for t in all_trades if isinstance(t, dict) and t.get("symbol") == symbol]
-            symbol_positions = [p for p in all_positions if isinstance(p, dict) and p.get("symbol") == symbol]
-
-            logger.debug(f"[{key}] 过滤结果: trades={len(symbol_trades)}, positions={len(symbol_positions)}")
-
-            # ✅ 为每个品种独立计算 metrics
-            symbol_metrics = ResultFormatterService.calculate_symbol_metrics(
-                trades=symbol_trades, positions=symbol_positions, account=account
+        # 为每个标的提取单独结果
+        for instrument_id in instrument_ids:
+            key = f"{instrument_id}_{timeframe}"
+            instrument_trades = [
+                trade for trade in all_trades if isinstance(trade, dict) and trade.get("instrument_id") == instrument_id
+            ]
+            instrument_positions = [
+                position
+                for position in all_positions
+                if isinstance(position, dict) and position.get("instrument_id") == instrument_id
+            ]
+            logger.debug(f"[{key}] 过滤结果: trades={len(instrument_trades)}, positions={len(instrument_positions)}")
+            instrument_metrics = ResultFormatterService.calculate_symbol_metrics(
+                trades=instrument_trades, positions=instrument_positions, account=account
             )
-
-            # ✅ 构建该品种的权益曲线（基于该品种的持仓变化）
-            symbol_equity_curve = ResultFormatterService._extract_symbol_equity_curve(
+            instrument_equity_curve = ResultFormatterService._extract_symbol_equity_curve(
                 global_equity_curve=equity_curve,
-                symbol=symbol,
-                positions=symbol_positions,
+                symbol=instrument_id,
+                positions=instrument_positions,
             )
-
             formatted[key] = {
-                "symbol": symbol,
+                "instrument_id": instrument_id,
                 "timeframe": timeframe,
-                "metrics": symbol_metrics,  # ✅ 独立计算
-                "trades": symbol_trades,  # ✅ 已正确过滤
-                "positions": symbol_positions,  # ✅ 已正确过滤
-                "equity_curve": symbol_equity_curve,  # ✅ 独立提取或使用全局
+                "metrics": instrument_metrics,
+                "trades": instrument_trades,
+                "positions": instrument_positions,
+                "equity_curve": instrument_equity_curve,
             }
 
         # 添加全局账户信息
@@ -202,12 +194,12 @@ class ResultFormatterService:
         formatted["_meta"] = {
             "engine": "event",
             "strategy": strategy_name,
-            "symbols_count": len(symbols),
+            "instrument_count": len(instrument_ids),
             "timestamp": int(now.timestamp()),
             "formatted_time": now.strftime("%Y-%m-%d %H:%M:%S"),
         }
 
-        logger.info(f"[ResultFormatterService] 多品种结果格式化完成，共 {len(symbols)} 个品种")
+        logger.info(f"[ResultFormatterService] 多标的结果格式化完成，共 {len(instrument_ids)} 个标的")
 
         return formatted
 
@@ -302,7 +294,7 @@ class ResultFormatterService:
         return metrics
 
     @staticmethod
-    def calculate_portfolio_metrics(trades, positions, equity_curve, symbols, account):
+    def calculate_portfolio_metrics(trades, positions, equity_curve, instrument_ids, account):
         """
         计算组合级别绩效指标
 
@@ -310,7 +302,7 @@ class ResultFormatterService:
             trades: 所有交易记录
             positions: 所有持仓记录
             equity_curve: 权益曲线数据
-            symbols: 品种列表
+            instrument_ids: 统一标的 ID 列表
             account: 账户信息
 
         Returns:
@@ -373,7 +365,7 @@ class ResultFormatterService:
                 "total_return": round(total_return, 2),
                 "total_pnl": round(total_pnl, 2),
                 "total_trades": len(trades),
-                "symbols_count": len(symbols),
+                "instrument_count": len(instrument_ids),
                 "winning_trades": len(winning_trades),
                 "losing_trades": len(losing_trades),
                 "win_rate": round(win_rate, 2),
@@ -390,23 +382,23 @@ class ResultFormatterService:
     @staticmethod
     def format_axon_results(
         results: dict,
-        symbol: str,
+        instrument_id: str,
         timeframe: str,
         strategy_name: str,
+        engine_to_instrument: dict[str, str] | None = None,
     ) -> dict:
-        """
-        格式化 axond 回测引擎结果为 QuantCell 标准格式（单品种版本）
+        """格式化 axon 回测结果；结果键与标的字段均使用完整 instrument_id。
 
         Args:
-            results: BacktestEngine.run_with_strategy() 返回的结果字典
-            symbol: 品种符号
+            results: 引擎结果字典
+            instrument_id: 统一标的 ID；组合视图传 PORTFOLIO
             timeframe: 时间周期
             strategy_name: 策略名称
 
         Returns:
             dict: 格式化的回测结果（与事件驱动格式兼容）
         """
-        key = f"{symbol}_{timeframe}"
+        key = "portfolio" if instrument_id == "PORTFOLIO" else f"{instrument_id}_{timeframe}"
 
         initial_capital = results.get("initial_capital", 100000.0)
         final_nav = results.get("final_nav", 0.0)
@@ -422,12 +414,16 @@ class ResultFormatterService:
 
         # 保证金模拟字段必须跟着结果走：详情接口只做字段挑选、不重建数据，
         # 这里不带上，强平事件与穿仓损失就永远到不了详情页（旧结果缺字段按契约兜底）
-        liquidation_events = ResultFormatterService._normalize_liquidation_events(results.get("liquidation_events"))
+        liquidation_events = ResultFormatterService._normalize_liquidation_events(
+            results.get("liquidation_events"), instrument_id, engine_to_instrument
+        )
         insurance_fund_loss = float(results.get("insurance_fund_loss") or 0.0)
         price_basis = str(results.get("price_basis") or "close")
         # 生效保证金回显：引擎回填的实际规格 + 强平/缩量统计；旧结果缺键时按契约兜底
         margin_applied = bool(results.get("margin_applied"))
-        margin_specs_effective = ResultFormatterService._normalize_margin_specs(results.get("margin_specs_effective"))
+        margin_specs_effective = ResultFormatterService._normalize_margin_specs(
+            results.get("margin_specs_effective"), instrument_id, engine_to_instrument
+        )
         liquidation_count = int(results.get("liquidation_count") or 0)
         # 旧结果只有事件列表、没有计数键：用事件条数兜底，避免「有强平记录却显示 0 次」
         if liquidation_count == 0 and liquidation_events:
@@ -435,7 +431,18 @@ class ResultFormatterService:
         shortfall_count = int(results.get("shortfall_count") or 0)
 
         # 计算额外指标
-        trades = results.get("trades", [])
+        trades = [
+            {**trade, "instrument_id": trade.get("instrument_id") or instrument_id}
+            if isinstance(trade, dict)
+            else trade
+            for trade in results.get("trades", [])
+        ]
+        fills_detail = ResultFormatterService._normalize_engine_rows(
+            results.get("fills_detail", []), instrument_id, engine_to_instrument
+        )
+        positions = ResultFormatterService._normalize_engine_rows(
+            results.get("positions", []), instrument_id, engine_to_instrument
+        )
 
         # 派生指标：此前 8 项写死 0，改用落盘数据就地计算（口径/归属见 spec §7）
         equity_curve_input = results.get("equity_curve", [])
@@ -746,7 +753,7 @@ class ResultFormatterService:
         # 入参有两种 fill 契约，字段取值需兼容：
         # - Rust 引擎原始字段：timestamp_ns(纳秒) / taker_side("Buy"/"Sell")
         # - RL 链预格式化 fill_rows：timestamp(秒) / side(小写) / 自带 formatted_time
-        fills_detail_raw = results.get("fills_detail", []) or []
+        fills_detail_raw = fills_detail or []
         used_fill_ids = {f.get("fill_id") for rt in trades for f in (rt.get("fills") or [])}
 
         def _unclosed_time(fd: dict) -> tuple[int, str]:
@@ -765,6 +772,7 @@ class ResultFormatterService:
             unclosed_fills.append(
                 {
                     "fill_id": fd.get("fill_id"),
+                    "instrument_id": fd.get("instrument_id") or instrument_id,
                     # 悬空 fill 只可能是开仓方向（平仓 fill 必然落在某个回合里）
                     "side": str(fd.get("taker_side") or fd.get("side") or "").lower(),
                     "offset": "open",
@@ -778,15 +786,15 @@ class ResultFormatterService:
 
         formatted = {
             key: {
-                "symbol": symbol,
+                "instrument_id": instrument_id,
                 "timeframe": timeframe,
                 "metrics": metrics_list,
                 "trades": trades,
                 # 逐笔成交明细（fill 粒度）：round-trip trades 天然稀疏（如 RL 目标
                 # 仓位策略持仓长期不归零）时由详情页兜底展示；缺省空时前端不渲染
-                "fills_detail": results.get("fills_detail", []),
+                "fills_detail": fills_detail,
                 "unclosed_fills": unclosed_fills,
-                "positions": results.get("positions", []),
+                "positions": positions,
                 "equity_curve": results.get("equity_curve", []),
                 # 清洗后的 K 线（回放页 kline_data 数据源，仅存结果 JSON）
                 "klines": results.get("klines", []),
@@ -851,32 +859,95 @@ class ResultFormatterService:
         return formatted
 
     @staticmethod
-    def _normalize_liquidation_events(events) -> list[dict]:
-        """强平事件规范化：旧结果无该字段返回空列表，时间戳统一成 int。
+    def _normalize_engine_rows(
+        rows: Any,
+        instrument_id: str,
+        engine_to_instrument: dict[str, str] | None = None,
+    ) -> list[dict]:
+        """把引擎行内旧 Instrument/symbol 字段收敛为完整 instrument_id。
 
-        引擎产出的 timestamp_ns 是纳秒整数；旧/手工结果可能缺键或带 numpy 标量，
-        统一转换后才能安全写入结果 JSON（JSON 序列化不接受 numpy 类型）。
+        单标的结果可把缺失身份的行归入当前标的；多标的组合视图必须提供显式
+        映射，无法识别的行不得默认归到首个标的，只保留原始行在组合结果中。
         """
-        if not isinstance(events, list):
+        if not isinstance(rows, list):
             return []
+        mapping = engine_to_instrument or {}
         normalized: list[dict] = []
-        for event in events:
-            if not isinstance(event, dict):
+        for row in rows:
+            if not isinstance(row, dict):
                 continue
-            item = {k: (int(v) if k == "timestamp_ns" and v is not None else v) for k, v in event.items()}
+            item = dict(row)
+            raw_identity = item.get("instrument_id") or item.get("instrument") or item.get("symbol")
+            resolved = ResultFormatterService._resolve_engine_identity(raw_identity, mapping)
+            if resolved is None and not mapping and instrument_id != "PORTFOLIO":
+                resolved = instrument_id
+            if resolved is not None:
+                item["instrument_id"] = resolved
+                item.pop("symbol", None)
+            # 组合聚合若暂时无法归因，保留原始 symbol/instrument 到后续显式
+            # 多标的映射阶段；不能在这里删除唯一身份后再按标的过滤。
+            normalized.append(item)
+        return normalized
+
+    @staticmethod
+    def _resolve_engine_identity(value: Any, mapping: dict[str, str]) -> str | None:
+        """仅通过本次请求建立的显式映射解析引擎身份，不做包含匹配。"""
+        if value is None:
+            return None
+        if isinstance(value, dict):
+            explicit = value.get("instrument_id")
+            if explicit and str(explicit) in mapping.values():
+                return str(explicit)
+            value = value.get("symbol") or (
+                f"{value['base']}/{value['quote']}" if value.get("base") and value.get("quote") else None
+            )
+        elif isinstance(value, (list, tuple)):
+            if len(value) >= 3 and all(isinstance(part, str) for part in value[1:3]):
+                value = f"{value[1]}/{value[2]}"
+            else:
+                return None
+        if value is None:
+            return None
+        text = str(value)
+        if text in mapping.values():
+            return text
+        if text in mapping:
+            return mapping[text]
+        try:
+            from vocab import expand_symbol
+
+            return mapping.get(expand_symbol(text))
+        except Exception:
+            return None
+
+    @staticmethod
+    def _normalize_liquidation_events(
+        events,
+        instrument_id: str,
+        engine_to_instrument: dict[str, str] | None = None,
+    ) -> list[dict]:
+        """强平事件规范化并输出完整 instrument_id，时间戳统一成 int。"""
+        rows = ResultFormatterService._normalize_engine_rows(events, instrument_id, engine_to_instrument)
+        normalized: list[dict] = []
+        for item in rows:
+            if item.get("instrument_id") not in {instrument_id, None} and instrument_id != "PORTFOLIO":
+                continue
+            item = {k: (int(v) if k == "timestamp_ns" and v is not None else v) for k, v in item.items()}
             item.setdefault("timestamp_ns", 0)
             normalized.append(item)
         return normalized
 
     @staticmethod
-    def _normalize_margin_specs(specs) -> list[dict]:
-        """生效保证金规格规范化：旧结果无该字段返回空列表，非 dict 项直接丢弃。
-
-        引擎经 pyo3 返回 list[dict]；结果 JSON 要落盘，转成纯 dict 才能安全序列化。
-        """
-        if not isinstance(specs, list):
-            return []
-        return [dict(item) for item in specs if isinstance(item, dict)]
+    def _normalize_margin_specs(
+        specs,
+        instrument_id: str,
+        engine_to_instrument: dict[str, str] | None = None,
+    ) -> list[dict]:
+        """生效保证金规格输出完整 instrument_id；非 dict 项丢弃。"""
+        rows = ResultFormatterService._normalize_engine_rows(specs, instrument_id, engine_to_instrument)
+        return [
+            item for item in rows if instrument_id == "PORTFOLIO" or item.get("instrument_id") in {instrument_id, None}
+        ]
 
     @staticmethod
     def _calc_return_from_pnl(total_pnl: float, initial_capital: float) -> float:

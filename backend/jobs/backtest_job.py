@@ -120,5 +120,5 @@ def run_backtest_job(spec: JobSpec) -> JobResult:
         status=job_status,
         result_ref=task_id,
         error=None if job_status == "succeeded" else str(result.get("message") or ""),
-        metrics={"symbols": len(backtest_config.get("symbols") or [])},
+        metrics={"instruments": len(backtest_config.get("instrument_ids") or [])},
     )

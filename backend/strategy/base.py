@@ -22,7 +22,8 @@ class StrategyConfig:
     """策略通用配置。"""
 
     name: str
-    symbol: str = "BTCUSDT"
+    # 纯策略单测可留空；回测/worker 进入引擎前必须显式提供完整 ID，禁止默认 venue。
+    instrument_id: str = ""
     interval: float = 1.0
     position_limit: float = 0.1
     params: dict[str, Any] = field(default_factory=dict)
@@ -48,7 +49,8 @@ class StrategyContext:
     - last_funding_rate / last_funding_time 保留为只读 0
     """
 
-    symbol: str
+    # 策略域统一标的标识：完整 SYMBOL.VENUE；不提供 instrument/symbol 旧别名。
+    instrument_id: str
     closes: list[float] = field(default_factory=list)
     highs: list[float] = field(default_factory=list)
     lows: list[float] = field(default_factory=list)
@@ -57,7 +59,7 @@ class StrategyContext:
     orders: list[dict] = field(default_factory=list)
 
     # —— 现货腿支持 (funding_arbitrage 用) ——
-    spot_symbol: str = ""
+    spot_instrument_id: str = ""
     spot_close: float = 0.0
     spot_volume: float = 0.0
     spot_target_position: float = 0.0  # 现货目标仓位(策略 set, baseline 读)
@@ -69,6 +71,13 @@ class StrategyContext:
     features: dict[str, float] = field(default_factory=dict)
     feature_dataframe: pd.DataFrame | None = None
     data_type: str = "kline"
+
+    # —— 事件回调快照 ——
+    # axon 新契约完成前，positions/last_price/books 的字典键仍是引擎现有格式
+    # （当前加密为 BASE/QUOTE）。适配器原样透传，不能在这里假定它们已是完整 ID。
+    last_price: dict[str, float] = field(default_factory=dict)
+    books: dict[str, dict] = field(default_factory=dict)
+    event_time_ns: int = 0
 
     def get_feature(self, name: str, default: float = 0.0) -> float:
         """获取特征值。"""
@@ -134,6 +143,18 @@ class BaseStrategy(ABC):
     @abstractmethod
     def on_bar(self, bar: dict, ctx: StrategyContext | None = None) -> Action:
         """必须实现：每根 K 线返回 Action。ctx 可选，用于兼容新老调用方式。"""
+
+    def on_quote(self, quote: dict, ctx: StrategyContext | None = None) -> None:
+        """可选：完整盘口快照回调；仅显式开启事件转发后触发。"""
+        return None
+
+    def on_trade(self, trade: dict, ctx: StrategyContext | None = None) -> None:
+        """可选：逐笔成交回调；仅显式开启事件转发后触发。"""
+        return None
+
+    def on_order(self, order: dict, ctx: StrategyContext | None = None) -> None:
+        """可选：订单状态回调；不保证每个内部调仓单都有 Submitted 事件。"""
+        return None
 
     def on_fill(self, fill: dict, ctx: StrategyContext | None = None) -> None:
         """可选：成交回调。"""

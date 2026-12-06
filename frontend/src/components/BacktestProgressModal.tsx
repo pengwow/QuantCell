@@ -68,7 +68,7 @@ export interface ProgressData {
     percent: number;
     current: number;
     total: number;
-    currentSymbol?: string;
+    currentInstrument?: string;
     message?: string;
   };
   analysis?: {
@@ -186,7 +186,7 @@ const BacktestProgressModal = ({
           {(stepStatus.execution === 'process' || stepStatus.execution === 'wait') && progressData.execution && (
             <>
               <Text type="secondary">
-                {progressData.execution.message || (t('backtest_executing', { progress: progressData.execution.currentSymbol || t('loading') || '准备中' }) || `正在回测: ${progressData.execution.currentSymbol || '准备中'}`)}
+                {progressData.execution.message || (t('backtest_executing', { progress: progressData.execution.currentInstrument || t('loading') || '准备中' }) || `正在回测: ${progressData.execution.currentInstrument || '准备中'}`)}
                 <span style={{ marginLeft: 8, color: token.colorTextTertiary }}>
                   ({progressData.execution.current}/{progressData.execution.total})
                 </span>

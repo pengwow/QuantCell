@@ -40,6 +40,7 @@ class AlwaysLong(BaseStrategy):
 
 WINDOW = {
     "symbols": ["BTCUSDT"],
+    "instrument_ids": ["BTCUSDT.BINANCE"],
     "interval": "1h",
     "candle_type": "spot",
     "start": "2025-01-01",
@@ -184,7 +185,7 @@ def test_creates_task_with_trial_params_and_session_window(env):
     kwargs = calls["create_task"]
     assert kwargs["strategy_name"] == data["strategy_name"]
     assert kwargs["strategy_params"] == {"fast": 5.0}
-    assert kwargs["symbols"] == ["BTCUSDT"]
+    assert kwargs["instrument_ids"] == ["BTCUSDT.BINANCE"]
     assert kwargs["timeframes"] == ["1h"]
     assert kwargs["config"]["start_time"] == "2025-01-01"
     assert kwargs["config"]["end_time"] == "2025-03-01"
@@ -283,6 +284,7 @@ def test_run_backtest_task_keeps_real_validation_and_persists(env, start, end):
         config={
             "scenario": "strategy",
             "symbols": ["BTCUSDT", "ETHUSDT"],
+            "instrument_ids": ["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
             "interval": "4h",
             "candle_type": "future",
             "start": start,
@@ -296,7 +298,7 @@ def test_run_backtest_task_keeps_real_validation_and_persists(env, start, end):
     resp = research_routes._run_backtest_task(
         strategy_name="rs_probe",
         params=params,
-        symbols=cfg["symbols"],
+        instrument_ids=cfg["instrument_ids"],
         interval=cfg["interval"],
         start=cfg["start"],
         end=cfg["end"],
@@ -310,7 +312,7 @@ def test_run_backtest_task_keeps_real_validation_and_persists(env, start, end):
     row = db.query(BacktestTask).filter_by(id=task_id).one()
     stored = json.loads(row.backtest_config)
     # 窗口/标的/周期/资金逐字段等于会话记录，没被转换或默认值替换
-    assert stored["symbols"] == ["BTCUSDT", "ETHUSDT"]
+    assert stored["instrument_ids"] == ["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"]
     assert stored["interval"] == "4h"
     assert stored["start_time"] == start
     assert stored["end_time"] == end

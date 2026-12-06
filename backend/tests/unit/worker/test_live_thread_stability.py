@@ -23,7 +23,7 @@ def _fake_strategy():
     from types import SimpleNamespace
 
     return SimpleNamespace(
-        config=SimpleNamespace(name="dual_ma", symbol="BTCUSDT"),
+        config=SimpleNamespace(name="dual_ma", instrument_id="BTCUSDT-PERP.BINANCE"),
         on_start=lambda ctx: None,
         on_bar=lambda bar, ctx: None,
     )
@@ -133,7 +133,13 @@ def test_connect_flaky_self_heals_and_keeps_running(monkeypatch, tmp_path):
     strategy_registry.register(runtime)
     try:
         mgr.start_crypto_live(
-            31, {"credentials_account": "acct-1"}, {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "swap"
+            31,
+            {"credentials_account": "acct-1"},
+            {"BTCUSDT-PERP.BINANCE": _fake_strategy()},
+            "1h",
+            ["BTCUSDT-PERP.BINANCE"],
+            "binance",
+            "swap",
         )
         # 第 1 轮 connect 失败 → 20ms 退避 → 第 2 轮成功并持续 tick（远小于 5s）
         assert stable_tick.wait(timeout=5), "connect 抖动后应在退避一拍内自愈并恢复 tick"
@@ -204,7 +210,13 @@ def test_runtime_crash_self_heals_to_next_round(monkeypatch, tmp_path):
     strategy_registry.register(runtime)
     try:
         mgr.start_crypto_live(
-            32, {"credentials_account": "acct-1"}, {"BTCUSDT": _fake_strategy()}, "1h", ["BTCUSDT"], "binance", "swap"
+            32,
+            {"credentials_account": "acct-1"},
+            {"BTCUSDT-PERP.BINANCE": _fake_strategy()},
+            "1h",
+            ["BTCUSDT-PERP.BINANCE"],
+            "binance",
+            "swap",
         )
         driver = driver_holder["d"]
         deadline = time.time() + 5
@@ -274,3 +286,33 @@ def test_monitor_sweep_only_touched_zombie_states(monkeypatch):
             if run is not None and run.get("stop_event") is not None:
                 run["stop_event"].set()
             strategy_registry.unregister(wid)
+
+
+def test_monitor_sweep_does_not_delete_replacement_generation(monkeypatch):
+    """R5-F2：扫描快照是旧 run，但锁内发现已是新 run 时不得落 error/pop。"""
+    from worker.state import StrategyRuntime, strategy_registry
+    from worker.strategy_manager import StrategyManager
+
+    _patch_infra(monkeypatch)
+    manager = StrategyManager()
+    dead = threading.Thread(target=lambda: None, daemon=True)
+    dead.start()
+    dead.join()
+    replacement = {"generation": "B", "thread": dead, "stop_event": threading.Event()}
+    runtime = StrategyRuntime(worker_id=45, strategy_id=0, name="w45", status="running")
+    strategy_registry.register(runtime)
+    manager._kernel_runs[45] = replacement
+
+    # 让扫描开始时拿到的 run 快照与当前字典不同，模拟旧扫描在锁外等待后换代。
+    class _Runs(dict):
+        def items(self):
+            return iter([(45, {"generation": "A", "thread": dead, "stop_event": threading.Event()})])
+
+    monkeypatch.setattr(manager, "_kernel_runs", _Runs({45: replacement}))
+    try:
+        manager._sweep_dead_driver_threads()
+        assert manager._kernel_runs[45] is replacement
+        assert runtime.status == "running"
+    finally:
+        manager._kernel_runs.clear()
+        strategy_registry.unregister(45)

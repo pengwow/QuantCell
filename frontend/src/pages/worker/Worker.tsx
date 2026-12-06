@@ -175,8 +175,8 @@ const Worker = () => {
     return workers.filter((worker) => {
       const matchesSearch = !searchKeyword ||
         worker.name.toLowerCase().includes(searchKeyword.toLowerCase()) ||
-        worker.trading_config?.symbols_config?.symbols?.some(
-          (s: string) => s.toLowerCase().includes(searchKeyword.toLowerCase())
+        worker.trading_config?.instruments_config?.instrument_ids?.some(
+          (instrumentId) => instrumentId.toLowerCase().includes(searchKeyword.toLowerCase())
         );
       const matchesStatus = !statusFilter || worker.status === statusFilter;
       return matchesSearch && matchesStatus;
@@ -277,10 +277,10 @@ const Worker = () => {
       // 有计划：确认弹窗。onOk 返回 rejection 时 antd 保持弹窗打开，形成「必须填参考价才能启动」闭环。
       // 取价标的 = worker 全量标的；确认弹窗逐个静默取价写入 refPricesRef，onOk 按标的上报。
       // params：worker 创建时的策略参数覆盖（config.strategy_params），预览仅展示；启动固化走后端完整合并。
-      const symbols = worker.trading_config?.symbols_config?.symbols ?? [];
+      const instrumentIds = worker.trading_config?.instruments_config?.instrument_ids ?? [];
       const workerParams = (worker.config?.strategy_params ?? {}) as Record<string, unknown>;
       const refPricesRef: { current: Record<string, number | null> } = {
-        current: Object.fromEntries(symbols.map((s) => [s, null])),
+        current: Object.fromEntries(instrumentIds.map((instrumentId) => [instrumentId, null])),
       };
       modal.confirm({
         title: t('pricePlan.worker_confirm_title', { name: worker.name }),
@@ -289,19 +289,19 @@ const Worker = () => {
         content: (
           <StartPlanConfirm
             strategyName={name as string}
-            symbols={symbols}
+            instrumentIds={instrumentIds}
             exchange={worker.trading_config?.exchange ?? null}
             marketType={worker.trading_config?.market_type ?? null}
             params={workerParams}
-            paramsBySymbol={
-              (worker.config?.strategy_params_by_symbol ?? {}) as Record<string, Record<string, unknown>>
+            paramsByInstrument={
+              (worker.config?.strategy_params_by_instrument ?? {}) as Record<string, Record<string, unknown>>
             }
             refPricesRef={refPricesRef}
           />
         ),
         onOk: async () => {
           // 首标的参考价缺失即阻断（与后端「必须有锚点才固化」契约一致）
-          const first = symbols[0];
+          const first = instrumentIds[0];
           if (!first || refPricesRef.current[first] == null) {
             apiMessage.warning(t('pricePlan.worker_ref_price_required'));
             throw new Error('ref_price required');

@@ -22,7 +22,7 @@ from pathlib import Path
 from axon_quant import worker as axon_worker
 from sqlalchemy.orm import Session
 
-from exchange.axon_exchange_adapter import db_symbol_to_rust
+from instrument_ids import split_legacy_crypto_symbol, to_raw_symbol
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
 
@@ -161,40 +161,37 @@ def recent_reconcile_summaries(worker_id: int, limit: int = 5, *, db: Session | 
         return _run(session)
 
 
-def build_venue_snapshot(adapter, db_symbol: str, since_ms: int | None = None) -> dict:
-    """从 axon_quant Rust 签名直连拼装 venue 三资快照，口径对齐 Rust fetch_venue_snapshot：
+def build_venue_snapshot(adapter, instrument_id: str, since_ms: int | None = None) -> dict:
+    """从交易所签名接口拼装 venue 三资快照。
 
-    - positions：signed 净额、key=BASE/QUOTE（DB 形态，与影子账本 snapshot 同源）、
-      近零过滤；Rust Position.quantity 为绝对值，方向由 side（Buy/Sell）表达
-    - cash：钱包 available+locked − 未实现盈亏（合约钱包余额含未实现，钱包口径要扣回）
-    - fill_ids：窗口内成交 id 集合（Rust 归一口径，与影子账本 fill_ids 同源可直比）；
-      since_ms=None 拉最近 N 笔（宁宽勿窄，窄窗口会把 local 已见成交误报成
-      extra_fills）
+    输出 positions 使用完整 instrument_id 与本地影子账比对；
+    raw symbol 仅用于交易所请求和原始回报过滤，不进入统一账务键。
     """
-    rust_symbol = db_symbol_to_rust(db_symbol)
+    raw_symbol = to_raw_symbol(instrument_id)
 
     positions: dict[str, float] = {}
     unrealized = 0.0
-    for p in adapter.fetch_positions() or []:
-        # get_positions 是账户级接口；只取本 worker 交易的品种
-        if p.get("symbol") != rust_symbol:
+    for position in adapter.fetch_positions() or []:
+        # get_positions 是账户级接口；只取本 worker 交易的 raw 品种。
+        if str(position.get("symbol") or "").upper() != raw_symbol:
             continue
-        qty = float(p.get("quantity") or 0.0)
+        qty = float(position.get("quantity") or 0.0)
         if not qty:
             continue
-        side = str(p.get("side") or "").lower()
+        side = str(position.get("side") or "").lower()
         signed = qty if side in ("buy", "long") else -qty
-        positions[db_symbol] = positions.get(db_symbol, 0.0) + signed
-        unrealized += float(p.get("unrealized_pnl") or 0.0)
-    positions = {k: q for k, q in positions.items() if abs(q) > 1e-12}
+        positions[instrument_id] = positions.get(instrument_id, 0.0) + signed
+        unrealized += float(position.get("unrealized_pnl") or 0.0)
+    positions = {key: qty for key, qty in positions.items() if abs(qty) > 1e-12}
 
     balance = adapter.fetch_futures_balance() or {}
-    settle = db_symbol.partition("/")[2] or "USDT"
-    wallet_balance = balance.get(settle) or {}
+    base, quote = split_legacy_crypto_symbol(raw_symbol)
+    del base
+    wallet_balance = balance.get(quote) or {}
     cash = float(wallet_balance.get("available") or 0.0) + float(wallet_balance.get("locked") or 0.0) - unrealized
 
-    trades = adapter.fetch_my_trades(db_symbol, since_ms=since_ms, limit=_FILLS_WINDOW_LIMIT) or []
-    fill_ids = sorted({str(t["trade_id"]) for t in trades if t.get("trade_id")})
+    trades = adapter.fetch_my_trades(raw_symbol, since_ms=since_ms, limit=_FILLS_WINDOW_LIMIT) or []
+    fill_ids = sorted({str(trade["trade_id"]) for trade in trades if trade.get("trade_id")})
 
     return {"positions": positions, "cash": cash, "fill_ids": fill_ids}
 
@@ -203,7 +200,7 @@ def run_periodic_reconcile(
     worker_id: int,
     driver,
     adapter,
-    db_symbol: str,
+    instrument_id: str,
     journal_dir: str | Path,
     since_ms: int | None = None,
 ) -> list[dict]:
@@ -216,7 +213,7 @@ def run_periodic_reconcile(
         本次新落库的摘要（import_reconcile_reports 返回值）。
     """
     local = driver.snapshot()
-    venue = build_venue_snapshot(adapter, db_symbol, since_ms)
+    venue = build_venue_snapshot(adapter, instrument_id, since_ms)
     # open_orders_verified=True 时 reconcile 才会比对挂单差集；周期对账未拉
     # 挂单，缺省 False 让引擎跳过该比对（同 worker_3 孤儿单误报的根因规避）
     report = axon_worker.reconcile(local, venue)
@@ -256,7 +253,7 @@ def _log_reconcile_summary(session: Session, worker_id: int, payload: dict) -> b
 def funding_breaks(
     worker_id: int,
     adapter,
-    db_symbol: str,
+    instrument_id: str,
     since_ms: int,
     local_positions: dict | None = None,
     *,
@@ -279,7 +276,12 @@ def funding_breaks(
     """
 
     def _run(session: Session) -> dict:
-        rows = adapter.get_income(symbol=db_symbol, income_type="FUNDING_FEE", start_ms=since_ms, limit=1000)
+        rows = adapter.get_income(
+            symbol=to_raw_symbol(instrument_id),
+            income_type="FUNDING_FEE",
+            start_ms=since_ms,
+            limit=1000,
+        )
         net: dict[str, float] = {}
         for r in rows:
             currency = r.get("asset") or "USDT"
@@ -325,7 +327,7 @@ def close_consistency(worker_id: int, *, db: Session | None = None) -> dict:
     def _run(session: Session) -> dict:
         trades = (
             session.query(
-                WorkerTrade.symbol,
+                WorkerTrade.instrument_id,
                 WorkerTrade.fill_id,
                 WorkerTrade.round_trip_id,
                 WorkerTrade.realized_pnl,
@@ -333,16 +335,16 @@ def close_consistency(worker_id: int, *, db: Session | None = None) -> dict:
             .filter(WorkerTrade.worker_id == worker_id)
             .all()
         )
-        rt_symbols = {t.symbol for t in trades if t.round_trip_id}
-        trade_symbols = {t.symbol for t in trades}
-        closed_symbols = {
-            row.symbol
-            for row in session.query(WorkerPosition.symbol)
+        rt_instruments = {trade.instrument_id for trade in trades if trade.round_trip_id}
+        trade_instruments = {trade.instrument_id for trade in trades}
+        closed_instruments = {
+            row.instrument_id
+            for row in session.query(WorkerPosition.instrument_id)
             .filter(WorkerPosition.worker_id == worker_id, WorkerPosition.status == "CLOSED")
             .all()
         }
-        # 优先核对该品种确实留有成交记录的，纯残留 CLOSED 行不判 break
-        broken_closed = sorted(closed_symbols & (trade_symbols - rt_symbols))
+        # 优先核对该标的确实留有成交记录的，纯残留 CLOSED 行不判 break
+        broken_closed = sorted(closed_instruments & (trade_instruments - rt_instruments))
         unfinalized = sum(1 for t in trades if t.round_trip_id and t.realized_pnl is None and _is_finalize_row(t))
 
         counts = {"closed_without_rt": len(broken_closed), "rt_unfilled_pnl": unfinalized}
@@ -350,7 +352,7 @@ def close_consistency(worker_id: int, *, db: Session | None = None) -> dict:
             "kind": "close",
             "ok": not any(counts.values()),
             "counts": counts,
-            "symbols": broken_closed[:10],
+            "instrument_ids": broken_closed[:10],
         }
         _log_reconcile_summary(session, worker_id, payload)
         return payload
@@ -365,7 +367,7 @@ def run_funding_close_reconcile(
     worker_id: int,
     driver,
     adapter,
-    db_symbol: str,
+    instrument_id: str,
     since_ms: int,
     *,
     db: Session | None = None,
@@ -380,7 +382,7 @@ def run_funding_close_reconcile(
     """
     local = driver.snapshot()
     out = [
-        funding_breaks(worker_id, adapter, db_symbol, since_ms, local_positions=local.positions or {}, db=db),
+        funding_breaks(worker_id, adapter, instrument_id, since_ms, local_positions=local.positions or {}, db=db),
         close_consistency(worker_id, db=db),
     ]
     return [item for item in out if not item.get("skipped")]

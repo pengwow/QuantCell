@@ -40,11 +40,11 @@ def _rt(fills: list[dict]) -> dict:
 def _run_formatter(results: dict) -> dict:
     formatted = ResultFormatterService.format_axon_results(
         results=results,
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="grid",
     )
-    return formatted["BTCUSDT_1h"]
+    return formatted["BTCUSDT-PERP.BINANCE_1h"]
 
 
 def test_all_fills_matched_no_unclosed():
@@ -52,7 +52,8 @@ def test_all_fills_matched_no_unclosed():
     fills = [_fill(0, 1_000_000_000), _fill(1, 2_000_000_000)]
     entry = _run_formatter({"trades": [_rt(fills)], "fills_detail": fills})
     assert entry["unclosed_fills"] == []
-    assert entry["fills_detail"] == fills
+    expected_fills = [{**fill, "instrument_id": "BTCUSDT-PERP.BINANCE"} for fill in fills]
+    assert entry["fills_detail"] == expected_fills
 
 
 def test_unclosed_fills_are_leftover():
@@ -97,6 +98,7 @@ def test_rl_prefilled_fill_rows_contract():
     assert entry["unclosed_fills"] == [
         {
             "fill_id": 0,
+            "instrument_id": "BTCUSDT-PERP.BINANCE",
             "side": "buy",
             "offset": "open",
             "price": 42475.23,

@@ -211,7 +211,7 @@ class WorkerStatus:
     state: WorkerState = WorkerState.INITIALIZING
     strategy_name: str | None = None
     strategy_path: str | None = None
-    symbols: list = field(default_factory=list)
+    instrument_ids: list[str] = field(default_factory=list)
     pid: int | None = None
 
     # 时间戳
@@ -244,7 +244,7 @@ class WorkerStatus:
             "state": self.state.value,
             "strategy_name": self.strategy_name,
             "strategy_path": self.strategy_path,
-            "symbols": self.symbols,
+            "instrument_ids": self.instrument_ids,
             "pid": self.pid,
             "created_at": self.created_at.isoformat() if self.created_at else None,
             "started_at": self.started_at.isoformat() if self.started_at else None,

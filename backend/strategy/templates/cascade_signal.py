@@ -106,7 +106,7 @@ class CascadeSignalStrategy(BaseStrategy):
         state = {
             "features": {"sma5_vs_sma20": float(sma_ratio), "ret_1": float(ret_1)},
             "price": float(bar.get("close", 0.0)),
-            "position": float(ctx.positions.get(self.config.symbol, 0.0)),
+            "position": float(ctx.positions.get(self.config.instrument_id, 0.0)),
             "equity": float(ctx.account_equity),
         }
         return state, dict(_QUESTIONS)

@@ -53,7 +53,7 @@ def _write_task(svc: BacktestService, task_id: str, strategy_name: str) -> None:
     task = {
         "id": task_id,
         "strategy_name": strategy_name,
-        "symbols": ["BTCUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
         "timeframes": ["1h"],
         "status": "completed",
         "created_at": "2026-01-01T00:00:00",

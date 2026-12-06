@@ -125,19 +125,23 @@ class SubmitBacktestTool(AsyncJobTool):
                 "description": '策略参数字典，如 {"n1": 10, "n2": 20}',
                 "default": {},
             },
-            "symbols": {"type": "array", "items": {"type": "string"}, "description": '回测交易对列表，如 ["BTCUSDT"]'},
+            "instrument_ids": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": '完整标的 ID 列表，如 ["BTCUSDT.BINANCE"]',
+            },
             "interval": {"type": "string", "description": "K线周期，如 1h / 1d", "default": "1d"},
             "start_time": {"type": "string", "description": "开始时间，如 2023-01-01 00:00:00"},
             "end_time": {"type": "string", "description": "结束时间，如 2023-12-31 23:59:59"},
             "initial_cash": {"type": "number", "description": "初始资金", "default": 10000.0},
         },
-        "required": ["strategy_name", "symbols", "start_time", "end_time"],
+        "required": ["strategy_name", "instrument_ids", "start_time", "end_time"],
     }
 
     def submit(
         self,
         strategy_name: str,
-        symbols: list[str],
+        instrument_ids: list[str],
         start_time: str,
         end_time: str,
         interval: str = "1d",
@@ -153,7 +157,7 @@ class SubmitBacktestTool(AsyncJobTool):
             request = BacktestRunRequest(
                 strategy_config=StrategyConfig(strategy_name=strategy_name, params=dict(strategy_params or {})),
                 backtest_config=BacktestConfig(
-                    symbols=list(symbols),
+                    instrument_ids=list(instrument_ids),
                     interval=interval,
                     start_time=start_time,
                     end_time=end_time,

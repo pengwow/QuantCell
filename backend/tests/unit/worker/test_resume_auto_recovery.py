@@ -126,8 +126,8 @@ def _fake_trade_sync(open_orders=None, raises=False):
         adapter.fetch_open_orders.side_effect = RuntimeError("network down")
     else:
         adapter.fetch_open_orders.return_value = open_orders or []
-    # LiveTradeSync 新契约：签名直连 adapter 挂在 .adapter，symbol 为 DB 形态
-    ts = SimpleNamespace(adapter=adapter, symbol="ETH/USDT")
+    # 统一身份用于归属/锁，raw_symbol 仅用于交易所撤单端点。
+    ts = SimpleNamespace(adapter=adapter, instrument_id="ETHUSDT.BINANCE", raw_symbol="ETHUSDT")
     return ts, adapter
 
 
@@ -141,11 +141,11 @@ def test_cancel_fetches_and_cancels_all_orders():
     ts, adapter = _fake_trade_sync(open_orders=[{"order_id": "1"}, {"order_id": "2"}])
     wlog = MagicMock()
     rar.best_effort_cancel_open_orders(ts, wlog)
-    adapter.fetch_open_orders.assert_called_once_with("ETH/USDT")
+    adapter.fetch_open_orders.assert_called_once_with("ETHUSDT")
     # OpenOrder dict 的原生订单号（order_id）直传 Rust cancel 端点
     assert adapter.cancel_exchange_order.call_args_list == [
-        (("ETH/USDT",), {"order_id": "1"}),
-        (("ETH/USDT",), {"order_id": "2"}),
+        (("ETHUSDT",), {"order_id": "1"}),
+        (("ETHUSDT",), {"order_id": "2"}),
     ]
 
 

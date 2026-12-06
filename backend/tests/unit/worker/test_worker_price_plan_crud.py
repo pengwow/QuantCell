@@ -1,4 +1,4 @@
-"""固化计划存取单测（spec §3：v2 按标的多份存储 + v1 单份兼容）。
+"""固化计划存取单测：按完整 instrument_id 多份存储。
 
 只测 crud 口径，存储实现细节（config 键位）通过 roundtrip 断言契约。
 """
@@ -9,6 +9,10 @@ import pytest
 
 from utils.db_session import get_db_session
 from worker import crud
+
+BTC = "BTCUSDT.BINANCE"
+ETH = "ETHUSDT.BINANCE"
+LTC = "LTCUSDT.BINANCE"
 
 PLAN_BTC = {
     "levels": [{"index": 0, "price": 100.0, "action": "buy", "target_position": 0.1, "label": "入场"}],
@@ -22,9 +26,15 @@ PLAN_ETH = {
 }
 
 
-def _fixed_entry(symbol: str, plan: dict, ref_price: float) -> dict:
+def _fixed_entry(instrument_id: str, plan: dict, ref_price: float) -> dict:
     """模拟启动链路入口（strategy_manager）组装的固化条目。"""
-    return {"symbol": symbol, "state": "fixed", "ref_price": ref_price, "plan": plan, "fixed_at": "2026-11-27T00:00:00"}
+    return {
+        "instrument_id": instrument_id,
+        "state": "fixed",
+        "ref_price": ref_price,
+        "plan": plan,
+        "fixed_at": "2026-11-27T00:00:00",
+    }
 
 
 @pytest.fixture
@@ -43,7 +53,9 @@ def worker_row(db):
         schemas.WorkerCreate(
             name=f"price-plan-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
-            trading_config=schemas.TradingConfig(symbols_config=schemas.SymbolsConfig(symbols=["BTCUSDT", "ETHUSDT"])),
+            trading_config=schemas.TradingConfig(
+                instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC, ETH])
+            ),
         ),
     )
 
@@ -64,68 +76,67 @@ def test_roundtrip_v2_structure_and_order(db, worker_row):
     """多标的写入 → config 读回 v2 结构；plans 键顺序 = 写入顺序（存取不重排）"""
     crud.save_worker_price_plans(
         str(worker_row.id),
-        {"BTCUSDT": _fixed_entry("BTCUSDT", PLAN_BTC, 100.0), "ETHUSDT": _fixed_entry("ETHUSDT", PLAN_ETH, 2000.0)},
+        {BTC: _fixed_entry(BTC, PLAN_BTC, 100.0), ETH: _fixed_entry(ETH, PLAN_ETH, 2000.0)},
     )
     stored = _stored_price_plan(worker_row.id)
     assert stored["version"] == 2
-    assert list(stored["plans"].keys()) == ["BTCUSDT", "ETHUSDT"]
-    assert stored["plans"]["BTCUSDT"]["plan"]["summary"]["entry_price"] == 100.0
+    assert list(stored["plans"].keys()) == [BTC, ETH]
+    assert stored["plans"][BTC]["plan"]["summary"]["entry_price"] == 100.0
 
-    entry, symbols_states = crud.get_worker_price_plan(str(worker_row.id))
-    assert [s["symbol"] for s in symbols_states] == ["BTCUSDT", "ETHUSDT"]
-    assert entry["state"] == "fixed" and entry["symbol"] == "BTCUSDT"  # 缺省取第一个
+    entry, instrument_states = crud.get_worker_price_plan(str(worker_row.id))
+    assert [item["instrument_id"] for item in instrument_states] == [BTC, ETH]
+    assert entry["state"] == "fixed" and entry["instrument_id"] == BTC  # 缺省取第一个
 
 
-def test_v2_query_specific_symbol(db, worker_row):
-    """v2 指定 symbol：返回该标的的固化 entry"""
+def test_v2_query_specific_instrument(db, worker_row):
+    """v2 指定 instrument_id：返回该标的的固化 entry"""
     crud.save_worker_price_plans(
         str(worker_row.id),
-        {"BTCUSDT": _fixed_entry("BTCUSDT", PLAN_BTC, 100.0), "ETHUSDT": _fixed_entry("ETHUSDT", PLAN_ETH, 2000.0)},
+        {BTC: _fixed_entry(BTC, PLAN_BTC, 100.0), ETH: _fixed_entry(ETH, PLAN_ETH, 2000.0)},
     )
-    entry, _ = crud.get_worker_price_plan(str(worker_row.id), "ETHUSDT")
-    assert entry["symbol"] == "ETHUSDT"
+    entry, _ = crud.get_worker_price_plan(str(worker_row.id), ETH)
+    assert entry["instrument_id"] == ETH
     assert entry["ref_price"] == 2000.0
     assert entry["plan"]["summary"]["entry_price"] == 2000.0
 
 
-def test_v2_unfixed_symbol_returns_pending(db, worker_row):
+def test_v2_unfixed_instrument_returns_pending(db, worker_row):
     """v2 未固化标的：返回 pending 占位且无 plan"""
-    crud.save_worker_price_plans(str(worker_row.id), {"BTCUSDT": _fixed_entry("BTCUSDT", PLAN_BTC, 100.0)})
-    entry, symbols_states = crud.get_worker_price_plan(str(worker_row.id), "LTCUSDT")
-    assert entry == {"symbol": "LTCUSDT", "state": "pending"}
+    crud.save_worker_price_plans(str(worker_row.id), {BTC: _fixed_entry(BTC, PLAN_BTC, 100.0)})
+    entry, instrument_states = crud.get_worker_price_plan(str(worker_row.id), LTC)
+    assert entry == {"instrument_id": LTC, "state": "pending"}
     assert entry.get("plan") is None
-    # LTCUSDT 未在 plans 里，不进 symbols_states
-    assert [s["symbol"] for s in symbols_states] == ["BTCUSDT"]
+    # LTC 未在 plans 里，不进 instrument_states
+    assert [item["instrument_id"] for item in instrument_states] == [BTC]
 
 
-def test_v1_legacy_structure_compat(db, worker_row):
-    """v1 单份旧结构：缺省读取返回该份（补 symbol），其他标的 pending"""
+def test_v1_legacy_structure_uses_first_instrument(db, worker_row):
+    """旧单份计划没有 ID，读取时用 worker 已迁移的首标的补齐，避免历史计划丢失。"""
     legacy = {"state": "fixed", "ref_price": 100.0, "plan": PLAN_BTC, "fixed_at": "2026-11-26T00:00:00"}
     crud.update_worker_config(db, int(worker_row.id), {"price_plan": legacy})
 
-    entry, symbols_states = crud.get_worker_price_plan(str(worker_row.id))
-    assert entry["state"] == "fixed" and entry["ref_price"] == 100.0
-    assert entry["symbol"] == "BTCUSDT"  # 首标的由 worker 标的列表推导补齐
-    assert symbols_states == [{"symbol": "BTCUSDT", "state": "fixed"}]
-
-    other, _ = crud.get_worker_price_plan(str(worker_row.id), "LTCUSDT")
-    assert other == {"symbol": "LTCUSDT", "state": "pending"}
+    entry, states = crud.get_worker_price_plan(str(worker_row.id))
+    assert entry["instrument_id"] == BTC
+    assert entry["ref_price"] == 100.0
+    assert states == [{"instrument_id": BTC, "state": "fixed"}]
+    assert crud.get_worker_price_plan(str(worker_row.id), LTC)[0] == {
+        "instrument_id": LTC,
+        "state": "pending",
+    }
 
 
 def test_save_none_value_writes_pending_placeholder(db, worker_row):
     """plans 值为 None → 写 pending 占位（而非漏写，详情页 chips 需要完整标的表）"""
-    crud.save_worker_price_plans(
-        str(worker_row.id), {"BTCUSDT": _fixed_entry("BTCUSDT", PLAN_BTC, 100.0), "ETHUSDT": None}
-    )
+    crud.save_worker_price_plans(str(worker_row.id), {BTC: _fixed_entry(BTC, PLAN_BTC, 100.0), ETH: None})
     stored = _stored_price_plan(worker_row.id)
-    assert stored["plans"]["ETHUSDT"] == {"symbol": "ETHUSDT", "state": "pending"}
+    assert stored["plans"][ETH] == {"instrument_id": ETH, "state": "pending"}
 
-    entry, symbols_states = crud.get_worker_price_plan(str(worker_row.id), "ETHUSDT")
+    entry, instrument_states = crud.get_worker_price_plan(str(worker_row.id), ETH)
     assert entry["state"] == "pending" and "plan" not in entry
-    assert [s["state"] for s in symbols_states] == ["fixed", "pending"]
+    assert [item["state"] for item in instrument_states] == ["fixed", "pending"]
 
 
-def test_old_single_symbol_saver_removed():
+def test_old_single_instrument_saver_removed():
     """旧单份写入函数必须删除：防止新旧两套写入结构并存互相覆写"""
     assert not hasattr(crud, "save_worker_price_plan")
     assert not hasattr(crud, "_price_plan_entry")
@@ -142,7 +153,7 @@ def test_missing_worker_or_never_fixed(db):
         schemas.WorkerCreate(
             name=f"price-plan-fresh-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
-            trading_config=schemas.TradingConfig(symbols_config=schemas.SymbolsConfig(symbols=["BTCUSDT"])),
+            trading_config=schemas.TradingConfig(instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC])),
         ),
     )
     assert crud.get_worker_price_plan(str(fresh.id)) == (None, [])

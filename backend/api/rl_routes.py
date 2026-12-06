@@ -92,8 +92,11 @@ class WalkForwardRequest(BaseModel):
 
 
 class RLBacktestRequest(BaseModel):
+    # 旧 symbol 字段不能在同时传 instrument_id 时被静默丢弃。
+    model_config = {"extra": "forbid"}
+
     model_id: str  # data/models 下 .zip 文件 stem（统一模型总表传 file_name 去掉 .zip）
-    symbol: str  # 回测目标交易对，如 BTCUSDT
+    instrument_id: str  # 完整标的身份，如 BTCUSDT.BINANCE
     interval: str = "1h"
     candle_type: str = "spot"
     initial_capital: float = 100_000.0
@@ -210,7 +213,7 @@ async def cancel_training_task(task_id: str, current_user: dict = Depends(get_cu
 @handle_rl_exceptions
 async def build_train_deploy_spec(
     task_id: str,
-    symbol: str | None = Query(None, description="部署 worker 的交易对（训练产物未记录标的，缺省留空）"),
+    instrument_id: str | None = Query(None, description="部署 worker 的统一标的 ID，如 BTCUSDT.BINANCE（缺省留空）"),
     current_user: dict = Depends(get_current_user),
 ):
     """训练产物 → 部署 spec：策略行 upsert + 可直接 POST /workers 的完整 body。
@@ -236,7 +239,7 @@ async def build_train_deploy_spec(
         raise HTTPException(status_code=409, detail="训练任务快照缺少 model_path，无法生成部署 spec")
 
     try:
-        return RLService().build_deploy_spec(model_path, symbol=symbol)
+        return RLService().build_deploy_spec(model_path, instrument_id=instrument_id)
     except RLDeployError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
@@ -289,7 +292,7 @@ async def backtest_model(req: RLBacktestRequest, current_user: dict = Depends(ge
 
     result = svc.run_backtest_task(
         req.model_id,
-        req.symbol,
+        req.instrument_id,
         interval=req.interval,
         candle_type=req.candle_type,
         initial_capital=req.initial_capital,
@@ -304,7 +307,7 @@ async def backtest_model(req: RLBacktestRequest, current_user: dict = Depends(ge
     now = datetime.now(UTC)
     config_json = json.dumps(
         {
-            "symbols": [req.symbol],
+            "instrument_ids": [req.instrument_id],
             "interval": req.interval,
             "initial_capital": req.initial_capital,
             "engine_type": "axon",

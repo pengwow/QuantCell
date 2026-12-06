@@ -7,7 +7,7 @@ def test_baseline_accepts_funding_history_path():
     """构造器接受 funding_history_path 参数。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         funding_history_path="tests/fixtures/funding_history_btcusdt_sample.csv",
@@ -15,35 +15,35 @@ def test_baseline_accepts_funding_history_path():
     assert svc.funding_history_path == "tests/fixtures/funding_history_btcusdt_sample.csv"
 
 
-def test_baseline_accepts_spot_symbol():
-    """构造器接受 spot_symbol 参数。"""
+def test_baseline_accepts_spot_instrument_id():
+    """构造器接受独立的现货腿完整 ID。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
-    assert svc.spot_symbol == "BTCUSDT"
+    assert svc.spot_instrument_id == "BTCUSDT.BINANCE"
 
 
 def test_baseline_funding_history_path_optional():
     """funding_history_path 默认 None(单 symbol 老用法兼容)。"""
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
     )
     assert svc.funding_history_path is None
-    assert svc.spot_symbol is None
+    assert svc.spot_instrument_id is None
 
 
 def test_baseline_load_funding_history():
     """_load_funding_history() 正确解析 CSV。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         funding_history_path="tests/fixtures/funding_history_btcusdt_sample.csv",
@@ -63,7 +63,7 @@ def test_baseline_accepts_funding_injection_window_hours():
     """构造器接受 funding_injection_window_hours 参数, 默认 8.0。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
     )
@@ -71,7 +71,7 @@ def test_baseline_accepts_funding_injection_window_hours():
 
     svc2 = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         funding_injection_window_hours=4.0,
@@ -83,7 +83,7 @@ def test_baseline_funding_periods_computed():
     """_compute_funding_periods 把 {ts: rate} 展开为 [(start, end, rate)] list。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         funding_injection_window_hours=8.0,
@@ -101,7 +101,7 @@ def test_baseline_funding_periods_empty():
     """空 funding_history → 空 periods。"""
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
     )

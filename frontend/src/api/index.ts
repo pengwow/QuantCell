@@ -505,7 +505,7 @@ export interface StrategyOverviewItem {
   strategy_class?: string;
   kind?: 'rule' | 'rl' | 'llm';
   interval?: string | null;
-  symbols?: string[] | null;
+  instrument_ids?: string[] | null;
   state?: 'live' | 'paper' | 'paused' | 'stopped' | 'error' | 'undeployed';
   worker_count?: number;
   latest_backtest?: { status: string; total_return: number | null; created_at: string } | null;
@@ -736,14 +736,21 @@ export const backtestApi = {
     return apiRequest.get('/strategy/list');
   },
 
-  /** 回测前数据预检：检查给定品种×周期的 Parquet 文件是否存在 */
-  precheckData: (params: { symbols: string[]; intervals: string[]; candle_type?: string }) =>
+  /** 数据预检：回测传完整 ID；因子/研究的纯行情场景显式传 raw_symbols。 */
+  precheckData: (params: {
+    instrument_ids?: string[];
+    raw_symbols?: string[];
+    intervals: string[];
+    candle_type?: string;
+  }) =>
     apiRequest.get('/backtest/precheck-data', {
-      symbols: params.symbols.join(','),
+      instrument_ids: params.instrument_ids?.join(','),
+      raw_symbols: params.raw_symbols?.join(','),
       intervals: params.intervals.join(','),
       candle_type: params.candle_type || 'spot',
     }) as Promise<{
       all_available: boolean;
+      /** 数据层返回 raw symbol；调用方必须用本次完整 ID 列表精确反查后再展示/下载。 */
       missing: Array<{ symbol: string; interval: string; expected_path: string }>;
       available: Array<{ symbol: string; interval: string }>;
     }>,
@@ -770,8 +777,8 @@ export const backtestApi = {
     return apiRequest.post('/backtest/analyze', { backtest_id: backtestId });
   },
 
-  getBacktestDetail: (backtestId: string, symbol?: string): Promise<BacktestDetailData> => {
-    return apiRequest.get(`/backtest/${backtestId}`, symbol ? { symbol } : undefined);
+  getBacktestDetail: (backtestId: string, instrumentId?: string): Promise<BacktestDetailData> => {
+    return apiRequest.get(`/backtest/${backtestId}`, instrumentId ? { instrument_id: instrumentId } : undefined);
   },
 
   // 行内轻摘要（列表行点击的部分详情）：任务级字段 + 组合级指标字典，无 trades/equity 大字段
@@ -789,8 +796,8 @@ export const backtestApi = {
   },
 
   // 导出报告：后端生成自包含 HTML（口径与详情页一致），blob 拦截器直接返回文件数据
-  getBacktestReport: (backtestId: string, symbol?: string): Promise<Blob> => {
-    return apiRequest.get(`/backtest/${backtestId}/report`, symbol ? { symbol } : undefined, {
+  getBacktestReport: (backtestId: string, instrumentId?: string): Promise<Blob> => {
+    return apiRequest.get(`/backtest/${backtestId}/report`, instrumentId ? { instrument_id: instrumentId } : undefined, {
       responseType: 'blob',
     });
   },
@@ -807,10 +814,10 @@ export const backtestApi = {
     return apiRequest.post('/backtest/strategy/config', data);
   },
 
-  getReplayData: (backtestId: string, symbol?: string): Promise<{
+  getReplayData: (backtestId: string, instrumentId?: string): Promise<{
     id?: string;
     strategy_name?: string;
-    backtest_config?: { symbol?: string; interval?: string };
+    backtest_config?: { instrument_id?: string; interval?: string };
     status?: string;
     created_at?: string;
     kline_data?: ReplayKline[];
@@ -822,11 +829,11 @@ export const backtestApi = {
     margin_applied?: boolean;
     margin_specs_effective?: EffectiveMarginSpec[];
   }> => {
-    return apiRequest.get(`/backtest/${backtestId}/replay`, { symbol });
+    return apiRequest.get(`/backtest/${backtestId}/replay`, { instrument_id: instrumentId });
   },
 
-  getBacktestSymbols: (backtestId: string): Promise<{ symbols: string[]; total?: number }> => {
-    return apiRequest.get(`/backtest/${backtestId}/symbols`);
+  getBacktestInstruments: (backtestId: string): Promise<{ instrument_ids: string[]; total?: number }> => {
+    return apiRequest.get(`/backtest/${backtestId}/instruments`);
   },
 
   // 全局视角组合回放（统一网格 + 合并账户 + 成交流重建持仓）

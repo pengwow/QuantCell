@@ -40,7 +40,7 @@ import time
 from datetime import datetime
 from hashlib import sha1
 
-from exchange.axon_exchange_adapter import build_signed_binance_adapter, rust_symbol_to_db
+from exchange.axon_exchange_adapter import build_signed_binance_adapter
 from utils.config_manager import get_flag, load_system_configs
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
@@ -160,7 +160,7 @@ class LiveTradeSync:
         worker_id: int,
         api_key: str,
         api_secret: str,
-        symbol: str,
+        instrument_ids: list[str],
         testnet: bool = True,
     ):
         """构造轮询器。
@@ -168,11 +168,23 @@ class LiveTradeSync:
         Args:
             worker_id: 落库归属的 worker
             api_key/api_secret: 已由 StrategyManager 从 CredentialsService 取得的凭证
-            symbol: 归一化格式 "BTC/USDT"（DB symbol 口径与 LiveTradeRecorder 一致）
+            instrument_ids: 完整统一标的 ID；交易所请求由 to_raw_symbol 转换
             testnet: 与 LiveDriver v1 边界一致，默认 Binance 合约测试网
         """
+        from instrument_ids import InstrumentId, to_raw_symbol
+
+        if not instrument_ids:
+            raise ValueError("LiveTradeSync 至少需要一个 instrument_id")
+        parsed_ids = [str(InstrumentId(value)) for value in instrument_ids]
+        if any(InstrumentId(value).venue != "BINANCE" for value in parsed_ids):
+            raise ValueError("LiveTradeSync 当前仅支持 BINANCE venue")
         self.worker_id = worker_id
-        self.symbol = symbol
+        self.instrument_ids = parsed_ids
+        self.instrument_id = parsed_ids[0]
+        self.raw_symbols = [to_raw_symbol(value) for value in parsed_ids]
+        self.raw_symbol = self.raw_symbols[0]
+        self._instrument_id_set = frozenset(parsed_ids)
+        self._instrument_by_raw = dict(zip(self.raw_symbols, parsed_ids, strict=True))
 
         # 成交广播信封的 strategy_id：worker↔strategy 绑定运行期不变，
         # 惰性解析一次并缓存（构造期不查库，纯逻辑测试无需 DB 也能构造）
@@ -252,8 +264,19 @@ class LiveTradeSync:
         """
         from . import crud  # 同包 crud 依赖 models，无环；与 event_handler 口径一致
 
-        # Rust 签名直连：-1021 时间偏移自愈在 Rust 侧（connect 校准 + signed_request 重试）
-        trades = self.adapter.fetch_my_trades(self.symbol, since_ms=self._since)
+        # Rust 签名直连：-1021 时间偏移自愈在 Rust 侧（connect 校准 + signed_request 重试）。
+        # 每个配置标的单独查询；raw 回报必须命中显式映射，不能按字符串包含关系猜身份。
+        trades: list[dict] = []
+        for raw_symbol in self.raw_symbols:
+            for trade in self.adapter.fetch_my_trades(raw_symbol, since_ms=self._since) or []:
+                instrument_id = self._instrument_by_raw.get(str(trade.get("symbol") or "").upper())
+                if instrument_id is None:
+                    logger.warning(
+                        "LiveTradeSync: 跳过无法映射统一身份的成交回报 "
+                        f"worker_id={self.worker_id} raw_symbol={trade.get('symbol')}"
+                    )
+                    continue
+                trades.append({**trade, "_instrument_id": instrument_id})
         if not trades:
             return 0
 
@@ -304,7 +327,7 @@ class LiveTradeSync:
                         client_order_id=data.get("client_order_id")
                         or data.get("venue_order_id")
                         or f"live:{self.worker_id}:{tid}",
-                        symbol=data["symbol"],
+                        instrument_id=data["instrument_id"],
                         side=data["side"],
                         order_type=data["order_type"],
                         quantity=data["quantity"],
@@ -317,9 +340,8 @@ class LiveTradeSync:
                     ws_fill_events.broadcast_strategy_fill(
                         worker_id=str(self.worker_id),
                         strategy_id=self._strategy_id(),
-                        # 广播用与本 worker 一致的 DB 符号（前端按 "BASE/QUOTE"），
-                        # 避免 Rust 连写符号进事件流造成两套口径
-                        symbol=self.symbol,
+                        # 广播统一 instrument_id；raw 回报只保留在 raw_data。
+                        instrument_id=data["instrument_id"],
                         side=str(t.get("side") or ""),
                         price=float(t.get("price") or 0.0),
                         quantity=float(t.get("qty") or 0.0),
@@ -336,7 +358,7 @@ class LiveTradeSync:
 
         if inserted:
             logger.info(
-                f"LiveTradeSync: worker_id={self.worker_id} {self.symbol} "
+                f"LiveTradeSync: worker_id={self.worker_id} {','.join(self.instrument_ids)} "
                 f"新落库 {inserted} 笔成交（本轮共 {len(trades)} 笔回报，"
                 f"归属他人/无法归属跳过 {skipped} 笔）"
             )
@@ -377,10 +399,10 @@ class LiveTradeSync:
         # 拉不到时富化列显示缺省，不阻断落库
         venue_map: dict[str, dict] = {}
         try:
-            raw = self.adapter.fetch_positions() or []
+            raw_positions = self.adapter.fetch_positions() or []
         except Exception as e:
             logger.warning(f"LiveTradeSync: fetch_positions(富化) 失败 (worker_id={self.worker_id}): {e}")
-            raw = []
+            raw_positions = []
 
         def _to_f(v) -> float | None:
             try:
@@ -389,24 +411,24 @@ class LiveTradeSync:
             except TypeError, ValueError:
                 return None
 
-        for p in raw:
-            # symbol 为交易所连写（"BTCUSDT"），拆回 DB 形态对齐影子账本键
-            symbol = rust_symbol_to_db(str(p.get("symbol") or ""))
-            if not symbol:
+        for position in raw_positions:
+            # 交易所 raw 代码只用于匹配本 worker 显式配置的完整身份。
+            instrument_id = self._instrument_by_raw.get(str(position.get("symbol") or "").upper())
+            if instrument_id is None:
                 continue
-            qty = _to_f(p.get("quantity")) or 0.0
+            qty = _to_f(position.get("quantity")) or 0.0
             if abs(qty) <= 1e-12:
                 continue
-            venue_map[symbol] = {
-                "entry_price": _to_f(p.get("avg_entry_price")) or 0.0,
-                "current_price": _to_f(p.get("mark_price")) or 0.0,
-                "unrealized_pnl": _to_f(p.get("unrealized_pnl")) or 0.0,
-                "margin_used": _to_f(p.get("initial_margin")) or 0.0,
+            venue_map[instrument_id] = {
+                "entry_price": _to_f(position.get("avg_entry_price")) or 0.0,
+                "current_price": _to_f(position.get("mark_price")) or 0.0,
+                "unrealized_pnl": _to_f(position.get("unrealized_pnl")) or 0.0,
+                "margin_used": _to_f(position.get("initial_margin")) or 0.0,
                 # 杠杆 R11 Rust 直出（positionRisk.leverage），不再推算
-                "leverage": _to_f(p.get("leverage")),
+                "leverage": _to_f(position.get("leverage")),
                 # 两平价（breakEvenPrice 含资金费口径，Rust Option 缺失为 None）
-                "breakeven_price": _to_f(p.get("break_even_price")),
-                "liquidation_price": _to_f(p.get("liquidation_price")),
+                "breakeven_price": _to_f(position.get("break_even_price")),
+                "liquidation_price": _to_f(position.get("liquidation_price")),
                 # 保证金比率：Rust Position 未透出 marginRatio（账户级健康度，
                 # 不在仓位行），前端显示 —
                 "margin_ratio": None,
@@ -421,9 +443,15 @@ class LiveTradeSync:
                 continue
             if abs(qty) <= 1e-12:
                 continue
-            symbol = str(key).split(" ")[0]  # "BASE/QUOTE"（已是 DB 口径）
-            enrich = venue_map.get(symbol) or {}
-            active[symbol] = {
+            # 影子账与订单统一使用完整 ID；BASE/QUOTE 无法区分同 raw 的现货和永续。
+            instrument_id = str(key)
+            if instrument_id not in self._instrument_id_set:
+                logger.warning(
+                    f"LiveTradeSync: 跳过未配置的影子仓位 worker_id={self.worker_id} instrument_id={instrument_id}"
+                )
+                continue
+            enrich = venue_map.get(instrument_id) or {}
+            active[instrument_id] = {
                 "position_side": "short" if qty < 0 else "long",
                 "quantity": abs(qty),
                 "entry_price": enrich.get("entry_price") or 0.0,
@@ -448,16 +476,16 @@ class LiveTradeSync:
                 )
                 .all()
             )
-            rows_by_symbol = {r.symbol: r for r in rows}
+            rows_by_instrument = {row.instrument_id: row for row in rows}
             now = datetime.now()
-            for symbol, data in active.items():
-                row = rows_by_symbol.get(symbol)
+            for instrument_id, data in active.items():
+                row = rows_by_instrument.get(instrument_id)
                 if row is None:
                     db.add(
                         WorkerPosition(
                             worker_id=self.worker_id,
-                            position_id=f"live:{self.worker_id}:{symbol}",
-                            symbol=symbol,
+                            position_id=f"live:{self.worker_id}:{instrument_id}",
+                            instrument_id=instrument_id,
                             status="OPEN",
                             opened_at=now,
                             realized_pnl=0.0,
@@ -475,8 +503,8 @@ class LiveTradeSync:
             # 影子账本已不再持有的 OPEN 行收口（幻影持仓与脏数据收口的共同根治点；
             # 账户级 fetch_positions 中其他 worker 的仓位不会进 active，
             # 据此收口/落库天然只反映本 worker）
-            for symbol, row in rows_by_symbol.items():
-                if symbol not in active and row.status == "OPEN":
+            for instrument_id, row in rows_by_instrument.items():
+                if instrument_id not in active and row.status == "OPEN":
                     row.status = "CLOSED"
                     row.closed_at = now
                     row.updated_at = now
@@ -538,7 +566,7 @@ class LiveTradeSync:
             "worker_id": self.worker_id,
             # Rust 已归一 "binfut:{SYMBOL}:{tid}"，与影子账本 fill_id 同源
             "fill_id": str(trade["trade_id"]),
-            "symbol": self.symbol,
+            "instrument_id": trade["_instrument_id"],
             "side": normalize_side(trade.get("side") or ""),
             # 回报声明值直取：Rust position_side（LONG/SHORT/BOTH 原生大写，
             # 归一落库）；现货/字段缺失兜底 both（单向净仓声明）

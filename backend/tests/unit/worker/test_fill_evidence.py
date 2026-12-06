@@ -59,7 +59,7 @@ def _trade_data(fill_id: str = "t1", client_order_id: str | None = "co1") -> dic
     return {
         "worker_id": 1,
         "fill_id": fill_id,
-        "symbol": "BTC/USDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "side": "buy",
         "order_type": "MARKET",
         "quantity": 0.01,
@@ -127,10 +127,11 @@ def test_to_trade_data_extracts_order_ref(db_session, monkeypatch):
     # 签名 adapter 工厂换 fake 避免真连交易所
     _enable_evidence(monkeypatch, True)
     monkeypatch.setattr(lts, "build_signed_binance_adapter", lambda *a, **k: _FakeAdapter())
-    sync = lts.LiveTradeSync(worker_id=1, api_key="k", api_secret="s", symbol="BTC/USDT")
+    sync = lts.LiveTradeSync(worker_id=1, api_key="k", api_secret="s", instrument_ids=["BTCUSDT.BINANCE"])
     data = sync._to_trade_data(
         {
             "trade_id": "binfut:BTCUSDT:v-1",
+            "_instrument_id": "BTCUSDT.BINANCE",
             "order_id": "9001",
             "client_order_id": "web_xyz",
             "price": 51000.0,
@@ -146,7 +147,7 @@ def test_to_trade_data_extracts_order_ref(db_session, monkeypatch):
     assert data["venue_order_id"] == "9001"
     assert data["realized_pnl"] == 12.5
 
-    data2 = sync._to_trade_data({"trade_id": "binfut:BTCUSDT:v-2", "side": "buy"})
+    data2 = sync._to_trade_data({"trade_id": "binfut:BTCUSDT:v-2", "side": "buy", "_instrument_id": "BTCUSDT.BINANCE"})
     assert data2["client_order_id"] is None
     assert data2["venue_order_id"] is None
 
@@ -155,13 +156,19 @@ def test_orphan_fill_detection(db_session, monkeypatch):
     """孤立成交：evidence 有 client_order_id 而订单表无此行 → 告警列表命中"""
     _enable_evidence(monkeypatch, True)
 
-    def _ev(tid: str, cid: str, symbol: str = "BTC/USDT", quantity: float = 0.01, side: str = "buy"):
+    def _ev(
+        tid: str,
+        cid: str,
+        instrument_id: str = "BTCUSDT.BINANCE",
+        quantity: float = 0.01,
+        side: str = "buy",
+    ):
         return WorkerFillEvidence(
             worker_id=1,
             client_order_id=cid,
             venue_order_id=f"vo-{tid}",
             venue_trade_id=tid,
-            symbol=symbol,
+            instrument_id=instrument_id,
             side=side,
             quantity=quantity,
             price=50000.0,
@@ -177,7 +184,7 @@ def test_orphan_fill_detection(db_session, monkeypatch):
             id=1,
             worker_id=1,
             client_order_id="co-normal",
-            symbol="BTC/USDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="BUY",
             order_type="MARKET",
             quantity=0.02,

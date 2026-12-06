@@ -15,9 +15,11 @@ logger = get_logger(__name__, LogType.APPLICATION)
 
 
 def _norm_symbol(symbol: str) -> str:
-    """统一符号口径："BTC/USDT:USDT"(ccxt 永续) / "BTC-USDT" / "BTC/USDT" → "BTCUSDT"。"""
-    base = str(symbol or "").split(":")[0]
-    return base.replace("/", "").replace("-", "").upper()
+    """归一交易所 raw code，仅用于 WS/回报匹配，不生成 instrument_id。"""
+    text = str(symbol or "").upper().replace("-", "").replace("_", "").replace("/", "")
+    if ":" in text:
+        text = text.split(":", 1)[0]
+    return text
 
 
 def resolve_worker_strategy_id(worker_id: int) -> str:
@@ -39,7 +41,7 @@ def broadcast_strategy_fill(
     *,
     worker_id: str,
     strategy_id: str,
-    symbol: str,
+    instrument_id: str,
     side: str,
     price: float,
     quantity: float,
@@ -62,7 +64,7 @@ def broadcast_strategy_fill(
                 "data": {
                     "worker_id": str(worker_id),
                     "strategy_id": str(strategy_id),
-                    "symbol": _norm_symbol(symbol),
+                    "instrument_id": instrument_id,
                     "side": str(side or "").lower(),
                     "price": float(price),
                     "quantity": float(quantity),

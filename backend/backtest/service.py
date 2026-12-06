@@ -26,6 +26,7 @@ import pandas as pd
 from backtest import stop_control
 from backtest.progress_tracker import get_progress_tracker
 from backtest.result_analysis import ResultAnalyzer
+from instrument_ids import InstrumentId, to_raw_symbol
 from utils.paths import get_persistent_dir
 from vocab import normalize_side
 
@@ -63,7 +64,7 @@ class BacktestService:
         self,
         strategy_name: str,
         strategy_params: dict[str, Any],
-        symbols: list[str],
+        instrument_ids: list[str],
         timeframes: list[str],
         engine_type: str,
         config: dict | None = None,
@@ -75,7 +76,7 @@ class BacktestService:
         Args:
             strategy_name: 策略名称
             strategy_params: 策略参数
-            symbols: 品种列表
+            instrument_ids: 统一标的 ID 列表
             timeframes: 时间周期列表
             engine_type: 引擎类型 (default/event)
             config: 回测配置
@@ -91,7 +92,7 @@ class BacktestService:
             "id": task_id,
             "strategy_name": strategy_name,
             "strategy_params": strategy_params,
-            "symbols": symbols,
+            "instrument_ids": [str(InstrumentId(value)) for value in instrument_ids],
             "timeframes": timeframes,
             "engine_type": engine_type,
             "config": config or {},
@@ -137,8 +138,11 @@ class BacktestService:
 
         crypto_type = config.get("market", "spot")
 
+        # 自动下载走交易所/采集边界，只传 raw symbol；完整 ID 不进入 CCXT/文件名。
         download_pairs = [
-            (symbol, interval) for symbol in task.get("symbols", []) for interval in task.get("timeframes") or ["1h"]
+            (to_raw_symbol(instrument_id), interval)
+            for instrument_id in task.get("instrument_ids", [])
+            for interval in task.get("timeframes") or ["1h"]
         ]
         total_downloads = len(download_pairs)
         # 进度游标：回调要把「当前品种段内 0→100」折进全局区间
@@ -197,11 +201,26 @@ class BacktestService:
         Raises:
             ValueError: 当任务不存在或配置无效时
         """
-        # 加载任务配置
+        # 加载任务配置。新请求/新任务只接受 instrument_ids；仅磁盘上的历史任务
+        # 在此版本化迁移边界解析 venue，不用 **kwargs 或 schema 旧别名接收新请求。
         task = self._load_task(task_id)
         if not task:
             msg = f"任务不存在: {task_id}"
             raise ValueError(msg)
+        # 即使已有 instrument_ids 也要幂等校验 venue/mode/两份 config；
+        # 不能只在缺 IDs 时检查，否则手工编辑过的任务可绕过类别约束。
+        from instrument_migration import migrate_backtest_task_file
+
+        task, _ = migrate_backtest_task_file(
+            task,
+            location=f"backtest_task[{task_id}]",
+            default_venue=None,
+            overrides=None,
+        )
+        if not task.get("instrument_ids"):
+            raise ValueError(
+                f"历史任务 {task_id} 无法确定 instrument_ids；请通过 Task4 迁移器显式指定 venue/映射后重试"
+            )
 
         # 协作式取消令牌：stop 端点经注册表把停止指令投递到本执行线程（品种边界生效）
         stop_event = stop_control.register(task_id)
@@ -224,9 +243,9 @@ class BacktestService:
                     data={
                         "progress": 0.0,
                         "status": "running",
-                        "current_symbol": task["symbols"][0] if task.get("symbols") else "",
-                        "total_symbols": len(task.get("symbols", [])),
-                        "completed_symbols": 0,
+                        "current_instrument_id": task["instrument_ids"][0] if task.get("instrument_ids") else "",
+                        "total_instruments": len(task.get("instrument_ids", [])),
+                        "completed_instruments": 0,
                         "message": "开始执行回测...",
                     },
                 )
@@ -254,12 +273,12 @@ class BacktestService:
             # 除写入 tracker 外还要更新游标，供 _on_bar_progress 把当前品种的
             # bar 段内进度折叠到 [done, done+1)/品种总数 的全局执行进度区间，
             # 避免下一个品种开跑时执行进度从上一品种的 100% 被打回 0%。
-            symbol_cursor = {"done": 0, "total": 0, "symbol": ""}
+            instrument_cursor = {"done": 0, "total": 0, "instrument_id": ""}
 
-            def _on_symbol_progress(done: int, total: int, symbol: str) -> None:
-                symbol_cursor["done"] = done
-                symbol_cursor["total"] = total
-                symbol_cursor["symbol"] = symbol
+            def _on_instrument_progress(done: int, total: int, instrument_id: str) -> None:
+                instrument_cursor["done"] = done
+                instrument_cursor["total"] = total
+                instrument_cursor["instrument_id"] = instrument_id
                 if not progress_tracker or total <= 0:
                     return
                 progress_tracker.update_progress(
@@ -268,10 +287,10 @@ class BacktestService:
                     data={
                         "progress": round(done / total * 100, 2),
                         "status": "running",
-                        "current_symbol": symbol,
-                        "total_symbols": total,
-                        "completed_symbols": done,
-                        "message": f"正在回测: {symbol}",
+                        "current_instrument_id": instrument_id,
+                        "total_instruments": total,
+                        "completed_instruments": done,
+                        "message": f"正在回测: {instrument_id}",
                     },
                 )
 
@@ -282,8 +301,8 @@ class BacktestService:
             def _on_bar_progress(current: int, total: int) -> None:
                 if not progress_tracker or total <= 0:
                     return
-                done_syms = symbol_cursor["done"]
-                total_syms = symbol_cursor["total"]
+                done_syms = instrument_cursor["done"]
+                total_syms = instrument_cursor["total"]
                 bar_frac = current / total
                 exec_pct = (done_syms + bar_frac) / total_syms * 100 if total_syms > 0 else bar_frac * 100
                 progress_tracker.update_progress(
@@ -292,34 +311,34 @@ class BacktestService:
                     data={
                         "progress": round(exec_pct, 2),
                         "status": "running",
-                        "message": f"执行中: {symbol_cursor['symbol']} {current}/{total} bars",
+                        "message": f"执行中: {instrument_cursor['instrument_id']} {current}/{total} bars",
                     },
                 )
 
             raw_result = service.run_backtest(
                 strategy_name=task["strategy_name"],
                 strategy_params=task.get("strategy_params", {}),
-                strategy_params_by_symbol=(task.get("config") or {}).get("strategy_params_by_symbol"),
-                symbols=task["symbols"],
+                strategy_params_by_instrument=(task.get("config") or {}).get("strategy_params_by_instrument"),
+                instrument_ids=task["instrument_ids"],
                 timeframes=task["timeframes"],
                 engine_config={**engine_config, "log_level": "WARNING"},
                 show_progress=False,
                 factor_names=engine_config.get("factor_names"),
-                on_symbol_progress=_on_symbol_progress if progress_tracker else None,
+                on_instrument_progress=_on_instrument_progress if progress_tracker else None,
                 on_bar_progress=_on_bar_progress if progress_tracker else None,
                 stop_event=stop_event,
                 # cascade 决策录制文件按 task_id 命名，详情页决策分析据此关联
                 task_id=str(task_id),
             )
-            # 成功/失败口径取实际结果：无数据品种在 engine 层被剔除（skipped_symbols），
-            # 不能把请求清单硬编码成"全部成功"，否则提示数量与详情页实际品种数不一致
-            skipped = raw_result.get("skipped_symbols") or {}
+            # 成功/失败口径取实际结果：无数据标的在 engine 层被剔除。
+            # 外层 successful/failed_currencies 是既有结果字段，值统一为完整 ID。
+            skipped = raw_result.get("skipped_instrument_ids") or {}
             result = {
                 "status": "completed",
                 "message": "回测执行成功",
-                "successful_currencies": [s for s in task["symbols"] if s not in skipped],
+                "successful_currencies": [s for s in task["instrument_ids"] if s not in skipped],
                 "failed_currencies": list(skipped.keys()),
-                "skipped_symbols": skipped,
+                "skipped_instrument_ids": skipped,
                 "results": raw_result,
             }
 
@@ -331,7 +350,7 @@ class BacktestService:
                     data={
                         "progress": 100.0,
                         "status": "completed",
-                        "completed_symbols": len(task.get("symbols", [])),
+                        "completed_instruments": len(task.get("instrument_ids", [])),
                         "message": "回测执行完成",
                     },
                 )
@@ -417,30 +436,27 @@ class BacktestService:
             return json.load(f)
 
     @staticmethod
-    def extract_symbol_entries(results: Any) -> dict[str, dict[str, Any]]:
-        """归一化结果 JSON 的 results 字段，返回 {symbol: 品种条目} 有序映射。
+    def extract_instrument_entries(results: Any) -> dict[str, dict[str, Any]]:
+        """返回 ``{instrument_id: 条目}``，只识别新结果结构。
 
-        回测结果有两种结构：
-        - 单品种：{"ETH/USDT_15m": {symbol, timeframe, metrics, trades, ...}}
-        - 多品种：{is_multi_symbol: true, results_by_symbol: {symbol: 条目, ...},
-          portfolio, account, _meta, ...}
+        - 单标的：``{"BTCUSDT.BINANCE_1h": {instrument_id, ...}}``
+        - 多标的：``results_by_instrument`` 封装。
 
-        多品种封装里混有 strategy_name/symbols 等辅助键，单品种条目则以
-        "SYMBOL_TIMEFRAME" 为键；统一按 entry.symbol 建索引，过滤非品种键。
+        历史 ``results_by_symbol`` / 裸 ``symbol`` 条目由 Task4 的版本化迁移读取，
+        这里不做静默双字段兼容，避免把 raw symbol 误当完整 ID。
         """
         if not isinstance(results, dict):
             return {}
 
-        # 多品种封装结构（results_by_symbol 存在即为多品种，is_multi_symbol 双重确认）
-        by_symbol = results.get("results_by_symbol")
-        if isinstance(by_symbol, dict) and by_symbol:
-            return {sym: entry for sym, entry in by_symbol.items() if isinstance(entry, dict)}
+        by_instrument = results.get("results_by_instrument")
+        if isinstance(by_instrument, dict) and by_instrument:
+            return {instrument_id: entry for instrument_id, entry in by_instrument.items() if isinstance(entry, dict)}
 
-        # 单品种结构：跳过 portfolio/_meta 等无 symbol 字段的辅助条目
         entries: dict[str, dict[str, Any]] = {}
         for entry in results.values():
-            if isinstance(entry, dict) and isinstance(entry.get("symbol"), str) and entry["symbol"]:
-                entries[entry["symbol"]] = entry
+            instrument_id = entry.get("instrument_id") if isinstance(entry, dict) else None
+            if isinstance(instrument_id, str) and instrument_id:
+                entries[instrument_id] = entry
         return entries
 
     @staticmethod
@@ -480,7 +496,7 @@ class BacktestService:
                 insurance_fund_loss, price_basis, margin_applied,
                 margin_specs_effective, liquidation_count, shortfall_count}
         """
-        entries = BacktestService.extract_symbol_entries(results)
+        entries = BacktestService.extract_instrument_entries(results)
         portfolio = results.get("portfolio") if isinstance(results, dict) else None
         metrics = portfolio.get("metrics") if isinstance(portfolio, dict) else None
         metrics = metrics if isinstance(metrics, list) else []
@@ -651,7 +667,7 @@ class BacktestService:
         Returns:
             dict: 全局回放时间轴数据
         """
-        entries = self.extract_symbol_entries(results)
+        entries = self.extract_instrument_entries(results)
         interval = str(config.get("interval") or "15m")
         init_cash = float(config.get("initial_cash") or 0.0)
         # 资金使用方式：shared=组合共享资金池。共享模式下各品种条目携带的是
@@ -673,15 +689,16 @@ class BacktestService:
         # ---- 各品种 K 线 -> 有序毫秒时间戳与收盘价（供网格范围与持仓浮盈取值）----
         klines_ts: dict[str, list[int]] = {}
         klines_close: dict[str, list[float]] = {}
-        for sym, entry in entries.items():
+        for instrument_id, entry in entries.items():
             pairs = [
                 (int(k["timestamp"]), float(k.get("close") or 0.0))
                 for k in (entry.get("klines") or [])
                 if isinstance(k, dict) and k.get("timestamp") is not None
             ]
             pairs.sort(key=lambda x: x[0])
-            klines_ts[sym] = [p[0] for p in pairs]
-            klines_close[sym] = [p[1] for p in pairs]
+            # K 线条目里的 symbol 是 raw；回放内部状态统一用完整 instrument_id。
+            klines_ts[instrument_id] = [p[0] for p in pairs]
+            klines_close[instrument_id] = [p[1] for p in pairs]
 
         # ---- 统一时间网格：实际数据时间并集 ----
         bounds = [ts for seq in klines_ts.values() for ts in (seq[0], seq[-1])]
@@ -689,7 +706,7 @@ class BacktestService:
         bounds.extend(trade_bounds)
         if not bounds:
             return {
-                "symbols": list(entries.keys()),
+                "instrument_ids": list(entries.keys()),
                 "interval": interval,
                 "init_cash": init_cash,
                 "capital_mode": capital_mode,
@@ -761,7 +778,7 @@ class BacktestService:
         fill_events: list[dict[str, Any]] = []
         for tr in all_trades:
             size = float(tr.get("quantity") or 0.0)
-            if not tr.get("symbol") or size == 0.0:
+            if not tr.get("instrument_id") or size == 0.0:
                 continue
             is_long = tr.get("direction") == "long"
             entry_side = "buy" if is_long else "sell"
@@ -769,7 +786,7 @@ class BacktestService:
             entry_ts = int(tr.get("timestamp") or 0)
             fill_events.append(
                 {
-                    "symbol": tr["symbol"],
+                    "instrument_id": tr["instrument_id"],
                     "side": entry_side,
                     "quantity": size,
                     "price": float(tr.get("entry_price") or 0.0),
@@ -779,7 +796,7 @@ class BacktestService:
             )
             fill_events.append(
                 {
-                    "symbol": tr["symbol"],
+                    "instrument_id": tr["instrument_id"],
                     "side": exit_side,
                     "quantity": size,
                     "price": float(tr.get("exit_price") or 0.0),
@@ -795,7 +812,7 @@ class BacktestService:
         slim_trades = all_trades
 
         return {
-            "symbols": list(entries.keys()),
+            "instrument_ids": list(entries.keys()),
             "interval": interval,
             "init_cash": round(total_initial or init_cash, 4),
             "capital_mode": capital_mode,
@@ -832,12 +849,12 @@ class BacktestService:
         # 每笔成交归入其发生后的第一个网格点（该笔在该格末已成交）
         events: list[dict[str, Any]] = []
         events_by_grid: dict[int, list[dict[str, Any]]] = {}
-        # 净持仓状态：symbol -> (qty, avg_cost)
+        # 净持仓状态：instrument_id -> (qty, avg_cost)
         positions: dict[str, list[float]] = {}
 
         for tr in trades:
-            # 输入恒为 service 层展开的 fill 事件（symbol/side/quantity/price/timestamp/pnl）
-            sym = tr.get("symbol") or ""
+            # 输入为 service 层展开的 fill 事件（instrument_id/side/...）
+            instrument_id = tr.get("instrument_id") or ""
             price = float(tr.get("price") or 0.0)
             qty = float(tr.get("quantity") or 0.0)
             # 方向入口经 vocab 归一（canonical 小写）；空/非法值不中断重建，按未知方向放行
@@ -850,13 +867,13 @@ class BacktestService:
                 from utils.logger import LogType, get_logger
 
                 get_logger("backtest.service", LogType.APPLICATION).warning(
-                    f"rebuild_positions 遇到非法 side={side!r}, symbol={sym}, 按正数量处理"
+                    f"rebuild_positions 遇到非法 side={side!r}, instrument_id={instrument_id}, 按正数量处理"
                 )
             signed = qty if side == "buy" else -qty if side == "sell" else qty
-            if not sym or qty == 0.0 or price == 0.0:
+            if not instrument_id or qty == 0.0 or price == 0.0:
                 continue
 
-            old_qty, old_avg = positions.get(sym, [0.0, 0.0])
+            old_qty, old_avg = positions.get(instrument_id, [0.0, 0.0])
             new_qty = old_qty + signed
             if old_qty == 0.0:
                 new_avg = price
@@ -869,14 +886,14 @@ class BacktestService:
             else:
                 # 穿越 0 翻仓：反向剩余部分以成交价为均价
                 new_avg = price
-            positions[sym] = [new_qty, new_avg]
+            positions[instrument_id] = [new_qty, new_avg]
 
             grid_idx = bisect_left(grid, int(tr["timestamp"]) * 1000)
             t = grid[min(grid_idx, len(grid) - 1)]
             event = {
                 "t": t,
                 "ts": int(tr["timestamp"]),
-                "symbol": sym,
+                "instrument_id": instrument_id,
                 "side": side or tr.get("direction") or "",
                 "quantity": round(new_qty, 10),
                 "traded_quantity": round(signed, 10),
@@ -892,7 +909,7 @@ class BacktestService:
         state: dict[str, list[float]] = {}
         for t in grid:
             for ev in events_by_grid.get(t, []):
-                state[ev["symbol"]] = [ev["quantity"], ev["avg_cost"]]
+                state[ev["instrument_id"]] = [ev["quantity"], ev["avg_cost"]]
             for sym, qty_avg in state.items():
                 qty = qty_avg[0]
                 if qty == 0.0:
@@ -921,7 +938,7 @@ class BacktestService:
         with open(latest_file, encoding="utf-8") as f:
             return json.load(f)
 
-    def get_backtest_symbols(self, backtest_id: str | None = None) -> dict[str, Any]:
+    def get_backtest_instrument_ids(self, backtest_id: str | None = None) -> dict[str, Any]:
         """
         获取指定回测涉及的货币对列表
 
@@ -934,31 +951,30 @@ class BacktestService:
         Returns:
             dict: 标准响应格式 {
                 "status": "success",
-                "data": {"symbols": ["ETH/USDT", "BTC/USDT"]}
+                "data": {"instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]}
             }
         """
-        symbols: list[str] = []
+        instrument_ids: list[str] = []
 
         try:
             if not backtest_id:
-                self.logger.warning("get_backtest_symbols 缺少 backtest_id")
-                return {"status": "success", "data": {"symbols": symbols}}
+                self.logger.warning("get_backtest_instrument_ids 缺少 backtest_id")
+                return {"status": "success", "data": {"instrument_ids": instrument_ids}}
 
             json_result = self.get_result(backtest_id)
             if not isinstance(json_result, dict):
                 self.logger.warning(f"回测结果文件不存在: {backtest_id}")
-                return {"status": "success", "data": {"symbols": symbols}}
+                return {"status": "success", "data": {"instrument_ids": instrument_ids}}
 
-            # 兼容单品种（键 "ETH/USDT_15m"）与多品种（results_by_symbol 封装）两种结构
             results = json_result.get("results") or {}
-            symbols = list(self.extract_symbol_entries(results).keys())
+            instrument_ids = list(self.extract_instrument_entries(results).keys())
 
-            self.logger.info(f"回测 {backtest_id} 涉及 {len(symbols)} 个货币对: {symbols}")
+            self.logger.info(f"回测 {backtest_id} 涉及 {len(instrument_ids)} 个标的: {instrument_ids}")
 
         except Exception as e:
-            self.logger.error(f"获取回测货币对列表失败: {e}")
+            self.logger.error(f"获取回测标的列表失败: {e}")
 
-        return {"status": "success", "data": {"symbols": symbols}}
+        return {"status": "success", "data": {"instrument_ids": instrument_ids}}
 
     def get_result_list(
         self,
@@ -1058,7 +1074,7 @@ class BacktestService:
                     "strategy_name": task.get("strategy_name"),
                     # 数组直出（合约改版：不再 join 成逗号串）；intervals 为 canonical 键，
                     # task 文件内部历史键名仍为 timeframes，此处做投影转换
-                    "symbols": task.get("symbols", []),
+                    "instrument_ids": task.get("instrument_ids", []),
                     "intervals": task.get("timeframes", []),
                     "engine_type": task.get("engine_type"),
                     "status": status,
@@ -1313,7 +1329,7 @@ class BacktestService:
         portfolio = (result.get("results") or {}).get("portfolio") or {}
         metrics = portfolio.get("metrics") or []
         if not metrics:
-            entries = self.extract_symbol_entries(result.get("results") or {})
+            entries = self.extract_instrument_entries(result.get("results") or {})
             metrics = (next(iter(entries.values()), {}) or {}).get("metrics") or []
         values = {m.get("key"): m.get("value") for m in metrics if isinstance(m, dict)}
         return {
@@ -1396,7 +1412,7 @@ class BacktestService:
                     # 曲线口径与详情页组合视图一致：无 portfolio 条目时退化取品种条目曲线
                     curve = portfolio.get("equity_curve")
                     if not curve:
-                        entries = self.extract_symbol_entries(result.get("results") or {})
+                        entries = self.extract_instrument_entries(result.get("results") or {})
                         curve = (next(iter(entries.values()), {}) or {}).get("equity_curve")
                     task["equity_sampled"] = self._sample_equity_curve(curve)
                     dirty = True
@@ -1417,7 +1433,7 @@ class BacktestService:
             "id": task.get("id"),
             "strategy_name": task.get("strategy_name"),
             "status": task.get("status"),
-            "symbols": task.get("symbols", []),
+            "instrument_ids": task.get("instrument_ids", []),
             "intervals": task.get("timeframes", []),
             "engine_type": task.get("engine_type"),
             "created_at": task.get("created_at"),

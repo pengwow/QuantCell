@@ -19,9 +19,11 @@ from pydantic import BaseModel, Field
 from research import agents, consts, service
 from research.scenarios.base import ScenarioDefaults
 from research.scenarios.base import _extract_json as base_extract_json
+from research.schemas import validate_instrument_map
 from strategy.base import BaseStrategy
 from strategy.service import StrategyService
 from utils.db_session import get_db_session
+from vocab import normalize_symbol
 
 # 训练段最少 bar 数：低于该值策略连最基本的指标都算不稳，直接判数据不足
 MIN_TRAIN_BARS = 60
@@ -44,7 +46,7 @@ STRATEGY_CODE_SYSTEM = (
     "你编写单品种交易策略代码。约束：\n"
     "1. 只输出一个 Python 代码块，定义一个继承 strategy.base.BaseStrategy 的策略类；\n"
     "2. __init__(self, config)：config 是 strategy.base.StrategyConfig，"
-    "通过 config.symbol 取品种；\n"
+    "通过 config.instrument_id 取完整统一标的标识（如 BTCUSDT.BINANCE）；\n"
     "3. 实现 on_bar(self, bar, ctx)，返回 axon 的 Action"
     "（from axon_quant import Action, ActionType）；\n"
     "4. 不访问网络/文件，不使用未来数据，所有状态保存在 self；\n"
@@ -124,29 +126,52 @@ class StrategyScenario(ScenarioDefaults):
 
         # provider 只服务"从数据源取数"的路径；这里数据已就位，逐段直跑内核不走它
         engine = EventDrivenBacktestService(None)
-        per_symbol: dict[str, Any] = {}
-        for sym, df in (raw_map or {}).items():
+        symbols = [str(item) for item in (cfg.get("symbols") or [])]
+        instrument_ids = [str(item) for item in (cfg.get("instrument_ids") or [])]
+        # resume/后台 job/直接调用都从这里进入，不能只依赖创建 API 的 schema 校验。
+        candle_type = str(cfg.get("candle_type") or "spot")
+        validate_instrument_map(symbols, instrument_ids, candle_type)
+        if candle_type == "future":
+            # 当前 research raw_map 只有 K 线，没有资金费结算表；传 futures=True 也会
+            # 漏掉资金费，指标会失真。明确拒绝，禁止把永续行情静默按现货引擎评估。
+            raise ValueError(
+                "研究策略场景暂不支持永续 futures 的资金费结算；请使用 spot，"
+                "或先补齐 funding_df 与结算参数后再开放该入口"
+            )
+        raw_to_instrument = {
+            normalize_symbol(raw_symbol): instrument_id
+            for raw_symbol, instrument_id in zip(symbols, instrument_ids, strict=True)
+        }
+        per_instrument: dict[str, Any] = {}
+        for raw_symbol, df in (raw_map or {}).items():
+            instrument_id = raw_to_instrument.get(normalize_symbol(str(raw_symbol)))
+            if instrument_id is None:
+                raise ValueError(f"行情 {raw_symbol} 缺少显式 instrument_id 映射")
             cleaned = clean_ohlcv_df(df)
             total = len(cleaned)
             cut = int(total * (1 - test_ratio)) if test_ratio > 0 else total
             if cut < MIN_TRAIN_BARS:
-                raise ValueError(f"品种 {sym} 训练段只有 {cut} 根 bar（至少 {MIN_TRAIN_BARS}），请加长数据窗口")
+                raise ValueError(f"标的 {instrument_id} 训练段只有 {cut} 根 bar（至少 {MIN_TRAIN_BARS}）")
             entry: dict[str, Any] = {
-                "train": self._run_segment(engine, cls, cleaned.iloc[:cut], sym, interval, init_cash)
+                "train": self._run_segment(
+                    engine, cls, cleaned.iloc[:cut], instrument_id, raw_symbol, interval, init_cash
+                )
             }
             if test_ratio > 0 and total - cut >= MIN_TEST_BARS:
-                entry["test"] = self._run_segment(engine, cls, cleaned.iloc[cut:], sym, interval, init_cash)
-            per_symbol[sym] = entry
-        if not per_symbol:
+                entry["test"] = self._run_segment(
+                    engine, cls, cleaned.iloc[cut:], instrument_id, raw_symbol, interval, init_cash
+                )
+            per_instrument[instrument_id] = entry
+        if not per_instrument:
             raise ValueError("没有可用的行情数据")
 
-        train = self._aggregate({sym: e["train"] for sym, e in per_symbol.items()})
+        train = self._aggregate({key: entry["train"] for key, entry in per_instrument.items()})
         analysis: dict[str, Any] = {
             "train": train,
-            "per_symbol": per_symbol,
+            "per_instrument": per_instrument,
             # 不返回 train_factor：策略没有因子序列，loop 的因子相关性去重会自动跳过
         }
-        test = self._aggregate({sym: e["test"] for sym, e in per_symbol.items() if "test" in e})
+        test = self._aggregate({key: entry["test"] for key, entry in per_instrument.items() if "test" in entry})
         if test is not None:
             analysis["test"] = test
         return analysis
@@ -314,7 +339,8 @@ class StrategyScenario(ScenarioDefaults):
         engine: Any,
         strategy_cls: type,
         df: Any,
-        symbol: str,
+        instrument_id: str,
+        raw_symbol: str,
         interval: str,
         init_cash: float,
     ) -> dict[str, Any]:
@@ -324,10 +350,16 @@ class StrategyScenario(ScenarioDefaults):
         strategy = StrategyLoaderService._instantiate_strategy(
             strategy_cls,
             {},
-            instrument_ids=[{"symbol": symbol}],
-            bar_types=[f"{symbol}-{interval}"],
+            instrument_ids=[instrument_id],
+            bar_types=[f"{raw_symbol}-{interval}"],
         )
-        result = engine._run_rust_single(strategy, df, symbol, init_cash, interval=interval)
+        result = engine._run_rust_single(
+            strategy,
+            df,
+            instrument_id,
+            init_cash,
+            interval=interval,
+        )
         return {
             "sharpe_ratio": float(result.sharpe_ratio or 0.0),
             "total_pnl": float(result.total_pnl or 0.0),

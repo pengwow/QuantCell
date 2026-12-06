@@ -59,8 +59,10 @@ export default function EnsembleWorkbench() {
   const [btOpen, setBtOpen] = useState(false);
   const [btRecord, setBtRecord] = useState<EnsembleInfo | null>(null);
   const [btLoading, setBtLoading] = useState(false);
+  const [btExchange, setBtExchange] = useState<string>();
   const [btResult, setBtResult] = useState<EnsembleBacktestResult | null>(null);
   const [btForm] = Form.useForm();
+  const btMarketType = Form.useWatch('market_type', btForm) || 'spot';
 
   // K线周期选项:value 是后端契约,仅在 label 做 i18n
   const intervalOptions = [
@@ -166,15 +168,28 @@ export default function EnsembleWorkbench() {
   const openBacktest = (record: EnsembleInfo) => {
     setBtRecord(record);
     setBtResult(null);
-    btForm.setFieldsValue({ symbol: 'BTCUSDT', interval: '1h', initial_capital: 100000 });
+    setBtExchange(undefined);
+    btForm.setFieldsValue({ exchange: undefined, market_type: 'spot', interval: '1h', initial_capital: 100000 });
     setBtOpen(true);
   };
 
-  const handleBacktest = async (values: { symbol: string; interval: string; initial_capital: number }) => {
+  const handleBacktest = async (values: {
+    instrument_id: string;
+    interval: string;
+    market_type: string;
+    initial_capital: number;
+  }) => {
     if (!btRecord) return;
     setBtLoading(true);
     try {
-      const result = await ensembleApi.backtestEnsemble(btRecord.id, values);
+      const { instrument_id, interval, market_type, initial_capital } = values;
+      const candle_type = market_type === 'spot' ? 'spot' : 'future';
+      const result = await ensembleApi.backtestEnsemble(btRecord.id, {
+        instrument_id,
+        interval,
+        candle_type,
+        initial_capital,
+      });
       setBtResult(result);
     } catch (err) {
       message.error(err instanceof Error ? err.message : t('ens_msg_backtest_failed'));
@@ -429,9 +444,29 @@ export default function EnsembleWorkbench() {
           </Descriptions>
         ) : (
           <Form form={btForm} layout="vertical" onFinish={handleBacktest}>
-            <Form.Item name="symbol" label={t('ens_field_symbol')} rules={[{ required: true, message: t('ens_field_symbol_rule') }]}>
-              <SymbolSelect valueFormat="compact" placeholder={t('ens_field_symbol_ph')} />
-            </Form.Item>
+            <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
+              <Form.Item name="exchange" label={t('instrument_venue')} rules={[{ required: true, message: t('instrument_venue_required') }]}>
+                <Input
+                  placeholder="BINANCE / OKX"
+                  onChange={(event) => setBtExchange(event.target.value || undefined)}
+                />
+              </Form.Item>
+              <Form.Item name="market_type" label={t('market_type')} initialValue="spot">
+                <Select
+                  options={[
+                    { value: 'spot', label: t('spot') },
+                    { value: 'futures', label: t('backtest_futures') },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item name="instrument_id" label={t('ens_field_symbol')} rules={[{ required: true, message: t('ens_field_symbol_rule') }]}>
+                <SymbolSelect
+                  valueFormat="compact"
+                  instrumentMode={{ exchange: btExchange, marketType: btMarketType }}
+                  placeholder={t('ens_field_symbol_ph')}
+                />
+              </Form.Item>
+            </Space>
             <Form.Item name="interval" label={t('ens_field_interval')} rules={[{ required: true, message: t('ens_field_interval_rule') }]}>
               <Select options={intervalOptions} />
             </Form.Item>

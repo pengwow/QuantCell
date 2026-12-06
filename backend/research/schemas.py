@@ -10,7 +10,35 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from instrument_ids import InstrumentId, to_raw_symbol
 from research import consts
+from vocab import normalize_symbol
+
+
+def validate_instrument_map(symbols: list[str], instrument_ids: list[str], candle_type: str) -> None:
+    """校验行情 raw symbols 与策略 instrument_ids 逐项同序、同类。
+
+    研究行情按 raw symbol 加载，再按位置/名称映射到策略；错序或 spot/perp
+    不一致会把 A 行情的成交记到 B 标的，因此入口和历史会话复用同一道校验。
+    """
+    if len(instrument_ids) != len(symbols):
+        raise ValueError("instrument_ids 与 symbols 数量必须一致")
+    if len(set(instrument_ids)) != len(instrument_ids):
+        raise ValueError("instrument_ids 不能重复")
+    raw_ids = [to_raw_symbol(item) for item in instrument_ids]
+    if len(set(raw_ids)) != len(raw_ids):
+        raise ValueError("研究行情按 raw symbol 定位，暂不支持同一 raw 对应多个 instrument_id；请拆分会话")
+    for index, (raw_symbol, instrument_id) in enumerate(zip(symbols, instrument_ids, strict=True)):
+        if normalize_symbol(raw_symbol) != raw_ids[index]:
+            raise ValueError(
+                f"symbols[{index}]={raw_symbol} 与 instrument_ids[{index}]={instrument_id} "
+                "不是同一标的；两个列表必须逐项同序"
+            )
+        is_perp = instrument_id.split(".", 1)[0].upper().endswith("-PERP")
+        if candle_type == "spot" and is_perp:
+            raise ValueError(f"{instrument_id} 是永续合约，但 candle_type=spot")
+        if candle_type == "future" and not is_perp:
+            raise ValueError(f"{instrument_id} 不是永续合约，但 candle_type=future")
 
 
 class ResearchCreateReq(BaseModel):
@@ -20,7 +48,12 @@ class ResearchCreateReq(BaseModel):
     # 只接受 factor；其它值由路由显式返回 400（不用 Literal，避免退化成 422 且错误码不可控）
     scenario: str = Field(default="factor", min_length=1, max_length=12)
     name: str = Field(default="", max_length=64, description="会话名称，空则自动生成")
+    # 行情数据定位仍用 raw symbols；instrument_ids 只用于策略/回测身份与参数覆盖。
     symbols: list[str] = Field(..., min_length=1, max_length=consts.MAX_SYMBOLS)
+    instrument_ids: list[str] | None = Field(
+        default=None,
+        description="与 symbols 同序的完整 SYMBOL.VENUE；strategy 场景必填",
+    )
     interval: str = Field(default="1h", min_length=1, description="K线周期，如 15m/1h/4h/1d")
     candle_type: Literal["spot", "future"] = "spot"
     start: str = Field(..., description="开始日期 YYYY-MM-DD")
@@ -69,6 +102,21 @@ class ResearchCreateReq(BaseModel):
             raise ValueError("symbols 不能为空")
         return cleaned
 
+    @field_validator("instrument_ids")
+    @classmethod
+    def _normalize_instrument_ids(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        return [str(InstrumentId(item)) for item in value]
+
+    @model_validator(mode="after")
+    def _validate_strategy_instrument_map(self) -> ResearchCreateReq:
+        if self.scenario == "strategy":
+            if not self.instrument_ids:
+                raise ValueError("strategy 场景必须提供与 symbols 同序的 instrument_ids（含显式 venue）")
+            validate_instrument_map(self.symbols, self.instrument_ids, self.candle_type)
+        return self
+
     @model_validator(mode="after")
     def _fill_mode_defaults(self) -> ResearchCreateReq:
         try:
@@ -115,6 +163,7 @@ class ResearchCreateReq(BaseModel):
         return {
             "scenario": self.scenario,
             "symbols": self.symbols,
+            "instrument_ids": self.instrument_ids,
             "interval": self.interval,
             "candle_type": self.candle_type,
             "start": self.start,

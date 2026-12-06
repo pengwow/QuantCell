@@ -162,7 +162,9 @@ export interface ResearchCreateParams {
   mode: ResearchMode;
   scenario?: string;
   name?: string;
+  /** 行情数据定位使用 raw symbols；strategy/model 回测另传同序完整身份。 */
   symbols: string[];
+  instrument_ids?: string[];
   interval: string;
   candle_type?: 'spot' | 'future';
   start: string;

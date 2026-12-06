@@ -18,7 +18,7 @@ def _worker_payload(**overrides):
         "strategy_id": 1,
         "trading_config": {
             "exchange": "binance",
-            "symbols_config": {"type": "symbols", "symbols": ["BTCUSDT"]},
+            "instruments_config": {"type": "instruments", "instrument_ids": ["BTCUSDT.BINANCE"]},
             "timeframe": "1h",
             "market_type": "spot",
             "trading_mode": "paper",

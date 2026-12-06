@@ -121,20 +121,32 @@ def best_effort_cancel_open_orders(trade_sync: Any, wlog: Any) -> None:
     if adapter is None:
         wlog.warning("自动恢复撤单跳过：trade_sync 未持有签名直连 adapter")
         return
-    symbol = trade_sync.symbol
-    try:
-        orders = adapter.fetch_open_orders(symbol) or []
-    except Exception as e:
-        wlog.warning(f"自动恢复撤单失败（继续归档处置）: symbol={symbol}, error={e}")
+    from instrument_ids import to_raw_symbol
+
+    instrument_ids = list(getattr(trade_sync, "instrument_ids", []) or [])
+    if not instrument_ids:
+        instrument_id = getattr(trade_sync, "instrument_id", "")
+        instrument_ids = [instrument_id] if instrument_id else []
+    raw_symbols = [to_raw_symbol(item) for item in instrument_ids]
+    if not raw_symbols:
+        wlog.warning("自动恢复撤单跳过：trade_sync 未配置 instrument_ids")
         return
-    for order in orders:
-        # OpenOrder dict 的原生订单号字段（Rust orders_to_list 序列化）
-        order_id = order.get("order_id")
+    total_orders = 0
+    for raw_symbol in raw_symbols:
         try:
-            adapter.cancel_exchange_order(symbol, order_id=order_id)
+            orders = adapter.fetch_open_orders(raw_symbol) or []
         except Exception as e:
-            wlog.warning(f"自动恢复单笔撤单失败（继续）: symbol={symbol}, order_id={order_id}, error={e}")
-    wlog.info(f"自动恢复撤单完成: symbol={symbol}, 处理挂单数={len(orders)}")
+            wlog.warning(f"自动恢复撤单失败（继续其他标的）: raw_symbol={raw_symbol}, error={e}")
+            continue
+        total_orders += len(orders)
+        for order in orders:
+            # OpenOrder dict 的原生订单号字段（Rust orders_to_list 序列化）
+            order_id = order.get("order_id")
+            try:
+                adapter.cancel_exchange_order(raw_symbol, order_id=order_id)
+            except Exception as e:
+                wlog.warning(f"自动恢复单笔撤单失败（继续）: raw_symbol={raw_symbol}, order_id={order_id}, error={e}")
+    wlog.info(f"自动恢复撤单完成: raw_symbols={','.join(raw_symbols)}, 处理挂单数={total_orders}")
 
 
 def _load_reconcile_report(journal_path: str | None) -> dict[str, Any] | None:

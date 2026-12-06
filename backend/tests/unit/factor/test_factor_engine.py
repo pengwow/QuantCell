@@ -31,13 +31,26 @@ def _synth_df(n: int = 80, seed: int = 1) -> pd.DataFrame:
 
 
 def test_builtin_meta_complete_and_unsupported():
-    assert len(FACTOR_META) == 31
-    assert UNSUPPORTED_FACTORS == {"pe", "pb", "roe", "roa", "profit_growth"}
+    assert len(FACTOR_META) == 57
+    assert UNSUPPORTED_FACTORS == {
+        "pe",
+        "pb",
+        "roe",
+        "roa",
+        "profit_growth",
+        "funding_premium",
+        "margin_balance",
+        "market_breadth",
+        "social_buzz",
+    }
     for _name, meta in FACTOR_META.items():
         assert {"category", "label", "expression", "supported"} <= set(meta)
         if meta["supported"]:
             assert meta["expression"].strip()
         assert "$" not in meta["expression"]  # 表达式只允许裸列名，不允许 $ 前缀
+    # UNSUPPORTED_FACTORS 与 supported=False 必须一一对应，防止只改一处造成漂移
+    meta_unsupported = {name for name, meta in FACTOR_META.items() if not meta["supported"]}
+    assert meta_unsupported == UNSUPPORTED_FACTORS
 
 
 def test_price_and_amount():
@@ -69,9 +82,183 @@ def test_macd_kdj_return_series():
     assert isinstance(evaluate_factor("kdj", df), pd.Series)
 
 
-def test_unsupported_factor_raises():
+# ---------------------------------------------------------------------------
+# 2026-12 因子增补批次：新函数与全部新增因子的数值级验证（对照 pandas 直算口径）
+# ---------------------------------------------------------------------------
+
+
+def test_new_ts_functions_match_pandas():
+    df = _synth_df(120)
+    pd.testing.assert_series_equal(
+        evaluate_expression("EMA(close, 12)", df), df["close"].ewm(span=12, adjust=False).mean(), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_expression("SUM(volume, 10)", df), df["volume"].rolling(10).sum(), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_expression("MAX(high, 14)", df), df["high"].rolling(14).max(), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_expression("MIN(low, 14)", df), df["low"].rolling(14).min(), check_names=False
+    )
+    pd.testing.assert_series_equal(evaluate_expression("DELTA(close, 5)", df), df["close"].diff(5), check_names=False)
+    pd.testing.assert_series_equal(
+        evaluate_expression("CORR(close, volume, 20)", df),
+        df["close"].rolling(20).corr(df["volume"]),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(
+        evaluate_expression("ABS(close - open)", df), (df["close"] - df["open"]).abs(), check_names=False
+    )
+    pd.testing.assert_series_equal(evaluate_expression("LOG(close)", df), np.log(df["close"]), check_names=False)
+    pd.testing.assert_series_equal(
+        evaluate_expression("SIGN(close - open)", df), np.sign(df["close"] - df["open"]), check_names=False
+    )
+
+
+def test_volatility_batch():  # 波动率批次：hv / atr / 振幅 / 期限结构
+    df = _synth_df(200)
+    prev = df["close"].shift(1)
+    # skipna=False 与引擎 np.maximum 口径一致：首根无昨收，TR 必须为 NaN 而非退化为高-低
+    tr = pd.concat([df["high"] - df["low"], (df["high"] - prev).abs(), (df["low"] - prev).abs()], axis=1).max(
+        axis=1, skipna=False
+    )
+    logret = np.log(df["close"] / prev)
+    pd.testing.assert_series_equal(evaluate_factor("atr_14", df), tr.rolling(14).mean(), check_names=False)
+    pd.testing.assert_series_equal(
+        evaluate_factor("atr_ratio_14", df), tr.rolling(14).mean() / df["close"], check_names=False
+    )
+    pd.testing.assert_series_equal(evaluate_factor("hv_20", df), logret.rolling(20).std(), check_names=False)
+    pd.testing.assert_series_equal(evaluate_factor("hv_60", df), logret.rolling(60).std(), check_names=False)
+    pd.testing.assert_series_equal(
+        evaluate_factor("amplitude_20", df),
+        df["high"].rolling(20).max() / df["low"].rolling(20).min() - 1,
+        check_names=False,
+    )
+    term = logret.rolling(20).std() / (logret.rolling(60).std() + 1e-9)
+    pd.testing.assert_series_equal(evaluate_factor("vol_term_20_60", df), term, check_names=False)
+
+
+def test_momentum_batch():  # 动量批次：波动率调整 / 高点距离 / 加速度 / 路径平滑度
+    df = _synth_df(150)
+    logret = np.log(df["close"] / df["close"].shift(1))
+    adj = (df["close"] / df["close"].shift(20) - 1) / (logret.rolling(20).std() + 1e-9)
+    pd.testing.assert_series_equal(evaluate_factor("vol_adj_mom_20", df), adj, check_names=False)
+    pd.testing.assert_series_equal(
+        evaluate_factor("dist_high_60", df), df["close"] / df["high"].rolling(60).max() - 1, check_names=False
+    )
+    accel = df["close"] / df["close"].shift(5) - df["close"].shift(5) / df["close"].shift(10)
+    pd.testing.assert_series_equal(evaluate_factor("mom_accel_20", df), accel, check_names=False)
+    path = (df["close"] / df["close"].shift(20) - 1) / (
+        (df["close"] / df["close"].shift(1) - 1).abs().rolling(20).mean() + 1e-9
+    )
+    pd.testing.assert_series_equal(evaluate_factor("mom_path_20", df), path, check_names=False)
+
+
+def test_volume_price_batch():  # 量价批次：量价相关 / OBV / ILLIQ / 量能波动 / 均价偏离 / 上涨量占比
+    df = _synth_df(150)
+    ret = df["close"] / df["close"].shift(1) - 1
+    sig = np.sign(df["close"] - df["close"].shift(1))
+    pd.testing.assert_series_equal(
+        evaluate_factor("pv_corr_20", df), df["close"].rolling(20).corr(df["volume"]), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_factor("obv_20", df), (sig * df["volume"]).rolling(20).sum(), check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_factor("illiq_20", df),
+        (ret.abs() / (df["volume"] * df["close"])).rolling(20).mean(),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(
+        evaluate_factor("vol_cv_20", df),
+        df["volume"].rolling(20).std() / (df["volume"].rolling(20).mean() + 1e-9),
+        check_names=False,
+    )
+    pd.testing.assert_series_equal(
+        evaluate_factor("close_vwap_dev", df), df["close"] / (df["quote_volume"] / df["volume"]) - 1, check_names=False
+    )
+    up_vol = ((sig + 1) / 2 * df["volume"]).rolling(26).mean()
+    pd.testing.assert_series_equal(
+        evaluate_factor("vol_up_ratio_26", df), up_vol / df["volume"].rolling(26).mean(), check_names=False
+    )
+
+
+def test_technical_batch():  # 技术批次：BIAS / WR / PSY / 区间位置 / 短周期 RSI
+    df = _synth_df(150)
+    pd.testing.assert_series_equal(
+        evaluate_factor("bias_6", df), df["close"] / df["close"].rolling(6).mean() - 1, check_names=False
+    )
+    pd.testing.assert_series_equal(
+        evaluate_factor("bias_20", df), df["close"] / df["close"].rolling(20).mean() - 1, check_names=False
+    )
+    hi, lo = df["high"].rolling(14).max(), df["low"].rolling(14).min()
+    pd.testing.assert_series_equal(
+        evaluate_factor("wr_14", df), (hi - df["close"]) / (hi - lo + 1e-9), check_names=False
+    )
+    psy = ((np.sign(df["close"] - df["close"].shift(1)) + 1) / 2).rolling(20).mean()
+    pd.testing.assert_series_equal(evaluate_factor("psy_20", df), psy, check_names=False)
+    hi20, lo20 = df["high"].rolling(20).max(), df["low"].rolling(20).min()
+    pd.testing.assert_series_equal(
+        evaluate_factor("close_pos_20", df), (df["close"] - lo20) / (hi20 - lo20 + 1e-9), check_names=False
+    )
+    rsi6 = evaluate_factor("rsi_6", df).dropna()
+    assert len(rsi6) > 0 and ((rsi6 >= 0) & (rsi6 <= 100)).all()
+
+
+def test_new_batch_categories():  # 新批次因子归属类别核对（与文档因子库清单一致）
+    expected = {
+        "hv_20": "volatility",
+        "hv_60": "volatility",
+        "atr_14": "volatility",
+        "atr_ratio_14": "volatility",
+        "amplitude_20": "volatility",
+        "vol_term_20_60": "volatility",
+        "vol_adj_mom_20": "momentum",
+        "dist_high_60": "momentum",
+        "mom_accel_20": "momentum",
+        "mom_path_20": "momentum",
+        "pv_corr_20": "volume_price",
+        "obv_20": "volume_price",
+        "illiq_20": "volume_price",
+        "vol_cv_20": "volume_price",
+        "close_vwap_dev": "volume_price",
+        "vol_up_ratio_26": "volume_price",
+        "bias_6": "technical",
+        "bias_20": "technical",
+        "wr_14": "technical",
+        "psy_20": "technical",
+        "close_pos_20": "technical",
+        "rsi_6": "technical",
+        "funding_premium": "sentiment",
+        "margin_balance": "sentiment",
+        "market_breadth": "macro",
+        "social_buzz": "alternative",
+    }
+    for name, cat in expected.items():
+        assert FACTOR_META[name]["category"] == cat
+    supported = [n for n, m in FACTOR_META.items() if m["supported"]]
+    assert len(supported) == 48
+
+
+def test_all_supported_builtin_factors_end_to_end():
+    # 全量内置因子冒烟：每个因子都能在合成数据上求值，尾部（窗口已滚满）无 NaN、全程无 inf。
+    # 新增因子表达式里任何拼写/窗口错误都会在这里暴露。
+    df = _synth_df(300)
+    for name, meta in FACTOR_META.items():
+        if not meta["supported"]:
+            continue
+        out = evaluate_factor(name, df)
+        assert isinstance(out, pd.Series), name
+        assert not np.isinf(out.dropna()).any(), name
+        assert out.tail(10).notna().all(), name
+
+
+@pytest.mark.parametrize("name", ["pe", "funding_premium", "market_breadth", "social_buzz"])
+def test_unsupported_factor_raises(name):
+    # 情绪/宏观/另类占位因子与基本面因子走同一兜底报错路径
     with pytest.raises(FactorExpressionError):
-        evaluate_factor("pe", _synth_df())
+        evaluate_factor(name, _synth_df())
 
 
 @pytest.mark.parametrize(
@@ -84,6 +271,17 @@ def test_unsupported_factor_raises():
         "MACD(close, 12, 26)",
         "KDJ(high, low, close, 9)",
         "BBANDS(close, 20, 2)",
+        # 2026-12 扩展批次新增函数
+        "EMA(close, 12)",
+        "SUM(volume, 10)",
+        "MAX(high, 14)",
+        "MIN(low, 14)",
+        "DELTA(close, 5)",
+        "CORR(close, volume, 20)",
+        "ABS(close - open)",
+        "LOG(close)",
+        "SIGN(close - open)",
+        "MA(tr, 14)",  # tr 派生列
     ],
 )
 def test_evaluate_expression_accepts(expr):
@@ -101,6 +299,8 @@ def test_evaluate_expression_accepts(expr):
         "Foo(close, 3)",  # 拒绝未授权函数
         "close +",  # 语法错误
         "Ref(close, close)",  # 窗口必须是整数常量
+        "ABS(close, 5)",  # 新函数同样受参数个数校验
+        "MAX(close, close)",  # 滚动窗口函数不接受序列窗口
     ],
 )
 def test_evaluate_expression_rejects(bad):

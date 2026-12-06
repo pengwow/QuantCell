@@ -345,9 +345,9 @@ const BacktestList = () => {
 // 多标的 ≥3 折叠成「首个 +N」徽章（全量名进 title/Tooltip），2 个用逗号；
 // 自选组任务（pool_id 非空）显示「【自选组】<组名> · N 品种」，组名查不到退回「自选组」
   const renderSymbolInterval = (record: BacktestTask) => {
-    const symbols = record.symbols ?? [];
+    const instrumentIds = record.instrument_ids ?? [];
     const interval = record.intervals?.length ? record.intervals.join(',') : null;
-    const full = [symbols.join(', '), interval].filter(Boolean).join(' · ');
+    const full = [instrumentIds.join(', '), interval].filter(Boolean).join(' · ');
 
     if (record.pool_id !== null && record.pool_id !== undefined) {
       return (
@@ -355,24 +355,24 @@ const BacktestList = () => {
           <span className="qc-cell-strat-wrap">
             <span className="bt-pool-badge">{t('bt_pool_badge')}</span>
             <span className="bt-cell-sym">{record.pool_name || t('bt_pool_unknown')}</span>
-            <span className="bt-cell-mi">· {t('symbol_count', { count: symbols.length })}</span>
+            <span className="bt-cell-mi">· {t('symbol_count', { count: instrumentIds.length })}</span>
           </span>
         </Tooltip>
       );
     }
 
-    if (symbols.length === 0) {
+    if (instrumentIds.length === 0) {
       return <span className="qc-mono qc-cell-none">—</span>;
     }
 
     return (
       <Tooltip title={full} placement="topLeft">
         <span className="qc-cell-strat-wrap">
-          <span className="bt-cell-sym">{symbols[0]}</span>
-          {symbols.length === 2 && <span className="bt-cell-mi">, {symbols[1]}</span>}
-          {symbols.length >= 3 && (
+          <span className="bt-cell-sym">{instrumentIds[0]}</span>
+          {instrumentIds.length === 2 && <span className="bt-cell-mi">, {instrumentIds[1]}</span>}
+          {instrumentIds.length >= 3 && (
             <span className="qc-chip quiet" style={{ fontSize: 9, padding: '2px 5px', lineHeight: 1.7 }}>
-              {t('bt_more_symbols', { count: symbols.length - 1 })}
+              {t('bt_more_symbols', { count: instrumentIds.length - 1 })}
             </span>
           )}
           {interval && <span className="bt-cell-mi"> · {interval}</span>}

@@ -122,10 +122,10 @@ class ResultAnalyzer:
             "account",
             "_meta",
             "strategy_name",
-            "symbols",
+            "instrument_ids",
             "timeframe",
-            "is_multi_symbol",
-            "results_by_symbol",
+            "is_multi_instrument",
+            "results_by_instrument",
         }
     )
 
@@ -135,9 +135,9 @@ class ResultAnalyzer:
 
         参数：
             results: 回测结果字典，兼容三种形态：
-                - 传统单品种: {symbol_timeframe: result}
-                - axon 单品种 format_axon_results: {symbol_tf: {...}, account, portfolio, _meta}
-                - axon 多品种 _format_results: {is_multi_symbol, results_by_symbol, portfolio, ...}
+                - 传统单标的: {instrument_id_timeframe: result}
+                - axon 单标的 format_axon_results: {instrument_id_tf: {...}, ...}
+                - axon 多标的 _format_results: {is_multi_instrument, results_by_instrument, ...}
 
         返回：
             Dict[str, Any]: 分析后的结果摘要
@@ -151,12 +151,12 @@ class ResultAnalyzer:
 
         # 传统单交易对回测结果
         summary = {
-            "total_symbols": 0,
+            "total_instruments": 0,
             "total_trades": 0,
             "total_pnl": 0.0,
             "avg_win_rate": 0.0,
             "avg_sharpe": 0.0,
-            "symbols": [],
+            "instrument_ids": [],
         }
 
         win_rates = []
@@ -167,19 +167,19 @@ class ResultAnalyzer:
             if key in self._FRAMEWORK_KEYS or not isinstance(result, dict):
                 continue
 
-            symbol_summary = self._analyze_single_result(key, result)
-            summary["symbols"].append(symbol_summary)
+            instrument_summary = self._analyze_single_result(key, result)
+            summary["instrument_ids"].append(instrument_summary)
 
             # 累计统计
-            summary["total_trades"] += symbol_summary["trade_count"]
-            summary["total_pnl"] += symbol_summary["total_pnl"]
+            summary["total_trades"] += instrument_summary["trade_count"]
+            summary["total_pnl"] += instrument_summary["total_pnl"]
 
-            if "win_rate" in symbol_summary:
-                win_rates.append(symbol_summary["win_rate"])
-            if "sharpe_ratio" in symbol_summary:
-                sharpe_ratios.append(symbol_summary["sharpe_ratio"])
+            if "win_rate" in instrument_summary:
+                win_rates.append(instrument_summary["win_rate"])
+            if "sharpe_ratio" in instrument_summary:
+                sharpe_ratios.append(instrument_summary["sharpe_ratio"])
 
-        summary["total_symbols"] = len(summary["symbols"])
+        summary["total_instruments"] = len(summary["instrument_ids"])
 
         # 计算平均值
         if win_rates:
@@ -195,7 +195,7 @@ class ResultAnalyzer:
 
         summary = {
             "is_portfolio": True,
-            "total_symbols": 0,
+            "total_instruments": 0,
             "total_trades": portfolio_metrics.get("total_trades", 0),
             "total_pnl": portfolio_metrics.get("total_pnl", 0.0),
             "win_rate": portfolio_metrics.get("win_rate", 0.0),
@@ -204,15 +204,14 @@ class ResultAnalyzer:
             "total_return": portfolio_metrics.get("total_return", 0.0),
             "initial_equity": portfolio_metrics.get("initial_equity", 0.0),
             "final_equity": portfolio_metrics.get("final_equity", 0.0),
-            "symbols": [],
+            "instrument_ids": [],
         }
 
-        # 分析各交易对：多品种在 results_by_symbol，其余从顶层非框架键提取
-        # （results_by_symbol 优先，避免与顶层键重复时按品种名去重）
-        symbol_sources = [results.get("results_by_symbol", {}), results]
+        # 多标的在 results_by_instrument，其余从顶层非框架键提取。
+        instrument_sources = [results.get("results_by_instrument", {}), results]
         seen: set[str] = set()
 
-        for source in symbol_sources:
+        for source in instrument_sources:
             if not isinstance(source, dict):
                 continue
             for key, result in source.items():
@@ -221,19 +220,26 @@ class ResultAnalyzer:
                 if key in seen:
                     continue
                 seen.add(key)
-                summary["symbols"].append(self._analyze_single_result(key, result))
+                summary["instrument_ids"].append(self._analyze_single_result(key, result))
 
-        summary["total_symbols"] = len(summary["symbols"])
+        summary["total_instruments"] = len(summary["instrument_ids"])
         return summary
 
     def _analyze_single_result(self, key: str, result: dict[str, Any]) -> dict[str, Any]:
         """分析单个交易对的结果（metrics 兼容 list 与 dict 两种格式）"""
-        # 解析symbol和timeframe
-        parts = key.split("_")
-        symbol = parts[0] if parts else key
-        timeframe = parts[1] if len(parts) > 1 else "unknown"
-
         result = result if isinstance(result, dict) else {}
+        # 完整 ID 含点号但不含下划线，仍优先用条目内身份，避免从组合键猜测。
+        instrument_id = result.get("instrument_id")
+        timeframe = result.get("timeframe") or "unknown"
+        if not instrument_id:
+            try:
+                from instrument_ids import InstrumentId
+
+                candidate = key.rsplit("_", 1)[0]
+                instrument_id = str(InstrumentId(candidate))
+            except ValueError, IndexError:
+                # 仅用于无法识别的历史/自定义结果展示，不当作新 API 身份。
+                instrument_id = key.rsplit("_", 1)[0]
 
         # 获取资金曲线
         cash = result.get("cash") or []
@@ -256,7 +262,7 @@ class ResultAnalyzer:
 
         return {
             "key": key,
-            "symbol": symbol,
+            "instrument_id": instrument_id,
             "timeframe": timeframe,
             "init_cash": float(init_cash),
             "final_cash": float(final_cash),
@@ -863,23 +869,22 @@ def output_results(results: dict[str, Any], output_format: str = "json", output_
     normal_results = {k: v for k, v in results.items() if not k.startswith("_")}
     # 组合结果判定：format_axon_results(单品种) 与 _format_results(多品种) 都带 portfolio 键
     is_portfolio = isinstance(normal_results.get("portfolio"), dict)
-    is_multi_symbol = normal_results.get("is_multi_symbol", False) is True
+    is_multi_instrument = normal_results.get("is_multi_instrument", False) is True
 
     # 打印组合级数据时间范围
     if is_portfolio:
         _print_data_range(_metrics_to_dict(normal_results["portfolio"].get("metrics", {})))
 
-    # 打印各品种的数据时间范围
-    # 多品种：交易对数据在 results_by_symbol；其余直接取顶层
-    symbol_results = normal_results.get("results_by_symbol") if is_multi_symbol else None
-    if not isinstance(symbol_results, dict):
-        symbol_results = normal_results
+    # 打印各标的的数据时间范围；多标的在 results_by_instrument，其余取顶层。
+    instrument_results = normal_results.get("results_by_instrument") if is_multi_instrument else None
+    if not isinstance(instrument_results, dict):
+        instrument_results = normal_results
 
-    for key, result in symbol_results.items():
-        # 跳过框架键和非交易对数据
+    for key, result in instrument_results.items():
+        # 跳过框架键和非标的结果数据
         if key.startswith("_") or key in ResultAnalyzer._FRAMEWORK_KEYS:
             continue
-        if not isinstance(result, dict) or "symbol" not in result:
+        if not isinstance(result, dict) or "instrument_id" not in result:
             continue
         _print_data_range(_metrics_to_dict(result.get("metrics", {})))
 

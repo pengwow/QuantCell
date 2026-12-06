@@ -8,9 +8,29 @@ Share 路由层测试
 """
 
 from contextlib import contextmanager
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from share.service import _filter_position
+
+
+def test_shared_position_uses_instrument_id():
+    """分享快照不得再读取已改名的 ORM symbol 列。"""
+    position = SimpleNamespace(
+        instrument_id="BTCUSDT-PERP.BINANCE",
+        position_side="long",
+        quantity=1.0,
+        entry_price=100.0,
+        current_price=110.0,
+        unrealized_pnl=10.0,
+        opened_at=None,
+    )
+    snapshot = _filter_position(position)
+    assert snapshot["instrument_id"] == "BTCUSDT-PERP.BINANCE"
+    assert "symbol" not in snapshot
+
 
 # ============================================================
 # 共享 fixtures

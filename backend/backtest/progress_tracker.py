@@ -61,8 +61,8 @@ class DataPrepProgress(BaseModel):
     status: StageStatus = Field(default=StageStatus.PENDING, description="阶段状态")
     progress: float = Field(default=0.0, ge=0.0, le=100.0, description="进度百分比")
     current_step: DataPrepStep = Field(default=DataPrepStep.CHECKING, description="当前步骤")
-    checked_symbols: int = Field(default=0, ge=0, description="已检查货币对数量")
-    total_symbols: int = Field(default=0, ge=0, description="总货币对数量")
+    checked_instruments: int = Field(default=0, ge=0, description="已检查标的数量")
+    total_instruments: int = Field(default=0, ge=0, description="总标的数量")
     downloading: dict[str, Any] | None = Field(default=None, description="下载进度信息")
     message: str | None = Field(default=None, description="状态消息")
 
@@ -75,9 +75,9 @@ class ExecutionProgress(BaseModel):
 
     status: StageStatus = Field(default=StageStatus.PENDING, description="阶段状态")
     progress: float = Field(default=0.0, ge=0.0, le=100.0, description="进度百分比")
-    current_symbol: str = Field(default="", description="当前处理的货币对")
-    completed_symbols: int = Field(default=0, ge=0, description="已完成货币对数量")
-    total_symbols: int = Field(default=0, ge=0, description="总货币对数量")
+    current_instrument_id: str = Field(default="", description="当前处理的完整标的 ID")
+    completed_instruments: int = Field(default=0, ge=0, description="已完成标的数量")
+    total_instruments: int = Field(default=0, ge=0, description="总标的数量")
     message: str | None = Field(default=None, description="状态消息")
 
     class Config:
@@ -322,10 +322,10 @@ class BacktestProgressTracker:
             progress.data_prep.progress = data["progress"]
         if "current_step" in data:
             progress.data_prep.current_step = DataPrepStep(data["current_step"])
-        if "checked_symbols" in data:
-            progress.data_prep.checked_symbols = data["checked_symbols"]
-        if "total_symbols" in data:
-            progress.data_prep.total_symbols = data["total_symbols"]
+        if "checked_instruments" in data:
+            progress.data_prep.checked_instruments = data["checked_instruments"]
+        if "total_instruments" in data:
+            progress.data_prep.total_instruments = data["total_instruments"]
         if "downloading" in data:
             progress.data_prep.downloading = data["downloading"]
         if "message" in data:
@@ -337,12 +337,12 @@ class BacktestProgressTracker:
             progress.execution.status = StageStatus(data["status"])
         if "progress" in data:
             progress.execution.progress = data["progress"]
-        if "current_symbol" in data:
-            progress.execution.current_symbol = data["current_symbol"]
-        if "completed_symbols" in data:
-            progress.execution.completed_symbols = data["completed_symbols"]
-        if "total_symbols" in data:
-            progress.execution.total_symbols = data["total_symbols"]
+        if "current_instrument_id" in data:
+            progress.execution.current_instrument_id = data["current_instrument_id"]
+        if "completed_instruments" in data:
+            progress.execution.completed_instruments = data["completed_instruments"]
+        if "total_instruments" in data:
+            progress.execution.total_instruments = data["total_instruments"]
         if "message" in data:
             progress.execution.message = data["message"]
 

@@ -46,8 +46,9 @@ import RiskControlForm, {
 import type { CreateWorkerRequest, StrategyInfo } from '../../types/worker';
 import type { StrategyParam } from '../../types/backtest';
 import { renderStrategyParamInput } from '../strategyParams/paramInput';
-import SymbolParamOverrides from '../strategyParams/SymbolParamOverrides';
+import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides';
 import SymbolSelect from '@/components/SymbolSelect';
+import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -114,8 +115,10 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
   // 策略参数：defs 是 schema（渲染字段），values 是表单当前值（初值 = schema default，用户可改可清）
   const [strategyParamDefs, setStrategyParamDefs] = useState<StrategyParam[]>([]);
   const [strategyParams, setStrategyParams] = useState<Record<string, unknown>>({});
-  // 按标的参数覆盖（spec 2026-11-28）：{symbol: {param: value}}，提交前逐标的过滤空值
-  const [paramsBySymbol, setParamsBySymbol] = useState<Record<string, Record<string, unknown>>>({});
+  // 按完整 instrument_id 覆盖参数，提交前逐标的过滤空值。
+  const [paramsByInstrument, setParamsByInstrument] = useState<
+    Record<InstrumentId, Record<string, unknown>>
+  >({});
   const [loadingParams, setLoadingParams] = useState(false);
   const [selectedStrategyId, setSelectedStrategyId] = useState<number | null>(null);
 
@@ -128,15 +131,15 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
 
   // 价格计划自动预览所需表单直读：symbol/exchange/market_type 任一变化都会触发重新取价。
   // Form.useWatch 是 hook，必须无条件在组件顶层调用（不能放在条件里）
-  const watchedSymbols = Form.useWatch('symbol', form) as string[] | undefined;
+  const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
   const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
   const watchedMarketType = Form.useWatch('market_type', form) as string | undefined;
   const pricePlanStrategy =
     strategies.find((s) => s.id === selectedStrategyId && s.has_price_plan) ?? null;
   // 当前选中策略（RL 判定用：strategy_type === 'rl' 且多标的时提示只跑首标的）
   const selectedStrategyInfo = strategies.find((s) => s.id === selectedStrategyId) ?? null;
-  // 预览用标的统一大写去重（与提交口径一致，SymbolSelect 的自选组已展开）
-  const previewSymbols = Array.from(new Set((watchedSymbols ?? []).map((s) => s.toUpperCase())));
+  // 预览与提交均使用完整 instrument_id，精确去重。
+  const previewInstrumentIds = Array.from(new Set(watchedInstrumentIds ?? []));
 
   // 获取所有数据
   useEffect(() => {
@@ -241,10 +244,9 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       const values = await form.validateFields();
       setLoading(true);
 
-      // 自选组已由 SymbolSelect 在选择时展开成组内标的；统一大写后提交
-      const selectedValues: string[] = values.symbol || [];
-      const symbols = Array.from(new Set(selectedValues.map((s) => s.toUpperCase())));
-      if (symbols.length === 0) {
+      // 自选组已由 SymbolSelect 按当前 exchange/market_type 展开为完整 ID。
+      const instrumentIds = Array.from(new Set((values.instrumentIds as InstrumentId[] | undefined) ?? []));
+      if (instrumentIds.length === 0) {
         message.error(t('worker_select_valid_trading_target'));
         return;
       }
@@ -280,7 +282,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
         trading_config: {
           exchange: values.exchange,
-          symbols_config: { type: 'symbols', symbols },
+          instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
           interval: values.interval,
           market_type: values.market_type,
           trading_mode: values.trading_mode,
@@ -298,14 +300,14 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         requestData.params = cleanedParams;
       }
 
-      // 按标的覆盖：逐标的过滤空值、剔除空覆盖标的（留空=继承，与后端 None/'' 口径一致）
-      const cleanedBySymbol = Object.fromEntries(
-        Object.entries(paramsBySymbol)
-          .map(([sym, raw]) => [sym, cleanStrategyParams(raw)] as const)
-          .filter(([, ov]) => Object.keys(ov).length > 0),
+      // 按完整 instrument_id 覆盖；空值不提交，空覆盖对象整体剔除。
+      const cleanedByInstrument = Object.fromEntries(
+        Object.entries(paramsByInstrument)
+          .map(([instrumentId, raw]) => [instrumentId, cleanStrategyParams(raw)] as const)
+          .filter(([, overrides]) => Object.keys(overrides).length > 0),
       );
-      if (Object.keys(cleanedBySymbol).length > 0) {
-        requestData.params_by_symbol = cleanedBySymbol;
+      if (Object.keys(cleanedByInstrument).length > 0) {
+        requestData.params_by_instrument = cleanedByInstrument;
       }
 
       const result = await createWorker(requestData);
@@ -327,7 +329,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         nameTouchedByUserRef.current = false;
         setStrategyParamDefs([]);
         setStrategyParams({});
-        setParamsBySymbol({});
+        setParamsByInstrument({});
         setSelectedStrategyId(null);
         onSuccess?.();
         onCancel();
@@ -346,7 +348,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
     nameTouchedByUserRef.current = false;
     setStrategyParamDefs([]);
     setStrategyParams({});
-    setParamsBySymbol({});
+    setParamsByInstrument({});
     setSelectedStrategyId(null);
     onCancel();
   };
@@ -429,7 +431,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
                     setSelectedStrategyId(null);
                     setStrategyParamDefs([]);
                     setStrategyParams({});
-                    setParamsBySymbol({});
+                    setParamsByInstrument({});
                     return;
                   }
                   setSelectedStrategyId(value);
@@ -540,6 +542,10 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
                 placeholder={t('worker_select_exchange')}
                 loading={loadingExchanges}
                 showSearch
+                onChange={() => {
+                  form.setFieldValue('instrumentIds', []);
+                  setParamsByInstrument({});
+                }}
               >
                 {exchanges.map((exchange) => (
                   <Option key={exchange.value} value={exchange.value}>
@@ -551,7 +557,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
           </Col>
           <Col span={12}>
             <Form.Item
-              name="symbol"
+              name="instrumentIds"
               label={
                 <Space>
                   {t('trading_target')}
@@ -566,6 +572,14 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
                 mode="multiple"
                 placeholder={t('select_trading_target')}
                 notFoundContent={t('no_trading_target')}
+                query={watchedExchange ? {
+                  exchange: watchedExchange,
+                  type: watchedMarketType === 'futures' ? 'future' : 'spot',
+                } : undefined}
+                instrumentMode={{
+                  exchange: watchedExchange,
+                  marketType: watchedMarketType,
+                }}
               />
             </Form.Item>
           </Col>
@@ -593,7 +607,13 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
               label={t('market_type')}
               rules={[{ required: true, message: t('worker_please_select_market_type') }]}
             >
-              <Select placeholder={t('worker_select_market_type')}>
+              <Select
+                placeholder={t('worker_select_market_type')}
+                onChange={() => {
+                  form.setFieldValue('instrumentIds', []);
+                  setParamsByInstrument({});
+                }}
+              >
                 {MARKET_TYPES.map((type) => (
                   <Option key={type.value} value={type.value}>
                     {t(type.label)}
@@ -680,16 +700,16 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
                     </Col>
                   ))}
                 </Row>
-                {/* 按标的参数覆盖入口（spec 2026-11-28）：多标的时每个标的旁「覆盖参数」Popover */}
-                <SymbolParamOverrides
+                {/* 按完整 instrument_id 覆盖参数。 */}
+                <InstrumentParamOverrides
                   schema={strategyParamDefs}
-                  symbols={previewSymbols}
-                  value={paramsBySymbol}
-                  onChange={setParamsBySymbol}
+                  instrumentIds={previewInstrumentIds}
+                  value={paramsByInstrument}
+                  onChange={setParamsByInstrument}
                   baseValues={previewParams}
                 />
                 {/* RL 多标的边界：本轮只跑首标的，UI 显式提示（spec D4） */}
-                {selectedStrategyInfo?.strategy_type === 'rl' && previewSymbols.length > 1 && (
+                {selectedStrategyInfo?.strategy_type === 'rl' && previewInstrumentIds.length > 1 && (
                   <Alert type="info" showIcon message={t('pricePlan.rl_multi_symbol_hint')} />
                 )}
               </Flex>
@@ -741,11 +761,11 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         {pricePlanStrategy && (
           <PricePlanAutoPreview
             strategyName={pricePlanStrategy.name}
-            symbols={previewSymbols}
+            instrumentIds={previewInstrumentIds}
             exchange={watchedExchange}
             marketType={watchedMarketType}
             params={previewParams}
-            paramsBySymbol={paramsBySymbol}
+            paramsByInstrument={paramsByInstrument}
           />
         )}
 

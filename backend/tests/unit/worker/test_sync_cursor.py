@@ -77,13 +77,19 @@ def _patch_flags(monkeypatch, cursor_enabled: bool = True):
 
 
 def _make_sync(worker_id: int = 1) -> lts.LiveTradeSync:
-    return lts.LiveTradeSync(worker_id=worker_id, api_key="key-1", api_secret="sec", symbol="BTC/USDT")
+    return lts.LiveTradeSync(
+        worker_id=worker_id,
+        api_key="key-1",
+        api_secret="sec",
+        instrument_ids=["BTCUSDT.BINANCE"],
+    )
 
 
 def _trade(tid: str, ts: int):
     # Rust UserTrade dict 契约样本：trade_id 归一口径与影子账本锚点一致
     return {
         "trade_id": f"binfut:BTCUSDT:{tid}",
+        "symbol": "BTCUSDT",
         "order_id": "1",
         "client_order_id": f"co-{tid}",
         "side": "buy",
@@ -155,9 +161,9 @@ def test_sync_once_persists_cursor(engine_session, monkeypatch):
     inserted = s.sync_once(local_fill_ids=_anchors("a", "b"))
 
     assert inserted == 2
-    # Rust 拉取契约：symbol 传 DB 形态；首轮 since=构造时刻（无游标回退起点），
+    # Rust 拉取契约：传交易所 raw symbol；首轮 since=构造时刻（无游标回退起点），
     # 游标增量自二轮起生效
-    assert fake.calls[-1] == {"symbol": "BTC/USDT", "since_ms": NOW_MS, "limit": None}
+    assert fake.calls[-1] == {"symbol": "BTCUSDT", "since_ms": NOW_MS, "limit": None}
     assert engine_session["session"].query(WorkerTrade).count() == 2
     cursor = lts.load_cursor(1, lts.account_id_for_key("key-1"))
     assert cursor == (NOW_MS - 1000, "binfut:BTCUSDT:b"), "游标应推进到本轮最大时间戳"
@@ -166,7 +172,7 @@ def test_sync_once_persists_cursor(engine_session, monkeypatch):
     s2 = _make_sync()
     assert s2._since == NOW_MS - 1000
     assert s2.sync_once(local_fill_ids=_anchors("a", "b")) == 0
-    assert fake.calls[-1] == {"symbol": "BTC/USDT", "since_ms": NOW_MS - 1000, "limit": None}
+    assert fake.calls[-1] == {"symbol": "BTCUSDT", "since_ms": NOW_MS - 1000, "limit": None}
     assert engine_session["session"].query(WorkerTrade).count() == 2
     assert lts.load_cursor(1, lts.account_id_for_key("key-1")) == (NOW_MS - 1000, "binfut:BTCUSDT:b")
 

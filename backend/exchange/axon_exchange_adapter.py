@@ -497,10 +497,7 @@ class SignedBinanceAdapter:
         if not AXON_AVAILABLE:
             msg = "axon_quant.exchange 不可用，请先 uv sync 安装 axon-quant"
             raise RuntimeError(msg)
-        # 期货合约域名（live 链路先例，worker/strategy_manager.py URL 一致）。
-        # fapi_base_url 必须显式传：Rust is_futures() 的 URL 启发只认 "binancefuture"
-        # 子串，生产 rest/ws URL（fapi.binance.com / fstream.binance.com）不命中，
-        # 缺省会判成现货 adapter、全部合约签名端点被 require_futures 拒绝
+        # 合约 REST/WS 地址显式传给 Rust；交易域路由由 Session 的期货方法负责。
         rest = "https://testnet.binancefuture.com" if testnet else "https://fapi.binance.com"
         ws = "wss://stream.binancefuture.com/ws" if testnet else "wss://fstream.binance.com/ws"
         self._testnet = testnet
@@ -513,7 +510,6 @@ class SignedBinanceAdapter:
                 ws_url=ws,
                 testnet=testnet,
                 proxy=proxy_url,
-                fapi_base_url=rest,
             )
         )
         logger.info(f"SignedBinanceAdapter 已构造: testnet={testnet}")

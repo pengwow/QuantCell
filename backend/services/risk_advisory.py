@@ -113,7 +113,7 @@ def parametric_var95(returns: Any) -> float:
 def nominal_concentration(positions: Any) -> tuple[float, str | None, float]:
     """返回 (最大单品种名义占比 %, 该品种, 持仓总名义额)。"""
     book = 0.0
-    worst_symbol: str | None = None
+    worst_instrument_id: str | None = None
     worst_value = 0.0
     for p in positions or ():
         quantity = abs(float(p.get("quantity") or 0.0))
@@ -121,11 +121,11 @@ def nominal_concentration(positions: Any) -> tuple[float, str | None, float]:
         value = abs(quantity * price)
         book += value
         if value > worst_value:
-            worst_symbol = p.get("symbol")
+            worst_instrument_id = p.get("instrument_id")
             worst_value = value
     if book <= 0:
-        return 0.0, worst_symbol, 0.0
-    return worst_value / book * 100.0, worst_symbol, book
+        return 0.0, worst_instrument_id, 0.0
+    return worst_value / book * 100.0, worst_instrument_id, book
 
 
 # ---------- 评级与建议额度 ----------
@@ -191,7 +191,7 @@ def assess_worker(
     vol = ewma_volatility(rs)
     drawdown = max_drawdown(rs)
     var95 = parametric_var95(rs)
-    concentration_pct, concentration_symbol, book_value = nominal_concentration(positions)
+    concentration_pct, concentration_instrument_id, book_value = nominal_concentration(positions)
 
     metrics = {
         "window_days": window_days,
@@ -201,7 +201,7 @@ def assess_worker(
         "max_drawdown": round(drawdown, 6),
         "var95": round(var95, 6),
         "concentration_pct": round(concentration_pct, 2),
-        "concentration_symbol": concentration_symbol,
+        "concentration_instrument_id": concentration_instrument_id,
         "book_value": round(book_value, 2),
     }
 
@@ -280,7 +280,7 @@ def assess_worker(
                 value=concentration_pct,
                 threshold=CONCENTRATION_WARN,
                 reason=(
-                    f"{worker_name} {concentration_symbol or '单品种'} 名义集中度 {concentration_pct:.1f}% "
+                    f"{worker_name} {concentration_instrument_id or '单品种'} 名义集中度 {concentration_pct:.1f}% "
                     f"达 {severity} 档（阈值 {CONCENTRATION_WARN:.0f}%）"
                     + (f"，建议单品种名义上限 {cap:.2f}" if cap is not None else "")
                 ),

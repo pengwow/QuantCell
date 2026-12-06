@@ -65,6 +65,8 @@ class RiskService:
         # NOTE: axon_quant.risk 对 type='market' 订单会跳过 max_order_value 检查,
         # 风控层统一以 'limit' 形式过检, 交易所下单时仍可选择市价/限价。
         risk_order_type = "limit"
+        # axon risk 的 symbol 是风控标的标签，不是交易所下单协议字段；
+        # 冻结的 execution_pipeline 旧链路仍传 raw/legacy symbol，这里不做 ID 反查。
         axon_order = make_order(
             id=int(order.get("id", 0) or 0),
             symbol=order.get("symbol", "BTC-USDT"),

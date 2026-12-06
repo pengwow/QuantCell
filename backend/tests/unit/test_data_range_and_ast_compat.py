@@ -268,17 +268,17 @@ class TestMultiSymbolJsonSerialization:
         # 模拟 _aggregate_multi_results 的输出
         multi_results = {
             "strategy_name": "axon_dual_ma",
-            "symbols": ["ETHUSDT", "BTCUSDT"],
+            "instrument_ids": ["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"],
             "timeframe": "15m",
-            "is_multi_symbol": True,
-            "results_by_symbol": {
-                "ETHUSDT": {
-                    "symbol": "ETHUSDT",
+            "is_multi_instrument": True,
+            "results_by_instrument": {
+                "ETHUSDT.BINANCE": {
+                    "instrument_id": "ETHUSDT.BINANCE",
                     "timeframe": "15m",
                     "metrics": {"total_pnl": -100.0, "win_rate": 0.5},
                 },
-                "BTCUSDT": {
-                    "symbol": "BTCUSDT",
+                "BTCUSDT.BINANCE": {
+                    "instrument_id": "BTCUSDT.BINANCE",
                     "timeframe": "15m",
                     "metrics": {"total_pnl": 50.0, "win_rate": 0.7},
                 },
@@ -291,21 +291,21 @@ class TestMultiSymbolJsonSerialization:
         # 顶层 5 个键应全部保留
         assert set(serializable.keys()) == {
             "strategy_name",
-            "symbols",
+            "instrument_ids",
             "timeframe",
-            "is_multi_symbol",
-            "results_by_symbol",
+            "is_multi_instrument",
+            "results_by_instrument",
             "metrics",
         }
         # 标量字段原样保留(bool 在 _serialize_value 中被转 int,这是序列化约定,不是 bug)
         assert serializable["strategy_name"] == "axon_dual_ma"
-        assert serializable["is_multi_symbol"] == True  # noqa: E712
-        assert serializable["symbols"] == ["ETHUSDT", "BTCUSDT"]
+        assert serializable["is_multi_instrument"] == True  # noqa: E712
+        assert serializable["instrument_ids"] == ["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"]
         # dict 字段子项也完整
-        assert serializable["results_by_symbol"]["ETHUSDT"]["symbol"] == "ETHUSDT"
+        assert serializable["results_by_instrument"]["ETHUSDT.BINANCE"]["instrument_id"] == "ETHUSDT.BINANCE"
         # 整个 dict 能 json.dumps
         json_str = json.dumps(serializable)
-        assert "ETHUSDT" in json_str
+        assert "ETHUSDT.BINANCE" in json_str
         assert "axon_dual_ma" in json_str
 
     def test_single_symbol_results_still_serialize(self):
@@ -359,8 +359,8 @@ class TestMultiSymbolPerSymbolMetrics:
             "data_end_ns": 2,
             "bar_count": 1000,
         }
-        per_symbol = {
-            "ETHUSDT": {
+        per_instrument = {
+            "ETHUSDT.BINANCE": {
                 "total_pnl": -100.0,
                 "fills": 50,
                 "total_fees": 20.0,
@@ -371,7 +371,7 @@ class TestMultiSymbolPerSymbolMetrics:
                 "trades": [],
                 "equity_curve": [],
             },
-            "BTCUSDT": {
+            "BTCUSDT.BINANCE": {
                 "total_pnl": -200.0,
                 "fills": 50,
                 "total_fees": 30.0,
@@ -393,8 +393,8 @@ class TestMultiSymbolPerSymbolMetrics:
         svc = EventDrivenBacktestService(data_provider=MagicMock())
         formatted = svc._format_results(
             results=raw_results,
-            per_symbol_results=per_symbol,
-            symbols=["ETHUSDT", "BTCUSDT"],
+            per_instrument_results=per_instrument,
+            instrument_ids=["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"],
             timeframe="15m",
             strategy_name="axon_dual_ma",
         )
@@ -404,21 +404,21 @@ class TestMultiSymbolPerSymbolMetrics:
         def _metric_value(metrics_list, key):
             return next(m["value"] for m in metrics_list if m["key"] == key)
 
-        eth_metrics = formatted["results_by_symbol"]["ETHUSDT"]["metrics"]
-        btc_metrics = formatted["results_by_symbol"]["BTCUSDT"]["metrics"]
+        eth_metrics = formatted["results_by_instrument"]["ETHUSDT.BINANCE"]["metrics"]
+        btc_metrics = formatted["results_by_instrument"]["BTCUSDT.BINANCE"]["metrics"]
         assert _metric_value(eth_metrics, "total_pnl") == -100.0
         assert _metric_value(btc_metrics, "total_pnl") == -200.0
         # portfolio 级别 metrics 是聚合 PnL
         portfolio_metrics = formatted["portfolio"]["metrics"]
         assert _metric_value(portfolio_metrics, "total_pnl") == -300.0
         # trades / equity_curve 透传到顶层
-        assert formatted["results_by_symbol"]["ETHUSDT"]["trades"] == []
-        assert formatted["results_by_symbol"]["ETHUSDT"]["equity_curve"] == []
+        assert formatted["results_by_instrument"]["ETHUSDT.BINANCE"]["trades"] == []
+        assert formatted["results_by_instrument"]["ETHUSDT.BINANCE"]["equity_curve"] == []
 
     def test_trades_equity_curve_propagated_to_top_level(self):
         """trades / equity_curve 透传到 results_by_symbol[k] 顶层"""
-        per_symbol = {
-            "ETHUSDT": {
+        per_instrument = {
+            "ETHUSDT.BINANCE": {
                 "total_pnl": -100.0,
                 "trades": [{"pnl": 1}],
                 "equity_curve": [(1, 100), (2, 99)],
@@ -431,13 +431,13 @@ class TestMultiSymbolPerSymbolMetrics:
         svc = EventDrivenBacktestService(data_provider=MagicMock())
         formatted = svc._format_results(
             results={"total_pnl": -100.0},
-            per_symbol_results=per_symbol,
-            symbols=["ETHUSDT"],
+            per_instrument_results=per_instrument,
+            instrument_ids=["ETHUSDT.BINANCE"],
             timeframe="15m",
             strategy_name="axon_dual_ma",
         )
-        sym_data = formatted["results_by_symbol"]["ETHUSDT"]
-        assert sym_data["trades"] == [{"pnl": 1}]
+        sym_data = formatted["results_by_instrument"]["ETHUSDT.BINANCE"]
+        assert sym_data["trades"] == [{"pnl": 1, "instrument_id": "ETHUSDT.BINANCE"}]
         assert sym_data["equity_curve"] == [(1, 100), (2, 99)]
 
     def test_total_trade_count_is_sum(self):
@@ -446,9 +446,9 @@ class TestMultiSymbolPerSymbolMetrics:
         # 注：format_axon_results 的「总交易次数」走引擎 fills 口径（开+平各计一笔），
         # 故 fixture 必须给出 fills；各品种 fills 之和 == 账户 fills 与生产口径一致
         raw_results = {"trade_count": 30, "fills": 30}  # 20 + 10
-        per_symbol = {
-            "ETHUSDT": {"trade_count": 20, "fills": 20},
-            "BTCUSDT": {"trade_count": 10, "fills": 10},
+        per_instrument = {
+            "ETHUSDT.BINANCE": {"trade_count": 20, "fills": 20},
+            "BTCUSDT.BINANCE": {"trade_count": 10, "fills": 10},
         }
         from unittest.mock import MagicMock
 
@@ -457,8 +457,8 @@ class TestMultiSymbolPerSymbolMetrics:
         svc = EventDrivenBacktestService(data_provider=MagicMock())
         formatted = svc._format_results(
             results=raw_results,
-            per_symbol_results=per_symbol,
-            symbols=["ETHUSDT", "BTCUSDT"],
+            per_instrument_results=per_instrument,
+            instrument_ids=["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"],
             timeframe="15m",
             strategy_name="axon_dual_ma",
         )
@@ -467,8 +467,8 @@ class TestMultiSymbolPerSymbolMetrics:
             return next(m["value"] for m in metrics_list if m["key"] == key)
 
         # 总交易次数 = 各 symbol trade_count 之和（formatter 中 key 为 total_trades）
-        eth_metrics = formatted["results_by_symbol"]["ETHUSDT"]["metrics"]
-        btc_metrics = formatted["results_by_symbol"]["BTCUSDT"]["metrics"]
+        eth_metrics = formatted["results_by_instrument"]["ETHUSDT.BINANCE"]["metrics"]
+        btc_metrics = formatted["results_by_instrument"]["BTCUSDT.BINANCE"]["metrics"]
         portfolio_metrics = formatted["portfolio"]["metrics"]
         assert _metric_value(portfolio_metrics, "total_trades") == 30
         assert _metric_value(eth_metrics, "total_trades") == 20

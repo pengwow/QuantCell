@@ -492,18 +492,20 @@ def _plan_runtime_progress(plan: dict, snapshot: dict | None) -> dict:
 @handle_worker_exceptions("获取Worker价格计划")
 async def get_worker_plan(
     worker_id: int,
-    symbol: str | None = Query(None, description="交易对过滤（多标的分散执行，缺省返回第一个标的）"),
+    instrument_id: str | None = Query(None, description="统一标的 ID 过滤（多标的分散执行，缺省返回第一个标的）"),
 ):
-    """返回启动时固化的执行中计划（spec §4.A：改参数不影响运行中 worker）。
+    """返回启动时固化的执行中计划（改参数不影响运行中 worker）。
 
     计划在启动时按标的多份固化进 Worker.config['price_plan']（DB 即事实源）；
-    无固化记录或计划为空时统一返回 pending。symbols 返回全部标的的固化状态
-    （[{symbol, state}]，详情页 chips 用）；v1 旧结构（单份）对齐读取口径。
+    无固化记录或计划为空时统一返回 pending。instrument_ids 返回全部标的的固化状态
+    （[{instrument_id, state}]，详情页 chips 用）。
     """
-    stored, symbols_states = crud.get_worker_price_plan(str(worker_id), symbol)
+    stored, instrument_states = crud.get_worker_price_plan(str(worker_id), instrument_id)
     if not stored or not stored.get("plan"):
         return schemas.ApiResponse(
-            code=0, message="success", data={"state": "pending", "plan": None, "symbols": symbols_states}
+            code=0,
+            message="success",
+            data={"state": "pending", "plan": None, "instrument_ids": instrument_states},
         )
     # 运行态快照与 /{worker_id}/state 的 runtime 字段同源（strategy_registry 进程内缓存）
     runtime = strategy_registry.get(worker_id)
@@ -513,11 +515,11 @@ async def get_worker_plan(
         message="success",
         data={
             "state": "fixed",
-            "symbol": stored.get("symbol"),
+            "instrument_id": stored.get("instrument_id"),
             "ref_price": stored["ref_price"],
             **_plan_runtime_progress(stored["plan"], snapshot),
             "plan": stored["plan"],
-            "symbols": symbols_states,
+            "instrument_ids": instrument_states,
         },
     )
 
@@ -546,7 +548,7 @@ async def get_worker_state(
     - previous_status: 前一状态
     - strategy_id: 策略ID
     - exchange: 交易所
-    - symbol: 交易对列表
+    - instrument_ids: 统一标的 ID 列表
     - interval: K线周期（canonical 键，旧名 timeframe 已废弃）
     - pid: 进程ID
     - started_at: 启动时间 (ISO 8601)
@@ -575,7 +577,7 @@ async def get_worker_state(
         result["strategy_id"] = worker.strategy_id
         trading_config = worker.get_trading_config_dict()
         result["exchange"] = trading_config.get("exchange", "binance")
-        result["symbol"] = worker.get_symbols()
+        result["instrument_ids"] = worker.get_instrument_ids()
         result["interval"] = worker.get_interval()
         result["market_type"] = trading_config.get("market_type", "spot")
         result["trading_mode"] = trading_config.get("trading_mode", "paper")
@@ -1223,7 +1225,7 @@ async def log_stream(websocket: WebSocket, worker_id: int):
 @handle_worker_exceptions("获取Worker交易记录")
 async def get_worker_trades(
     worker_id: int,
-    symbol: str | None = Query(None, description="交易对筛选"),
+    instrument_id: str | None = Query(None, description="统一标的 ID 筛选"),
     side: str | None = Query(None, description="方向（canonical，大小写不敏感）: buy/sell"),
     order_type: str | None = Query(None, description="订单类型: market/limit/stop"),
     pnl_status: str | None = Query(
@@ -1242,7 +1244,7 @@ async def get_worker_trades(
     """获取Worker交易记录 - 委托给 WorkerCoreService"""
     result = await worker_core_service.async_get_worker_trades(
         worker_id,
-        symbol,
+        instrument_id,
         _side_filter(side),
         order_type,
         pnl_status,
@@ -1266,7 +1268,7 @@ async def get_worker_trades(
 @handle_worker_exceptions("获取Worker成交分组")
 async def get_worker_trades_grouped(
     worker_id: int,
-    symbol: str | None = Query(None, description="交易对筛选"),
+    instrument_id: str | None = Query(None, description="统一标的 ID 筛选"),
     direction: str | None = Query(None, description="持仓方向: long/short（unpaired 组无方向，会被排除）"),
     start_time: datetime | None = Query(None, description="开始时间"),
     end_time: datetime | None = Query(None, description="结束时间（只给日期时自动补到当日末）"),
@@ -1278,7 +1280,7 @@ async def get_worker_trades_grouped(
     """按 round-trip 分组获取成交 - 委托给 WorkerCoreService"""
     result = await worker_core_service.async_get_worker_trades_grouped(
         worker_id,
-        symbol,
+        instrument_id,
         direction,
         start_time,
         end_time,
@@ -1346,7 +1348,7 @@ async def get_strategy_param_overrides(
     db: Session = Depends(get_db_session),
     current_user: dict = Depends(get_current_user),
 ):
-    """获取按标的策略参数覆盖（config.strategy_params_by_symbol，spec 2026-11-28 §3.3）"""
+    """获取按完整 instrument_id 的策略参数覆盖。"""
     from . import crud
 
     return schemas.ApiResponse(code=0, message="success", data=crud.get_worker_param_overrides(db, worker_id))
@@ -1448,7 +1450,7 @@ async def delete_worker_risk_control(
 async def get_positions(
     worker_id: int,
     status: str | None = Query("OPEN", description="持仓状态: OPEN/CLOSED"),
-    symbol: str | None = Query(None, description="交易对筛选"),
+    instrument_id: str | None = Query(None, description="统一标的 ID 筛选"),
     side: str | None = Query(None, description="持仓方向（canonical，大小写不敏感）: long/short/both；deprecated 别名"),
     db: Session = Depends(get_db_session),
     current_user: dict = Depends(get_current_user),
@@ -1464,7 +1466,7 @@ async def get_positions(
     live/testnet 不走推导兜底：未配对 fill 净额跨重启/round-trip 聚合出幻影
     持仓（交易所实际已平仓），宁可显示空也不显示幻影。
     """
-    positions = crud.get_worker_positions_filtered(db, worker_id, status, symbol, _position_side_filter(side))
+    positions = crud.get_worker_positions_filtered(db, worker_id, status, instrument_id, _position_side_filter(side))
     if positions or status != "OPEN":
         return schemas.ApiResponse(code=0, message="success", data=positions)
 
@@ -1473,10 +1475,10 @@ async def get_positions(
     if trading_mode != "paper":
         return schemas.ApiResponse(code=0, message="success", data=[])
 
-    # 兜底推导行同样应用 symbol/side 过滤（与 canonical 别名等值比较，垃圾值由 helper 已拦截）
+    # 兜底推导行同样应用 instrument_id/side 过滤（垃圾值由 helper 已拦截）
     derived = crud.derive_positions_from_trades(db, worker_id)
-    if symbol:
-        derived = [d for d in derived if d["symbol"] == symbol]
+    if instrument_id:
+        derived = [d for d in derived if d["instrument_id"] == instrument_id]
     if side:
         derived = [d for d in derived if d["position_side"] == normalize_position_side(side)]
     return schemas.ApiResponse(code=0, message="success", data=derived)
@@ -1491,7 +1493,7 @@ async def get_positions(
 async def get_orders(
     worker_id: int,
     status: str | None = Query(None, description="订单状态筛选: OPEN/FILLED/CANCELED 等"),
-    symbol: str | None = Query(None, description="交易对"),
+    instrument_id: str | None = Query(None, description="统一标的 ID"),
     side: str | None = Query(None, description="方向（canonical，大小写不敏感）: buy/sell"),
     order_type: str | None = Query(None, description="订单类型"),
     start_time: datetime | None = Query(None, description="开始时间"),
@@ -1512,7 +1514,7 @@ async def get_orders(
         db,
         worker_id,
         status=status,
-        symbol=symbol,
+        instrument_id=instrument_id,
         side=_side_filter(side),
         order_type=order_type,
         start_time=start_time,
@@ -1861,7 +1863,19 @@ async def trigger_optimize(
 
     from worker.lifecycle import WorkerLifecycle, WorkerLifecycleConfig
 
-    config = WorkerLifecycleConfig(worker_id=worker_id, strategy_type=strategy_type)
+    instrument_ids = worker.get_instrument_ids()
+    if not instrument_ids:
+        raise HTTPException(status_code=409, detail="自选组 worker 需先展开为具体合约后才能优化")
+    trading_config = worker.get_trading_config_dict()
+    market_type = str(trading_config.get("market_type") or "spot")
+    candle_type = "future" if market_type in {"futures", "future", "swap"} else "spot"
+    config = WorkerLifecycleConfig(
+        worker_id=worker_id,
+        strategy_type=strategy_type,
+        instrument_id=instrument_ids[0],
+        interval=str(trading_config.get("interval") or "1h"),
+        candle_type=candle_type,
+    )
 
     # 同步执行一次优化
     if strategy_type == "rl":

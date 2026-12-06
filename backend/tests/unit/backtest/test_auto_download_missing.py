@@ -16,7 +16,7 @@ def _task(**config):
         "end_time": "2026-05-02 00:00:00",
     }
     base.update(config)
-    return {"symbols": ["BTCUSDT"], "timeframes": ["1h"], "config": base}
+    return {"instrument_ids": ["BTCUSDT.BINANCE"], "timeframes": ["1h"], "config": base}
 
 
 @pytest.fixture

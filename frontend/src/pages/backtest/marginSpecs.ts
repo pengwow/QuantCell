@@ -1,9 +1,10 @@
 /**
  * 回测配置页「杠杆与保证金」的纯函数。
  *
- * 表单里以「品种 → 值」的对象存，提交时才按当前品种顺序转成后端契约的数组：
- * 用下标对齐品种会让品种增删时串行写错，这里用 symbol 作 key 从根上避免。
+ * 表单以完整 instrument_id 为键，提交时按当前 instrument_ids 顺序转成后端数组；
+ * 不使用下标，避免增删品种后杠杆串行。
  */
+import type { InstrumentId } from '@/utils/instrumentId';
 
 export type MarginMode = 'isolated' | 'cross';
 
@@ -13,24 +14,24 @@ export interface MarginSpecRow {
 }
 
 export interface MarginSpecPayload {
-  symbol: string;
+  instrument_id: InstrumentId;
   leverage: number;
   margin_mode: MarginMode;
 }
 
-/** 数据池（pool_*）要到提交时才展开成真实品种，配置页无法为其中品种预置杠杆 */
-export const pickDirectSymbols = (selected?: string[]): string[] =>
+/** 兼容选择器历史值中的 pool_* 组占位；正常新流程会在选择时立即展开。 */
+export const pickDirectSymbols = (selected?: InstrumentId[]): InstrumentId[] =>
   (selected ?? []).filter((value) => !value.startsWith('pool_'));
 
-/** 表单对象 → 后端数组；缺失值按 1x 全仓兜底，列表外的残留键自动丢弃 */
+/** 表单对象 → 后端数组；缺失值按 1x 全仓兜底，列表外残留键自动丢弃。 */
 export function buildMarginSpecsPayload(
-  specs: Record<string, MarginSpecRow> | undefined,
-  symbols: string[],
+  specs: Record<InstrumentId, MarginSpecRow> | undefined,
+  instrumentIds: InstrumentId[],
 ): MarginSpecPayload[] {
   const raw = specs ?? {};
-  return pickDirectSymbols(symbols).map((symbol) => ({
-    symbol,
-    leverage: raw[symbol]?.leverage ?? 1,
-    margin_mode: raw[symbol]?.margin_mode ?? 'cross',
+  return pickDirectSymbols(instrumentIds).map((instrumentId) => ({
+    instrument_id: instrumentId,
+    leverage: raw[instrumentId]?.leverage ?? 1,
+    margin_mode: raw[instrumentId]?.margin_mode ?? 'cross',
   }));
 }

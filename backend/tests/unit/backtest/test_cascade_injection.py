@@ -30,7 +30,7 @@ def test_cascade_mode_injects_layer(monkeypatch, isolated_register):
     instance = StrategyLoaderService.load_strategy(
         strategy_name="cascade_signal",
         strategy_params={"mode": "cascade"},
-        instrument_ids=[{"symbol": "BTCUSDT"}],
+        instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
         bar_types=["BTCUSDT-1h"],
         run_mode="backtest",
     )
@@ -45,7 +45,7 @@ def test_non_cascade_mode_does_not_inject(monkeypatch):
     instance = StrategyLoaderService.load_strategy(
         strategy_name="dual_ma",
         strategy_params={"mode": "heuristic"},
-        instrument_ids=[{"symbol": "BTCUSDT"}],
+        instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
         bar_types=["BTCUSDT-1h"],
         run_mode="backtest",
     )
@@ -61,7 +61,7 @@ def test_llm_mode_still_wrapped_by_llm_replay(monkeypatch, tmp_path, isolated_re
     instance = StrategyLoaderService.load_strategy(
         strategy_name="llm_signal",
         strategy_params={"mode": "llm", "llm_provider": lambda p: "{}", "llm_replay_path": str(path)},
-        instrument_ids=[{"symbol": "BTCUSDT"}],
+        instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
         bar_types=["BTCUSDT-1h"],
         run_mode="backtest",
     )

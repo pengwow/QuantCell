@@ -29,6 +29,8 @@ def _make_ohlcv(n: int = 80) -> pd.DataFrame:
 
 def test_template_dual_ma_runs_on_backtest_loop():
     strategy = DualMA(StrategyConfig(name="dual_ma", params={"fast": 5, "slow": 20}))
-    result = BacktestLoop(initial_cash=100_000.0).run(strategy=strategy, data=_make_ohlcv(), symbol="BTCUSDT")
+    result = BacktestLoop(initial_cash=100_000.0).run(
+        strategy=strategy, data=_make_ohlcv(), instrument_id="BTCUSDT.BINANCE"
+    )
     assert result is not None
     assert result.final_nav > 0

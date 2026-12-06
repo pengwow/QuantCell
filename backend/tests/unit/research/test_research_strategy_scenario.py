@@ -148,13 +148,18 @@ def test_load_strategy_class_rejects_no_subclass():
 
 def test_evaluate_runs_kernel_and_splits_oos():
     sc = StrategyScenario()
-    cfg = {"symbols": ["BTC/USDT"], "interval": "1h", "test_ratio": 0.2}
+    cfg = {
+        "symbols": ["BTC/USDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
+        "interval": "1h",
+        "test_ratio": 0.2,
+    }
     analysis = sc.evaluate(STRATEGY_CODE, {"BTC/USDT": _synth_ohlcv(120)}, cfg)
 
     # 120 * 0.8 = 96 训练段；test 段 24 根 ≥ MIN_TEST_BARS
     assert analysis["train"]["bar_count"] == 96
     assert analysis["test"]["bar_count"] == 24
-    assert analysis["per_symbol"]["BTC/USDT"]["train"]["trades"] > 0
+    assert analysis["per_instrument"]["BTCUSDT.BINANCE"]["train"]["trades"] > 0
     # 单边上涨 + 满仓：样本内应盈利
     assert analysis["train"]["total_pnl"] > 0
     # 策略没有因子序列，train_factor 故意缺省（相关性去重自动跳过）
@@ -163,7 +168,29 @@ def test_evaluate_runs_kernel_and_splits_oos():
 
 def test_evaluate_rejects_short_window():
     with pytest.raises(ValueError, match="训练段"):
-        StrategyScenario().evaluate(STRATEGY_CODE, {"BTC/USDT": _synth_ohlcv(30)}, {"test_ratio": 0.0})
+        StrategyScenario().evaluate(
+            STRATEGY_CODE,
+            {"BTC/USDT": _synth_ohlcv(30)},
+            {
+                "symbols": ["BTC/USDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
+                "test_ratio": 0.0,
+            },
+        )
+
+
+def test_evaluate_rejects_mismatched_persisted_instrument_map():
+    """resume/后台 job 绕过创建 schema 时，evaluate 自身仍须拒绝错序映射。"""
+    with pytest.raises(ValueError, match="不是同一标的"):
+        StrategyScenario().evaluate(
+            STRATEGY_CODE,
+            {},
+            {
+                "symbols": ["BTCUSDT", "ETHUSDT"],
+                "instrument_ids": ["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"],
+                "candle_type": "spot",
+            },
+        )
 
 
 # ---------- promote（落策略库，幂等）----------

@@ -158,23 +158,24 @@ def _position_anomalies(worker: dict[str, Any], positions: list[dict[str, Any]])
         price = float(p.get("current_price") or p.get("entry_price") or 0)
         value = abs(quantity * price)
         pnl_pct = float(p.get("unrealized_pnl_pct") or 0.0)
+        instrument_id = p.get("instrument_id")
         base = {
             "worker_id": worker["worker_id"],
             "worker_name": worker["name"],
-            "symbol": p.get("symbol"),
+            "instrument_id": instrument_id,
             "position_side": p.get("position_side") or p.get("side"),
             "quantity": quantity,
             "unrealized_pnl": p.get("unrealized_pnl"),
             "unrealized_pnl_pct": round(pnl_pct, 2),
         }
         if pnl_pct <= POSITION_LOSS_ALERT_PCT:
-            anomalies.append({"type": "position_loss", "detail": f"{p.get('symbol')} 浮动亏损 {pnl_pct:.2f}%", **base})
+            anomalies.append({"type": "position_loss", "detail": f"{instrument_id} 浮动亏损 {pnl_pct:.2f}%", **base})
         if book_value > 0 and value / book_value * 100 >= POSITION_CONCENTRATION_ALERT_PCT:
             share = value / book_value * 100
             anomalies.append(
                 {
                     "type": "position_concentration",
-                    "detail": f"{p.get('symbol')} 占本 worker 持仓名义价值 {share:.1f}%",
+                    "detail": f"{instrument_id} 占本 worker 持仓名义价值 {share:.1f}%",
                     "share_pct": round(share, 2),
                     **base,
                 }

@@ -8,7 +8,7 @@ from backtest.schemas import BacktestConfig
 
 def _base_payload(**overrides):
     payload = {
-        "symbols": ["BTCUSDT", "ETHUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         "start_time": "2025-01-01 00:00:00",
         "end_time": "2025-01-31 23:59:59",
         "initial_cash": 10000.0,
@@ -32,6 +32,17 @@ def test_capital_mode_rejects_unknown_value():
         BacktestConfig(**_base_payload(capital_mode="split"))
 
 
+def test_engine_explicit_instrument_id_is_accepted():
+    from backtest.engine_service import EventDrivenBacktestService
+
+    ids = ["BTCUSDT.BINANCE", "BTCUSDT-PERP.BINANCE"]
+    # 新引擎映射以完整 ID 为键；映射值集合始终是本次请求的全部标的。
+    engine_map = {value: value for value in ids}
+    # 旧三元组只能表达 base/quote，无法区分现货与永续；显式 ID 必须优先。
+    resolved = EventDrivenBacktestService._instrument_id_from_engine_value(ids[0], engine_map)
+    assert resolved == ids[0]
+
+
 def test_shared_mode_portfolio_replay_uses_single_curve():
     """共享模式下组合初始权益 = 一笔 init_cash，不是各品种曲线首点求和。"""
     from backtest.service import BacktestService
@@ -46,19 +57,19 @@ def test_shared_mode_portfolio_replay_uses_single_curve():
         {"timestamp": 2000, "close": 101.0},
     ]
     results = {
-        "symbols": ["BTCUSDT", "ETHUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         "timeframe": "15m",
         "capital_mode": "shared",
-        "results_by_symbol": {
-            "BTCUSDT": {
-                "symbol": "BTCUSDT",
+        "results_by_instrument": {
+            "BTCUSDT.BINANCE": {
+                "symbol": "BTCUSDT.BINANCE",
                 "timeframe": "15m",
                 "klines": list(klines),
                 "trades": [],
                 "equity_curve": list(shared_curve),
             },
-            "ETHUSDT": {
-                "symbol": "ETHUSDT",
+            "ETHUSDT.BINANCE": {
+                "symbol": "ETHUSDT.BINANCE",
                 "timeframe": "15m",
                 "klines": list(klines),
                 "trades": [],
@@ -105,18 +116,18 @@ def test_shared_mode_portfolio_replay_tolerates_engine_curve_without_balance():
         {"timestamp": 2000, "close": 101.0},
     ]
     results = {
-        "symbols": ["BTCUSDT", "ETHUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         "timeframe": "15m",
         "capital_mode": "shared",
-        "results_by_symbol": {
+        "results_by_instrument": {
             sym: {
-                "symbol": sym,
+                "instrument_id": sym,
                 "timeframe": "15m",
                 "klines": list(klines),
                 "trades": [],
                 "equity_curve": list(engine_curve),
             }
-            for sym in ("BTCUSDT", "ETHUSDT")
+            for sym in ("BTCUSDT.BINANCE", "ETHUSDT.BINANCE")
         },
         "portfolio": {"metrics": [], "equity_curve": list(engine_curve)},
     }

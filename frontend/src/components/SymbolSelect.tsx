@@ -13,13 +13,19 @@
  */
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { Select, Spin } from 'antd';
+import { message, Select, Spin } from 'antd';
 import type { SelectProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { DataPoolRecord } from '@/api/dataApi';
 import { QUANT_COLORS } from '@/utils/colors';
 import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
+import {
+  buildCryptoInstrumentId,
+  InstrumentIdError,
+  isInstrumentId,
+  normalizeInstrumentId,
+} from '@/utils/instrumentId';
 
 export interface SymbolSource {
   dataPools?: DataPoolRecord[];
@@ -35,8 +41,18 @@ export interface SymbolSelectProps extends Omit<SelectProps, 'options'> {
   query?: Record<string, string>;
   /** 单选场景默认不列自选组（选一个组没有意义）；多选默认列 */
   allowPools?: boolean;
-  /** 值形态：slash = BTC/USDT（默认）；compact = BTCUSDT（模型中心既有口径） */
+  /** 值形态：slash = BTC/USDT（默认）；compact = BTCUSDT（模型中心/研究 raw 口径） */
   valueFormat?: 'slash' | 'compact';
+  /**
+   * 回测/Worker 统一身份模式：提交 SYMBOL.VENUE。venue 只取当前表单 exchange，
+   * marketType=futures 时映射为 -PERP；数据采集/研究页不得开启此模式。
+   */
+  instrumentMode?: {
+    exchange?: string;
+    marketType?: string;
+  };
+  /** 交易所未确定时选择 raw 标的/自选组的提示；缺省使用通用 i18n 文案。 */
+  venueRequiredMessage?: string;
 }
 
 const sourceCache = new Map<string, Promise<SymbolSource>>();
@@ -66,6 +82,8 @@ export default function SymbolSelect({
   mode,
   allowPools,
   valueFormat = 'slash',
+  instrumentMode,
+  venueRequiredMessage,
   onChange,
   showSearch = true,
   allowClear = true,
@@ -73,13 +91,45 @@ export default function SymbolSelect({
   ...rest
 }: SymbolSelectProps) {
   const { t } = useTranslation();
-  const queryKey = JSON.stringify(query);
+  // 数据采集接口的 exchange 使用小写；完整 ID 的 venue 由 buildCryptoInstrumentId 统一大写。
+  // queryKey 是字符串：调用方传内联 query 对象时，effect 也不会因引用变化重复加载。
+  const queryKey = JSON.stringify(query.exchange
+    ? { ...query, exchange: query.exchange.toLowerCase() }
+    : query);
   // 外部给了 source 就直接用（调用方常在 render 里现造对象，不进 state 就不存在自激）
   const [remote, setRemote] = useState<SymbolSource | undefined>(undefined);
   const loaded = source ?? remote;
   // 还没拿到任何数据才算 loading（请求失败会落成空 source，不会永久转圈）
   const loading = !loaded;
   const withPools = allowPools ?? mode === 'multiple';
+  const instrumentExchange = instrumentMode?.exchange;
+  const instrumentMarketType = instrumentMode?.marketType;
+
+  const toOptionValue = (symbol: string): string => {
+    if (instrumentMode && isInstrumentId(symbol)) return normalizeInstrumentId(symbol);
+    const raw = valueFormat === 'compact' ? toCompact(symbol) : symbol;
+    if (!instrumentMode) return raw;
+    try {
+      return buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
+    } catch (error) {
+      // 未选交易所时保留 raw 仅用于展示；onChange 会阻止提交并提示，不猜测 venue。
+      if (error instanceof InstrumentIdError && error.code === 'VENUE_REQUIRED') return raw;
+      throw error;
+    }
+  };
+
+  const toInstrumentValue = (value: string): string => {
+    if (!instrumentMode) {
+      return valueFormat === 'compact' ? toCompact(value) : value;
+    }
+    if (isInstrumentId(value)) return normalizeInstrumentId(value);
+    if (!instrumentExchange?.trim()) throw new InstrumentIdError('VENUE_REQUIRED', value);
+    // 已选交易所时，手动输入的非 pool 值仍必须是完整 ID，不静默补 venue。
+    throw new InstrumentIdError('INVALID_INSTRUMENT_ID', value);
+  };
+
+  const poolRawToInstrument = (raw: string): string =>
+    buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
 
   useEffect(() => {
     if (source) return undefined;
@@ -94,9 +144,7 @@ export default function SymbolSelect({
   }, [source, queryKey]);
 
   const options = useMemo(() => {
-    const directSymbols = (loaded?.directSymbols ?? []).map((symbol) =>
-      valueFormat === 'compact' ? toCompact(symbol) : symbol,
-    );
+    const directSymbols = (loaded?.directSymbols ?? []).map(toOptionValue);
     const picked = buildSymbolOptions({
       dataPools: withPools ? loaded?.dataPools : [],
       directSymbols,
@@ -112,7 +160,7 @@ export default function SymbolSelect({
     for (const pool of pools) {
       const leaves: { value: string; label: string; name: string }[] = [];
       for (const symbol of pool.symbols ?? []) {
-        const value = valueFormat === 'compact' ? toCompact(symbol) : symbol;
+        const value = toOptionValue(symbol);
         if (!value || seen.has(value)) continue;
         seen.add(value);
         leaves.push({ value, label: value, name: value });
@@ -144,26 +192,45 @@ export default function SymbolSelect({
     if (!groups.length) return picked;
     // 组内已列的标的从平铺段去掉（同一 symbol 在组里和平铺里出现两次会让用户以为有两个）
     return [...groups, ...picked.filter((option) => !seen.has(option.value))];
-  }, [loaded, withPools, valueFormat, t]);
+  }, [loaded, withPools, valueFormat, instrumentMode, instrumentExchange, instrumentMarketType, t]);
 
-  // 多选：pool_<id> 当场展开成组内标的，去重保序；各页不必再写一遍解析
+  // 多选：pool_<id> 当场展开成组内 raw 成分，再按当前 exchange/market_type
+  // 映射成完整 instrument_id，去重保序；缺 venue 时拒绝本次选择。
   const handleChange: SelectProps['onChange'] = (value, option) => {
-    if (mode === 'multiple' && Array.isArray(value)) {
-      const expanded = expandPoolSelection(
-        value as string[],
-        loaded?.dataPools,
-        valueFormat === 'compact' ? toCompact : undefined,
-      );
-      onChange?.(expanded as never, option);
-      return;
+    try {
+      if (mode === 'multiple' && Array.isArray(value)) {
+        const selected = value as string[];
+        const expanded = expandPoolSelection(
+          selected,
+          loaded?.dataPools,
+          poolRawToInstrument,
+        ).filter((item) => !item.startsWith('pool_'));
+        // 非 pool 的现有/手动值单独严格校验；pool 占位由展开逻辑消费。
+        for (const item of selected) {
+          if (!item.startsWith('pool_')) toInstrumentValue(item);
+        }
+        onChange?.(expanded as never, option);
+        return;
+      }
+      const next = typeof value === 'string' ? toInstrumentValue(value) : value;
+      onChange?.(next as never, option);
+    } catch (error) {
+      if (error instanceof InstrumentIdError && error.code === 'VENUE_REQUIRED') {
+        message.warning(venueRequiredMessage ?? t('instrument_venue_required'));
+        return;
+      }
+      if (error instanceof InstrumentIdError) {
+        message.warning(t('instrument_id_invalid', { value: error.value ?? '' }));
+        return;
+      }
+      throw error;
     }
-    onChange?.(value, option);
   };
 
   return (
     <Select
       {...rest}
-      mode={mode}
+      mode={mode === 'multiple' && instrumentMode ? 'tags' : mode}
       showSearch={showSearch}
       allowClear={allowClear}
       placeholder={placeholder ?? t('select_symbol_or_group_placeholder')}

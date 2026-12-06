@@ -14,7 +14,7 @@ import worker.execution_lock as el
 from collector.db.database import Base
 from worker.models import OrderLease
 
-SYM = "BTC/USDT"
+SYM = "BTCUSDT.BINANCE"
 ACC = "abcd1234"
 
 
@@ -39,9 +39,11 @@ def engine_session(monkeypatch, tmp_path):
     session.close()
 
 
-def _expire_lease(session, symbol: str = SYM) -> None:
+def _expire_lease(session, instrument_id: str = SYM) -> None:
     """手工把锁行过期，模拟持有方死亡超 TTL"""
-    row = session.execute(select(OrderLease).where(OrderLease.lease_key == el.lease_key(symbol, ACC))).scalar_one()
+    row = session.execute(
+        select(OrderLease).where(OrderLease.lease_key == el.lease_key(instrument_id, ACC))
+    ).scalar_one()
     row.expires_at = 0.0
     session.commit()
 
@@ -96,8 +98,8 @@ def test_heartbeat_renew_and_foreign_fail(engine_session):
 
 def test_sweep_expired_keeps_fresh(engine_session):
     assert el.acquire(SYM, ACC, 1, db=engine_session)
-    assert el.acquire("ETH/USDT", ACC, 2, db=engine_session)
-    _expire_lease(engine_session, "ETH/USDT")
+    assert el.acquire("ETHUSDT.BINANCE", ACC, 2, db=engine_session)
+    _expire_lease(engine_session, "ETHUSDT.BINANCE")
     assert el.sweep_expired(db=engine_session) == 1
     keys = {r.lease_key for r in engine_session.query(OrderLease).all()}
     assert keys == {el.lease_key(SYM, ACC)}

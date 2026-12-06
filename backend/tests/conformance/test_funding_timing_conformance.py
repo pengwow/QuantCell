@@ -59,13 +59,13 @@ def test_funding_dispatch_timing_multi_leg(tmp_path: Path) -> None:
     )
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
         data=df,
         funding_history_path=str(funding_csv),
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
     report = svc.run()
     # funding_arbitrage 应该至少产生 1 笔 trade

@@ -23,7 +23,7 @@ def _cfg(**params) -> StrategyConfig:
         "take_profit_pct": 1.0,
     }
     base.update(params)
-    return StrategyConfig(name="martingale", symbol="BTCUSDT", position_limit=1.0, params=base)
+    return StrategyConfig(name="martingale", instrument_id="BTCUSDT.BINANCE", position_limit=1.0, params=base)
 
 
 def _bar(close: float, **extra) -> dict:

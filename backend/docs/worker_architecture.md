@@ -47,13 +47,13 @@ API 路由层            worker/routes.py        薄封装：接参数、权限�
 | 维度 | 单标的 | 多标的 |
 |------|--------|--------|
 | 策略实例 | 1 个 | **N 个独立实例**（`StrategyLoaderService.load_strategy(instrument_ids=[sym])` 逐标的加载，指标窗口/持仓状态互不可见） |
-| 参数解析 | 公共 `params` 一份 | 每标的先过 `resolve_strategy_params(公共, strategy_params_by_symbol, sym)` —— 策略默认 < 公共参数 < 标的覆盖（None/'' 视同未覆盖），键经 `expand_symbol` 归一化（BTCUSDT → BTC/USDT） |
-| driver 挂载 | `add_strategy(adapter, symbol)` 1 次 | 循环 N 次，每标的 1 个 `RustStrategyAdapter(instance, initial_cash, symbol=sym)` |
+| 参数解析 | 公共 `params` 一份 | 每标的先过 `resolve_strategy_params(公共, strategy_params_by_instrument, instrument_id)` —— 策略默认 < 公共参数 < 标的覆盖（None/'' 视同未覆盖），键为完整 `SYMBOL.VENUE`，不做 raw/venue 猜测 |
+| driver 挂载 | `add_strategy(adapter, instrument_id)` 1 次 | 循环 N 次，每标的 1 个 `RustStrategyAdapter(instance, initial_cash, instrument_id=...)` |
 | 账户资金 | `initial_cash` 单池 | **同一个池**：`PaperDriver/LiveDriver` 用同一 `initial_cash` 构造，N 个 adapter 共享 equity |
 | 风控 | `apply_risk_config` 一套 | 同一套（worker 级配置，opt-in）；当日盈亏回灌用**全账户权益**差值，不做跨标的分摊（V2 待实测项） |
 | 驱动线程 / 泵 | 1 条，逐 symbol 拉 K 线 | **完全相同**——无 per-symbol 线程，见 §4 |
 | 价格计划预览 | 单标的 ref_price | 逐标的 ref_price dict；缺键的标的目标仓位 pending，不强制折算 |
-| RL 策略 | 完整支持 | **降级**：只挂 `symbols[0]`，启动打 warning（路线图第 1 项：RL 按标的执行） |
+| RL 策略 | 完整支持 | **降级**：只挂 `instrument_ids[0]`，启动打 warning（路线图第 1 项：RL 按标的执行） |
 | 回测对照 | `engine_service` 单品种单次加载 | 多品种逐标的独立 resolve + 内核实例；有覆盖才逐标的加载，无覆盖保持单实例复用（防 3-load 假绿） |
 
 ### 3.3 为什么这样设计
@@ -77,7 +77,7 @@ flowchart TB
     end
     subgraph ENG["执行引擎 StrategyManager（模块级单例 worker_system）"]
         RES["param_resolver<br/>公共参数 + 每标的覆盖<br/>resolve_strategy_params()"]
-        INSTS["strategy_instances<br/>{sym: 独立策略实例}"]
+        INSTS["strategy_instances<br/>{instrument_id: 独立策略实例}"]
         ADPT["RustStrategyAdapter × N<br/>target_position 占比换算<br/>hold 保持目标位"]
         DRV["PaperDriver / LiveDriver（Rust）<br/>一个账户 · 多符号策略<br/>apply_risk_config（pre-trade 风控）"]
         PUMP["驱动线程 × 1<br/>_paper_thread_main / _driver_live_thread_main"]
@@ -98,7 +98,7 @@ flowchart TB
     INSTS --> ADPT
     ADPT --> DRV
     DRV --> LC
-    PUMP -->|"逐 symbol 拉收市 K 线 → feed_bar → tick"| DRV
+    PUMP -->|"raw_symbol 拉 K 线 → feed_bar(instrument_id) → tick"| DRV
     DRV --> SNAP
     DRV --> PTS
     CS --> PLAN
@@ -115,9 +115,9 @@ sequenceDiagram
 
     T->>D: start()（线程内联网，失败降级 worker error）
     loop 每轮：睡到下一个收市点
-        loop 逐 symbol（BTC/ETH/...）
-            T->>T: REST 拉收市 K 线（seen_open_ms 去重，未收市 bar 不喂）
-            T->>D: feed_bar(symbol, bar)
+        loop 逐 (raw_symbol, instrument_id)
+            T->>T: REST 按 raw_symbol 拉收市 K 线（seen_open_ms 去重，未收市 bar 不喂）
+            T->>D: feed_bar(instrument_id, bar)
         end
         T->>D: tick()（统一驱动一轮 per-bar 编排）
         D->>H: 逐 bar 九步（on_bar → Action → 占比换算 → 撮合/下单）
@@ -131,23 +131,23 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    A["策略定义 parameters<br/>{fast: 10, slow: 30, upper: 1.05}"] --> M{"resolve_strategy_params(base, by_symbol, sym)"}
+    A["策略定义 parameters<br/>{fast: 10, slow: 30, upper: 1.05}"] --> M{"resolve_strategy_params(base, by_instrument, instrument_id)"}
     B["worker.config.strategy_params<br/>（公共覆盖）{upper: 1.02}"] --> M
-    C["worker.config.strategy_params_by_symbol<br/>{'ETH/USDT': {upper: 1.08}}"] --> M
-    M --> O1["BTC/USDT → {fast:10, slow:30, upper:1.02}"]
-    M --> O2["ETH/USDT → {fast:10, slow:30, upper:1.08}"]
+    C["worker.config.strategy_params_by_instrument<br/>{'ETHUSDT.BINANCE': {upper: 1.08}}"] --> M
+    M --> O1["BTCUSDT.BINANCE → {fast:10, slow:30, upper:1.02}"]
+    M --> O2["ETHUSDT.BINANCE → {fast:10, slow:30, upper:1.08}"]
     O1 --> L1["load_strategy → 实例 1"]
     O2 --> L2["load_strategy → 实例 2"]
 ```
 
-合并优先级：**策略默认 < 公共 `strategy_params` < 标的覆盖**；覆盖值为 `None`/`''` 视同未覆盖回退公共值；标的键统一经 `expand_symbol` 归一化，写法差异（BTCUSDT / BTCUSDT / BTC-USDT）不影响命中。
+合并优先级：**策略默认 < 公共 `strategy_params` < 标的覆盖**；覆盖值为 `None`/`''` 视同未覆盖回退公共值；标的键统一经 `InstrumentId` 规范化，必须包含显式 venue，不再接受 `BTCUSDT`、`BTC/USDT` 等缺 venue 旧键。
 
 ## 5. paper / live / RL 三条路径
 
 | | paper（规则/LLM） | testnet live（规则/LLM） | RL |
 |---|---|---|---|
 | driver | `axon_worker.PaperDriver`（testnet 公共行情 + 内置撮合） | `axon_worker.LiveDriver`（Binance USDT-M 合约测试网） | 同左两者，挂 RL host |
-| 多标的 | 逐实例挂载 | 逐实例挂载（与 paper 同口径） | **仅 `symbols[0]`** + warning |
+| 多标的 | 逐实例挂载 | 逐实例挂载（与 paper 同口径） | **仅 `instrument_ids[0]`** + warning |
 | 驱动 | `_paper_thread_main`（拉 testnet 收市 K 线喂 bar） | `_driver_live_thread_main`（WS/REST 真实行情） | 同左 |
 | 成交同步 | `PaperTradeSync` | `LiveTradeSync` + 周期对账（6h）+ 资金费对账（30h 窗口） | 同左 |
 | 持久化 | 无 journal（账纯内存） | `journal` 逐笔记录，支持幂等 resume | journal |
@@ -168,9 +168,9 @@ flowchart LR
 | 文件 | 关键符号 |
 |------|----------|
 | `backend/worker/strategy_manager.py` | `StrategyManager` 单例、`_do_start_strategy`（L379 主流程）、`_assemble_rule_paper_driver`（L620）、`start_crypto_live`（L947）、`_paper_thread_main`（L1501）、`_paper_pump_round`（L1601）、`stop_strategy`（L1788） |
-| `backend/strategy/param_resolver.py` | `resolve_strategy_params` / `normalize_symbol_key` |
+| `backend/strategy/param_resolver.py` | `resolve_strategy_params` / `normalize_instrument_id_key` |
 | `backend/strategy/rust_adapter.py` | `RustStrategyAdapter`（BaseStrategy → 内核 StrategyHost） |
 | `backend/worker/core_service.py` | `WorkerCoreService`（CRUD/启停编排/journal 归档） |
 | `backend/worker/worker_state.py` | `WorkerStateManager`（DB 事实源 + 惰性水合） |
 | `backend/worker/risk_config.py` | `apply_risk_config` / `RiskPnlFeeder` |
-| `backend/backtest/engine_service.py` | 回测侧对照：`strategy_params_by_symbol` 逐标的加载 |
+| `backend/backtest/engine_service.py` | 回测侧对照：`strategy_params_by_instrument` 逐标的加载 |

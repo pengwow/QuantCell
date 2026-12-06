@@ -82,7 +82,17 @@ class TestWorkerCliCreate:
 
             result = runner.invoke(
                 app,
-                ["create", "--name", "worker-1", "--strategy-id", "1", "--exchange", "binance", "--symbol", "BTCUSDT"],
+                [
+                    "create",
+                    "--name",
+                    "worker-1",
+                    "--strategy-id",
+                    "1",
+                    "--exchange",
+                    "binance",
+                    "--instrument-id",
+                    "BTCUSDT.BINANCE",
+                ],
             )
             assert result.exit_code == 0
             assert "worker-1" in result.output
@@ -94,7 +104,18 @@ class TestWorkerCliCreate:
         with patch("cli.worker._service", svc):
             from cli.worker import app
 
-            result = runner.invoke(app, ["create", "--name", "worker-1", "--strategy-id", "1"])
+            result = runner.invoke(
+                app,
+                [
+                    "create",
+                    "--name",
+                    "worker-1",
+                    "--strategy-id",
+                    "1",
+                    "--instrument-id",
+                    "BTCUSDT.BINANCE",
+                ],
+            )
             assert result.exit_code == 1
 
 
@@ -458,7 +479,7 @@ class TestWorkerCliTrades:
         with patch("cli.worker._service", svc):
             from cli.worker import app
 
-            result = runner.invoke(app, ["trades", "1", "--symbol", "BTCUSDT", "--side", "buy"])
+            result = runner.invoke(app, ["trades", "1", "--instrument-id", "BTCUSDT.BINANCE", "--side", "buy"])
             assert result.exit_code == 0
 
     def test_trades_empty(self):

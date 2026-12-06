@@ -136,6 +136,7 @@ nav:
       - 架构总览: user-guide/architecture.md
       - 策略开发全流程: user-guide/strategy-development.md
       - 回测详解: user-guide/backtesting.md
+      - 因子库: user-guide/factor-library.md
       - 模拟盘与实盘: user-guide/live-trading.md
       - 强化学习: user-guide/rl-training.md
       - 数据生态: user-guide/data.md

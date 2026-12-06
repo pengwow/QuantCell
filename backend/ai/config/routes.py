@@ -38,6 +38,19 @@ from common.schemas import ApiResponse
 from settings.models import SystemConfigBusiness as SystemConfig
 from utils.auth import get_current_user
 
+
+def _mask_ai_model_secrets(item: dict) -> dict:
+    """AI 模型配置出口脱敏（api_key/proxy_password 就地掩码）。
+
+    前端编辑留空时由 update 的"空则取旧值"逻辑保护，真实 LLM 调用走
+    config_utils 内部读取，不受掩码影响。
+    """
+    for secret_field in ("api_key", "proxy_password"):
+        if item.get(secret_field):
+            item[secret_field] = ""
+    return item
+
+
 from .config_utils import get_default_provider_and_models
 from .schemas import (
     AIModelCheckRequest,
@@ -162,8 +175,8 @@ def delete_ai_model_from_config(model_id: str) -> bool:
         prefix = f"{AI_MODELS_CONFIG_NAME}.{model_id}."
         for key in list(all_configs.keys()):
             if key.startswith(prefix):
-                # 使用set设置空值来删除
-                SystemConfig.set(key=key, value="", description="", name="")
+                # 使用set设置空值来删除；这里语义是"删除即清场"，须绕过敏感空值保护
+                SystemConfig.set(key=key, value="", description="", name="", keep_empty_sensitive=False)
 
         return True
     except Exception as e:
@@ -234,6 +247,10 @@ def get_ai_models(
         end_idx = start_idx + limit
         paginated_providers = filtered_providers[start_idx:end_idx]
 
+        # 凭证字段脱敏返回（真实 LLM 调用走后端 get_ai_models_from_config 读真值）
+        for provider_item in paginated_providers:
+            _mask_ai_model_secrets(provider_item)
+
         return ApiResponse(
             code=0,
             message="获取AI模型配置列表成功",
@@ -298,6 +315,8 @@ def create_ai_model(config: AIModelCreate, current_user: dict = Depends(get_curr
         success = save_ai_model_to_config(model_id, model_data)
 
         if success:
+            # 凭证字段脱敏返回
+            _mask_ai_model_secrets(model_data)
             return ApiResponse(
                 code=0,
                 message="创建AI模型配置成功",
@@ -420,6 +439,8 @@ def get_ai_model(
                 break
 
         if result:
+            # 凭证字段脱敏返回
+            _mask_ai_model_secrets(result)
             return ApiResponse(
                 code=0,
                 message="获取AI模型配置成功",
@@ -505,6 +526,8 @@ def update_ai_model(
         success = save_ai_model_to_config(model_id, updated_data)
 
         if success:
+            # 凭证字段脱敏返回
+            _mask_ai_model_secrets(updated_data)
             return ApiResponse(
                 code=0,
                 message="更新AI模型配置成功",

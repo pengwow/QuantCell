@@ -12,11 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from .vocab import PositionSide, Side
 
 
-class SymbolsConfig(BaseModel):
-    """交易标的配置"""
+class InstrumentsConfig(BaseModel):
+    """统一合约身份配置。"""
 
-    type: str = Field(default="symbols", description="配置类型: symbols-直接货币对, pool-自选组")
-    symbols: list[str] = Field(default_factory=list, description="货币对列表")
+    type: str = Field(default="instruments", description="配置类型: instruments-直接标的, pool-自选组")
+    instrument_ids: list[str] = Field(default_factory=list, description="完整标的 ID 列表，如 BTCUSDT.BINANCE")
     pool_id: int | None = Field(None, description="自选组ID")
     pool_name: str | None = Field(None, description="自选组名称")
 
@@ -25,9 +25,9 @@ class TradingConfig(BaseModel):
     """交易配置"""
 
     exchange: str = Field(default="binance", description="交易所")
-    symbols_config: SymbolsConfig = Field(
-        default_factory=lambda: SymbolsConfig(type="symbols", symbols=[], pool_id=None, pool_name=None),
-        description="交易标的配置",
+    instruments_config: InstrumentsConfig = Field(
+        default_factory=lambda: InstrumentsConfig(type="instruments", instrument_ids=[], pool_id=None, pool_name=None),
+        description="统一标的配置",
     )
     interval: str = Field(default="1h", description="K线周期（canonical 键，旧名 timeframe 已废弃）")
     market_type: str = Field(default="spot", description="市场类型: spot/future")
@@ -74,10 +74,27 @@ class WorkerCreate(WorkerBase):
     config: dict[str, Any] | None = Field(default=None, description="Worker配置")
     # 创建时的策略参数覆盖，落库到 config['strategy_params']；合并序：策略行参数 < worker params（spec §6）
     params: dict[str, Any] | None = Field(default=None, description="创建时的策略参数覆盖（空值字段由调用方过滤掉）")
-    params_by_symbol: dict[str, dict[str, Any]] | None = Field(
+    params_by_instrument: dict[str, dict[str, Any]] | None = Field(
         default=None,
-        description="按标的的策略参数覆盖（键为 expand_symbol 规范化形态），落库到 config['strategy_params_by_symbol']",
+        description="按完整 instrument_id 的策略参数覆盖，落库到 config['strategy_params_by_instrument']",
     )
+
+    @model_validator(mode="after")
+    def _validate_param_override_membership(self) -> WorkerCreate:
+        from instrument_ids import InstrumentId
+
+        overrides = self.params_by_instrument or {}
+        if not overrides:
+            return self
+        allowed = set(self.trading_config.instruments_config.instrument_ids)
+        if not allowed:
+            raise ValueError("配置参数覆盖前必须先展开明确的 instrument_ids，不能仅指定自选组")
+        normalized = {str(InstrumentId(key)) for key in overrides}
+        unknown = normalized - allowed
+        if unknown:
+            raise ValueError(f"参数覆盖标的 {sorted(unknown)} 不属于 trading_config 标的 {sorted(allowed)}")
+        return self
+
     # 归属用户ID（P1-07 工人属地）：服务端创建时从 JWT sub 提取注入，前端无需传；
     # 声明在此是为了显式接受该字段（extra="forbid"），历史数据为 None
     owner_id: int | None = Field(default=None, description="归属用户ID（服务端注入）")
@@ -161,7 +178,8 @@ class WorkerStartRequest(BaseModel):
     ref_price: float | None = Field(None, description="启动参考价（锚定并固化价格计划；缺省时计划落 pending）")
     # 多标的启动参考价（启动确认弹窗逐标的采集）；与 ref_price 并存，ref_prices 优先
     ref_prices: dict[str, float | None] | None = Field(
-        None, description="多标的启动参考价 {symbol: price}，缺价标的传 null（该标的固化落 pending，不阻断其他标的）"
+        None,
+        description="多标的启动参考价 {instrument_id: price}，缺价标的传 null（该标的固化落 pending，不阻断其他标的）",
     )
 
 
@@ -169,7 +187,7 @@ class WorkerParamOverridesUpdate(BaseModel):
     """按标的参数覆盖更新（PUT /workers/{id}/strategy/param-overrides，整体替换）"""
 
     overrides: dict[str, dict[str, Any]] = Field(
-        default_factory=dict, description="{symbol: {param: value}}，键由服务端 expand_symbol 规范化"
+        default_factory=dict, description="{instrument_id: {param: value}}，键由服务端校验为完整 SYMBOL.VENUE"
     )
 
 
@@ -237,7 +255,7 @@ class StrategyParameterUpdate(BaseModel):
 class PositionInfo(BaseModel):
     """持仓信息"""
 
-    symbol: str = Field(..., description="交易对")
+    instrument_id: str = Field(..., description="统一标的 ID")
     side: PositionSide = Field(..., description="持仓方向（canonical 小写）: long/short/both")
     quantity: float = Field(..., description="持仓数量")
     entry_price: float = Field(..., description="入场价格")
@@ -251,7 +269,7 @@ class OrderInfo(BaseModel):
     """订单信息"""
 
     order_id: str = Field(..., description="订单ID")
-    symbol: str = Field(..., description="交易对")
+    instrument_id: str = Field(..., description="统一标的 ID")
     side: Side = Field(..., description="方向（canonical 小写）: buy/sell")
     order_type: str = Field(..., description="订单类型")
     quantity: float = Field(..., description="数量")

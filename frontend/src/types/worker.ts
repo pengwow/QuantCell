@@ -27,6 +27,7 @@ export type WorkerStatus = typeof WorkerStatus[keyof typeof WorkerStatus];
 // 方向词汇 canonical：事实源已收口到生成的 vocab.generated.ts（P2-5），
 // 此处 re-export 保持既有 `from './worker'` 的调用方不变
 import type { PositionSide, Side } from './vocab.generated';
+import type { InstrumentId } from '@/utils/instrumentId';
 export type { PositionSide, Side };
 
 // Worker状态文本映射：值为 i18n key（铁律3 展示一律 i18n），调用方用 t(WorkerStatusText[...])
@@ -61,18 +62,18 @@ export const WorkerStatusColor: Record<WorkerStatus, string> = {
   [WorkerStatus.INTERRUPTED]: 'volcano'
 };
 
-// 交易标的配置
-export interface SymbolsConfig {
-  type: 'symbols' | 'pool';  // symbols-直接货币对, pool-自选组
-  symbols: string[];  // 货币对列表
-  pool_id?: number;  // 自选组ID
-  pool_name?: string;  // 自选组名称
+// 交易标的配置（统一 instrument_id，不是采集 raw symbol）
+export interface InstrumentsConfig {
+  type: 'instruments' | 'pool';
+  instrument_ids: InstrumentId[];
+  pool_id?: number;
+  pool_name?: string;
 }
 
 // 交易配置
 export interface TradingConfig {
   exchange: string;
-  symbols_config: SymbolsConfig;
+  instruments_config: InstrumentsConfig;
   interval: string;  // K线周期（canonical 键，旧名 timeframe 已废弃）
   market_type: string;
   trading_mode: string;
@@ -152,8 +153,8 @@ export interface CreateWorkerRequest {
   config?: Record<string, unknown>;
   /** 创建时的策略参数覆盖（空值字段由调用方过滤掉；合并序：策略行参数 < worker params） */
   params?: Record<string, unknown>;
-  /** 按标的参数覆盖（键为 BASE/QUOTE 形态）；落 config.strategy_params_by_symbol */
-  params_by_symbol?: Record<string, Record<string, unknown>>;
+  /** 按完整 instrument_id 覆盖参数；服务端落 config.strategy_params_by_instrument */
+  params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
 }
 
 // 更新Worker请求
@@ -240,7 +241,7 @@ export interface WorkerTrade {
   worker_id: number;
   /** 单笔成交标识：paper 为 paper:{worker_id}:{fill_id}:{ts_ns}，live 为交易所原生成交 ID */
   fill_id: string;
-  symbol: string;
+  instrument_id: InstrumentId;
   side: Side;
   position_side?: PositionSide;
   reduce_only?: boolean;
@@ -282,7 +283,7 @@ export interface PositionInfo {
   id?: number;
   worker_id?: number;
   position_id: string;
-  symbol: string;
+  instrument_id: InstrumentId;
   position_side: PositionSide;           // canonical 主键
   /** @deprecated 后端双送别名过渡一个版本，恒等于 position_side */
   side?: PositionSide;
@@ -311,7 +312,7 @@ export interface OrderInfo {
   order_id: string;
   client_order_id?: string;
   venue_order_id?: string;
-  symbol: string;
+  instrument_id: InstrumentId;
   side: Side;
   order_type: string;
   quantity: number;
@@ -353,7 +354,7 @@ export interface LogQueryParams extends PaginationParams {
 
 // 交易记录查询参数
 export interface TradeQueryParams extends PaginationParams {
-  symbol?: string;
+  instrument_id?: InstrumentId;
   side?: string;
   order_type?: string;
   /** 盈亏状态筛选：profit/loss/flat/closed（closed = 已平仓，realized_pnl 非空） */
@@ -502,7 +503,7 @@ export interface OverviewState {
 
 export interface Position {
   id: number
-  symbol: string
+  instrument_id: InstrumentId
   side: 'long' | 'short'
   quantity: number
   entry_price: number

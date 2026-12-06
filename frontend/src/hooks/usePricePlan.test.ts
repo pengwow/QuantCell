@@ -65,6 +65,29 @@ describe('usePricePlan', () => {
     expect(mockedPreview).not.toHaveBeenCalled();
   });
 
+  it('传递完整 instrument_id 与按标的覆盖表，不降级为 raw symbol', async () => {
+    mockedPreview.mockResolvedValue(PLAN);
+    const instrumentId = 'BTCUSDT-PERP.BINANCE';
+    const paramsByInstrument = { [instrumentId]: { grid_levels: 8 } };
+    const { result } = renderHook(() => usePricePlan({
+      strategyName: 'grid',
+      params: { levels: 4 },
+      refPrice: 100,
+      instrumentId,
+      paramsByInstrument,
+    }));
+    await act(async () => {
+      await vi.runAllTimersAsync();
+    });
+    await vi.waitFor(() => expect(result.current.data).toEqual(PLAN));
+    expect(mockedPreview).toHaveBeenCalledWith(expect.objectContaining({
+      instrument_id: instrumentId,
+      params_by_instrument: paramsByInstrument,
+    }));
+    expect(mockedPreview.mock.calls[0][0]).not.toHaveProperty('symbol');
+    expect(mockedPreview.mock.calls[0][0]).not.toHaveProperty('params_by_symbol');
+  });
+
   it('422 错误读出可读 message', async () => {
     mockedPreview.mockRejectedValue({
       response: { data: { detail: { code: 'PLAN_UNSUPPORTED', message: '策略未声明 price_plan' } } },

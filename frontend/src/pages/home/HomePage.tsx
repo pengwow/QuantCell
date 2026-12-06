@@ -571,7 +571,7 @@ const HomePage = () => {
             <div>
               {taskPreview.map((worker) => {
                 const profit = worker.total_profit ?? 0;
-                const symbols = worker.trading_config?.symbols_config?.symbols ?? [];
+                const instrumentIds = worker.trading_config?.instruments_config?.instrument_ids ?? [];
                 const interval = worker.trading_config?.interval;
                 const typeLabel = worker.strategy_type === 'rl' ? 'RL' : t('worker_rule_tag');
                 const chip = workerChip(worker.status);
@@ -615,8 +615,8 @@ const HomePage = () => {
                         {[
                           typeLabel,
                           worker.strategy_info?.name || worker.strategy_type || '-',
-                          symbols.length > 0
-                            ? `${symbols.slice(0, 2).join(' / ')}${symbols.length > 2 ? ` +${symbols.length - 2}` : ''}`
+                          instrumentIds.length > 0
+                            ? `${instrumentIds.slice(0, 2).join(' / ')}${instrumentIds.length > 2 ? ` +${instrumentIds.length - 2}` : ''}`
                             : '',
                           interval,
                         ]

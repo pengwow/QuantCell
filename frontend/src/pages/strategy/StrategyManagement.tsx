@@ -232,15 +232,12 @@ const StrategyManagement = () => {
     }
   };
 
-  // 标的·周期合并列（demo stSym 同构）：单标的 / 2 个逗号分隔（截断）/ ≥3 首个 +N 徽章；
-  // symbols 为空仍显示「—」，周期存在则跟在分隔符后（合并列的另一半，信息不丢）；全量进 Tooltip
-  // ponytail: 契约无私选组来源字段（StrategyOverviewItem 只有 symbols: string[]），
-  // 故不做 demo 的 {pool, items} 三形态；后端补字段时再加分支
+  // 标的·周期合并列：Worker 聚合结果使用完整 instrument_id。
   const renderSymbolInterval = (item: StrategyOverviewItem) => {
-    const syms = (item.symbols ?? []).filter(Boolean);
+    const instrumentIds = (item.instrument_ids ?? []).filter(Boolean);
     const tf = item.interval ? <span className="sm-tf">{item.interval}</span> : null;
     const sep = tf ? <span className="sm-tf"> · </span> : null;
-    if (!syms.length) {
+    if (!instrumentIds.length) {
       return (
         <span className="qc-mono">
           <span className="qc-cell-none">—</span>
@@ -249,18 +246,18 @@ const StrategyManagement = () => {
         </span>
       );
     }
-    const all = syms.join(', ');
+    const all = instrumentIds.join(', ');
     const title = item.interval ? `${all} · ${item.interval}` : all;
     let head: React.ReactNode;
-    if (syms.length === 1) {
-      head = <span className="sm-sym">{syms[0]}</span>;
-    } else if (syms.length === 2) {
+    if (instrumentIds.length === 1) {
+      head = <span className="sm-sym">{instrumentIds[0]}</span>;
+    } else if (instrumentIds.length === 2) {
       head = <span className="sm-sym sm-sym-ellipsis">{all}</span>;
     } else {
       head = (
         <>
-          <span className="sm-sym">{syms[0]}</span>
-          <span className="qc-chip quiet sm-chip-n">+{syms.length - 1}</span>
+          <span className="sm-sym">{instrumentIds[0]}</span>
+          <span className="qc-chip quiet sm-chip-n">+{instrumentIds.length - 1}</span>
         </>
       );
     }
@@ -316,7 +313,7 @@ const StrategyManagement = () => {
         (s) =>
           s.name?.toLowerCase().includes(lower) ||
           s.description?.toLowerCase().includes(lower) ||
-          (s.symbols ?? []).some((sym) => sym?.toLowerCase().includes(lower))
+          (s.instrument_ids ?? []).some((instrumentId) => instrumentId?.toLowerCase().includes(lower))
       );
     }
 
@@ -918,7 +915,7 @@ const StrategyManagement = () => {
                       className="qc-mono"
                       style={{ fontSize: 12, maxWidth: '60%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     >
-                      {item.symbols?.length ? item.symbols.join(', ') : '—'}
+                      {item.instrument_ids?.length ? item.instrument_ids.join(', ') : '—'}
                     </span>
                   )}
                   {infoRow(

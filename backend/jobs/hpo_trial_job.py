@@ -75,21 +75,36 @@ def evaluate_trial_payload(payload: dict[str, Any]) -> dict[str, Any]:
     # 不应该为了 import 本模块就把 pandas/axon_quant 拉起来
     from backtest.backtest_loop import BacktestLoop
     from backtest.data_provider import BacktestDataProvider
+    from instrument_ids import InstrumentId, to_raw_symbol, validate_instrument_ids_for_trading_mode
     from strategy.base import StrategyConfig
     from strategy.templates.dual_ma import DualMA
 
     params = dict(payload["params"])
-    symbol = str(payload["symbol"])
     try:
         fast, slow = int(params["fast"]), int(params["slow"])
         if fast >= slow:
             raise ValueError(f"fast({fast}) 必须小于 slow({slow})")
-        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]))
-        strategy = DualMA(StrategyConfig(name="dual_ma", symbol=symbol, params={"fast": fast, "slow": slow}))
+        instrument_id = str(InstrumentId(payload["instrument_id"]))
+        trading_mode = str(payload.get("trading_mode") or "spot")
+        validate_instrument_ids_for_trading_mode([instrument_id], trading_mode)
+        # 只有本地行情加载仍使用 raw symbol；策略配置与回测入口均保留完整 ID。
+        symbol = to_raw_symbol(instrument_id)
+        candle_type = "future" if trading_mode == "futures" else "spot"
+        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]), candle_type)
+        strategy = DualMA(
+            StrategyConfig(
+                name="dual_ma",
+                instrument_id=instrument_id,
+                params={"fast": fast, "slow": slow},
+            )
+        )
         result = BacktestLoop(initial_cash=float(payload.get("initial_cash", 100_000.0))).run(
             strategy=strategy,
             data=data,
-            symbol=symbol,
+            instrument_id=instrument_id,
+            trading_mode=trading_mode,
+            settle=str(payload.get("settle") or "usd_margin"),
+            contract_size=float(payload.get("contract_size") or 1.0),
         )
     except Exception as exc:  # 单 trial 失败不炸整个搜索，按 evaluator 口径记 -inf
         logger.warning(f"HPO trial 评估失败 params={params}: {exc}")
@@ -117,7 +132,7 @@ class PoolTrialExecutor:
     阻塞是刻意的：采样在调用进程串行推进，trial 之间不会乱序，固定 seed 下
     结果与串行路径逐值可比（Task 11.2 的核心不变量）。
 
-    `base_payload` 是 trial 的静态部分（symbol/interval/initial_cash/metric），
+    `base_payload` 是 trial 的静态部分（instrument_id/interval/initial_cash/metric），
     每次调用只补 `params`。
     """
 

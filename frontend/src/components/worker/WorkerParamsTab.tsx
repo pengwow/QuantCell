@@ -19,9 +19,9 @@ const WorkerParamsTab: React.FC<WorkerParamsTabProps> = ({ worker }) => {
   const config: Record<string, unknown> = worker.config ?? {};
 
   // 按标的参数覆盖（只读展示，spec 2026-11-28 §7）
-  const bySymbol = ((worker?.config as Record<string, unknown> | undefined)?.strategy_params_by_symbol ??
+  const byInstrument = ((worker?.config as Record<string, unknown> | undefined)?.strategy_params_by_instrument ??
     {}) as Record<string, Record<string, unknown>>;
-  const overrideSymbols = Object.keys(bySymbol);
+  const overrideInstrumentIds = Object.keys(byInstrument);
 
   // 动态策略参数
   const [strategyParams, setStrategyParams] = useState<StrategyParameter[]>([]);
@@ -206,12 +206,12 @@ const WorkerParamsTab: React.FC<WorkerParamsTabProps> = ({ worker }) => {
       </Card>
 
       {/* 按标的参数覆盖（只读展示，spec 2026-11-28 §7） */}
-      {overrideSymbols.length > 0 && (
+      {overrideInstrumentIds.length > 0 && (
         <Card size="small" title={t('strategyParams.override_button')}>
           <Space orientation="vertical" size="small" style={{ display: 'flex' }}>
-            {overrideSymbols.map((sym) => (
-              <Typography.Text key={sym} type="secondary" style={{ fontSize: 12 }}>
-                {sym}：{JSON.stringify(bySymbol[sym])}
+            {overrideInstrumentIds.map((instrumentId) => (
+              <Typography.Text key={instrumentId} type="secondary" style={{ fontSize: 12 }}>
+                {instrumentId}：{JSON.stringify(byInstrument[instrumentId])}
               </Typography.Text>
             ))}
           </Space>

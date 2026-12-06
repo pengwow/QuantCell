@@ -6,15 +6,18 @@ start/stop 为进程内直调（worker_system）；原 ZMQ daemon 编排层已�
 
 import asyncio
 import os
+import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 import worker.crud as crud
 import worker.schemas as schemas
 from worker.core_service import WorkerCoreService
 from worker.exceptions import WorkerNotFoundException, WorkerOperationException
+from worker.schemas import WorkerCreate
 
 
 class TestCoreServiceInProcessIntegration:
@@ -56,7 +59,7 @@ class TestCoreServiceInProcessIntegration:
         service = WorkerCoreService()
         mock_worker_system = MagicMock()
         mock_worker_system.start_strategy = AsyncMock(return_value=True)
-        ref_prices = {"BTCUSDT": 100.0, "ETHUSDT": None}
+        ref_prices = {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": None}
         with patch("worker.strategy_manager.worker_system", mock_worker_system):
             service._start_worker_in_process(11, ref_price=ref_prices)
 
@@ -72,6 +75,15 @@ class TestCoreServiceInProcessIntegration:
         mock_worker_system.stop_strategy.assert_awaited_once_with(11)
         assert result["worker_id"] == 11
         assert result["status"] == "stopped"
+
+    def test_stop_worker_in_process_propagates_join_timeout(self):
+        service = WorkerCoreService()
+        mock_worker_system = MagicMock()
+        mock_worker_system.stop_strategy = AsyncMock(return_value=False)
+        with patch("worker.strategy_manager.worker_system", mock_worker_system):
+            with pytest.raises(WorkerOperationException, match="超时"):
+                service._stop_worker_in_process(11)
+        mock_worker_system.stop_strategy.assert_awaited_once_with(11)
 
     def test_stop_worker_idempotent_when_no_runtime(self):
         """DB 有记录但 strategy_manager 无运行时（如重启后从未启动）时幂等返回 stopped。"""
@@ -121,8 +133,8 @@ class TestCoreServiceInProcessIntegration:
         assert created.config["strategy_params"] == {"levels": 8}
         mock_validate.assert_called_once()
 
-    def test_create_worker_stores_params_by_symbol_normalized(self):
-        """spec §3.1：params_by_symbol 落 config.strategy_params_by_symbol，键过 expand_symbol 规范化。"""
+    def test_create_worker_stores_params_by_instrument_normalized(self):
+        """创建参数按完整 instrument_id 落入 config.strategy_params_by_instrument。"""
         service = WorkerCoreService()
         mock_db = MagicMock()
         fake_worker = MagicMock()
@@ -137,15 +149,18 @@ class TestCoreServiceInProcessIntegration:
                     "name": "w1",
                     "trading_config": {"exchange": "binance"},
                     "params": {"levels": 8},
-                    "params_by_symbol": {"BTCUSDT": {"lower": 100.0}, "ETHUSDT": {}},
+                    "params_by_instrument": {
+                        "BTCUSDT.BINANCE": {"lower": 100.0},
+                        "ETHUSDT.BINANCE": {},
+                    },
                 }
             )
 
         created = mock_create.call_args.args[1]
         assert created.config["strategy_params"] == {"levels": 8}
-        assert created.config["strategy_params_by_symbol"] == {
-            "BTC/USDT": {"lower": 100.0},
-            "ETH/USDT": {},
+        assert created.config["strategy_params_by_instrument"] == {
+            "BTCUSDT.BINANCE": {"lower": 100.0},
+            "ETHUSDT.BINANCE": {},
         }
         mock_validate.assert_called_once()
 
@@ -280,8 +295,8 @@ class TestCoreServicePublicMethods:
         assert result["runtime_status"] is None
         assert "无运行时记录" in result["message"]
 
-    def test_batch_core_writes_final_state(self):
-        """批量启动成功后，状态应回写为 running（防中间态卡死）。"""
+    def test_batch_core_does_not_duplicate_manager_terminal_write(self):
+        """批量层只报告执行结果；running 由 manager 写，避免旧批次覆盖新代。"""
         from worker.worker_state import WorkerState
 
         service = WorkerCoreService()
@@ -290,15 +305,15 @@ class TestCoreServicePublicMethods:
         mock_sm.transition = AsyncMock(return_value=True)
         with (
             patch("worker.worker_state.worker_state_manager", mock_sm),
-            patch.object(service, "start_worker", return_value={"worker_id": 11, "status": "running"}),
+            patch.object(WorkerCoreService, "start_worker", return_value={"worker_id": 11, "status": "running"}),
         ):
             result = asyncio.run(service._run_batch_core([11], WorkerState.STARTING, "start"))
         assert result.total == 1
         assert 11 in result.success_ids
-        mock_sm.transition.assert_awaited_with(11, "running")
+        mock_sm.transition.assert_not_awaited()
 
-    def test_batch_core_failure_moves_to_failed_and_error_state(self):
-        """批量某 Worker 真实操作失败时，应从 success 移入 failed 并回写 error。"""
+    def test_batch_core_failure_moves_to_failed_without_late_error_write(self):
+        """批量失败只更新批次结果；error 终态由实际 manager 操作负责。"""
         from worker.worker_state import WorkerState
 
         service = WorkerCoreService()
@@ -307,13 +322,12 @@ class TestCoreServicePublicMethods:
         mock_sm.transition = AsyncMock(return_value=True)
         with (
             patch("worker.worker_state.worker_state_manager", mock_sm),
-            patch.object(service, "start_worker", side_effect=RuntimeError("boom")),
+            patch.object(WorkerCoreService, "start_worker", side_effect=RuntimeError("boom")),
         ):
             result = asyncio.run(service._run_batch_core([11], WorkerState.STARTING, "start"))
         assert result.success_ids == []
-        assert 11 in result.failed_dict
-        # 失败回写 error 状态（含原因），防止机器停留在 starting 中间态
-        mock_sm.transition.assert_awaited_with(11, "error", error_message="boom")
+        assert result.failed_dict[11] == "boom"
+        mock_sm.transition.assert_not_awaited()
 
     def test_batch_core_rejects_invalid_transition(self):
         """预检阶段：DB 状态不允许转换到目标态时应直接拒绝，不触发真实操作。"""
@@ -370,10 +384,11 @@ class TestAsyncLifecycleConvergence:
         service = WorkerCoreService()
         with (
             patch.object(service, "async_stop_worker", AsyncMock(return_value={"worker_id": 11, "status": "stopping"})),
-            patch.object(service, "_wait_for_terminal_state", new=AsyncMock()) as mock_wait,
+            patch.object(service, "_wait_for_successful_stop", new=AsyncMock(return_value=True)) as mock_wait,
             patch.object(
                 service, "async_start_worker", AsyncMock(return_value={"worker_id": 11, "status": "starting"})
             ) as mock_start,
+            patch("worker.strategy_manager.worker_system.is_stop_settled", return_value=True),
         ):
             result = await service.async_restart_worker(11)
             # 立即返回：不等待收敛，此时 start 尚未发起
@@ -385,51 +400,287 @@ class TestAsyncLifecycleConvergence:
             mock_start.assert_awaited_once_with(11)
 
     @pytest.mark.asyncio
-    async def test_async_stop_runner_syncs_state_machine(self):
-        """回归：stop 后台任务成功后必须向状态机补 transition(stopped)，
-        否则缓存停在 stopping 而 DB 已 stopped，Worker 永久卡死。"""
+    async def test_concurrent_start_precheck_does_not_leave_starting_on_lock_loss(self):
+        """R7-F1：core 不提前写 starting，B 抢锁失败不会留下无 run 的 starting。"""
+        from worker.strategy_manager import worker_system
+
+        service = WorkerCoreService()
+        lock = worker_system._rule_paper_start_lock(11)
+        lock.acquire()
+        worker = SimpleNamespace(id=11, status="error")
+        db = MagicMock()
+        db.__enter__.return_value = worker
+        db.__exit__.return_value = False
+        try:
+            with (
+                patch.object(service, "get_db", return_value=db),
+                patch("worker.core_service.crud.get_worker", return_value=worker),
+                patch(
+                    "worker.core_service.worker_state_manager.get_state",
+                    AsyncMock(return_value=SimpleNamespace(status="error")),
+                ),
+                patch("worker.core_service.worker_state_manager.transition", new=AsyncMock()) as mock_transition,
+                patch("worker.strategy_manager.crud.get_worker", return_value=worker),
+            ):
+                result = await service.async_start_worker(11)
+                assert result["status"] == "starting"
+                # 锁仍被测试持有：后台 start_strategy 非阻塞抢锁失败并返回 False。
+                await self._drain_runner()
+                mock_transition.assert_not_awaited()
+        finally:
+            if lock.locked():
+                lock.release()
+            worker_system._kernel_runs.pop(11, None)
+
+    @pytest.mark.asyncio
+    async def test_async_start_with_residual_run_returns_to_error(self):
+        """R6-F1：停止超时的残留 run 拒绝新启动时，manager 必须把 starting 落回 error。"""
+        from worker.state import StrategyRuntime, strategy_registry
+        from worker.strategy_manager import worker_system
+
+        service = WorkerCoreService()
+        runtime = StrategyRuntime(worker_id=11, strategy_id=1, name="w11", status="error")
+        strategy_registry.register(runtime)
+        run = {"generation": "old", "stop_requested": True, "thread": threading.Thread()}
+        worker_system._kernel_runs[11] = run
+        import strategy.models  # 注册 Worker.strategy relationship
+        from worker.models import Worker
+
+        worker = Worker(id=11, name="w11", strategy_id=1, status="error")
+        db = MagicMock()
+        db.__enter__.return_value = worker
+        db.__exit__.return_value = False
+        try:
+            with (
+                patch.object(service, "get_db", return_value=db),
+                patch("worker.core_service.crud.get_worker", return_value=worker),
+                patch("worker.strategy_manager.crud.get_worker", return_value=worker),
+                patch("worker.strategy_manager.get_db_session", return_value=db),
+                patch("worker.strategy_manager.worker_state_manager.transition", new=AsyncMock(return_value=True)),
+            ):
+                await service.async_start_worker(11)
+                await self._drain_runner()
+            assert runtime.status == "error"
+            assert worker_system._kernel_runs[11] is run
+        finally:
+            worker_system._kernel_runs.pop(11, None)
+            strategy_registry.unregister(11)
+
+    @pytest.mark.asyncio
+    async def test_db_precheck_failure_happens_before_intermediate_state(self):
+        """R6-F2：start/stop 的 DB 预检失败不能留下 starting/stopping。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(service, "get_db", side_effect=RuntimeError("db down")),
+        ):
+            with pytest.raises(WorkerOperationException):
+                await service.async_start_worker(11)
+            with pytest.raises(WorkerOperationException):
+                await service.async_stop_worker(11)
+        mock_sm.transition.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_async_stop_runner_does_not_duplicate_manager_terminal_write(self):
+        """manager 负责 stopped；core runner 不再在锁外补写，避免跨代覆盖。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
         with (
             patch("worker.core_service.worker_state_manager", mock_sm),
             patch.object(
-                service, "stop_worker", return_value={"worker_id": 11, "status": "stopped", "via": "in_process"}
+                WorkerCoreService,
+                "stop_worker",
+                return_value={"worker_id": 11, "status": "stopped", "via": "in_process"},
             ),
         ):
             result = await service.async_stop_worker(11)
             assert result["status"] == "stopping"
             await self._drain_runner()
         statuses = [c.args[1] for c in mock_sm.transition.await_args_list]
-        assert statuses == ["stopping", "stopped"]
+        assert statuses == ["stopping"]
 
     @pytest.mark.asyncio
-    async def test_async_start_runner_syncs_state_machine(self):
-        """回归：start 后台任务成功后必须向状态机补 transition(running, pid)，
-        否则缓存停在 starting，后续停止操作被永久拒绝。"""
+    async def test_async_start_runner_does_not_duplicate_manager_terminal_write(self):
+        """manager 负责 running/pid；core runner 只记录结果，不二次转换。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
         with (
             patch("worker.core_service.worker_state_manager", mock_sm),
-            patch.object(service, "start_worker", return_value={"worker_id": 11, "status": "running", "pid": 12345}),
+            patch.object(
+                WorkerCoreService,
+                "start_worker",
+                return_value={"worker_id": 11, "status": "running", "pid": 12345},
+            ),
         ):
             result = await service.async_start_worker(11)
             assert result["status"] == "starting"
             await self._drain_runner()
-        calls = mock_sm.transition.await_args_list
-        assert calls[0].args == (11, "starting")
-        assert calls[1].args == (11, "running")
-        assert calls[1].kwargs.get("pid") == 12345
+        mock_sm.transition.assert_not_awaited(), "core 只做只读预检，starting 由 manager 持锁后写入"
 
     @pytest.mark.asyncio
-    async def test_async_stop_runner_failure_moves_to_error(self):
-        """stop 后台任务抛异常时也要回写 error，不能留在 stopping 过渡态。"""
+    async def test_late_start_runner_failure_does_not_write_error(self):
+        """R4/R5：runner 不再补写 error，迟到异常不能覆盖后续 B。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        release_a = threading.Event()
+
+        def _start_worker(*args, **kwargs):
+            assert release_a.wait(timeout=5)
+            raise RuntimeError("late A failure")
+
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(WorkerCoreService, "start_worker", side_effect=_start_worker),
+        ):
+            await service.async_start_worker(11)
+            release_a.set()
+            await self._drain_runner()
+
+        mock_sm.transition.assert_not_awaited(), "manager 之外的 runner 异常不能再由 core 跨代补写"
+
+    @pytest.mark.asyncio
+    async def test_async_stop_runner_failure_does_not_duplicate_error(self):
+        """stop 的 error 由 manager 收口；core 只记录异常，不二次转换。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
         with (
             patch("worker.core_service.worker_state_manager", mock_sm),
-            patch.object(service, "stop_worker", side_effect=RuntimeError("子进程无响应")),
+            patch.object(WorkerCoreService, "stop_worker", side_effect=RuntimeError("子进程无响应")),
         ):
             await service.async_stop_worker(11)
             await self._drain_runner()
         statuses = [c.args[1] for c in mock_sm.transition.await_args_list]
-        assert statuses == ["stopping", "error"]
+        assert statuses == ["stopping"]
+
+    @pytest.mark.asyncio
+    async def test_async_restart_does_not_start_when_stop_failed(self):
+        """停止超时/异常留下 error 和活动 run，restart 不得继续拉起第二个驱动。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        failed_state = SimpleNamespace(status="error", error_message="join timeout")
+        mock_sm.get_state = AsyncMock(return_value=failed_state)
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(service, "async_stop_worker", AsyncMock(return_value={"status": "stopping"})),
+            patch.object(service, "async_start_worker", AsyncMock()) as mock_start,
+        ):
+            await service.async_restart_worker(11)
+            await self._drain_runner()
+            mock_start.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_async_restart_starts_only_after_stopped_and_run_cleaned(self):
+        """正常 stopped 后还须确认旧 run 已清理；超时未清理时不得 start。"""
+        from worker.strategy_manager import worker_system
+
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        stopped_state = SimpleNamespace(status="stopped")
+        mock_sm.get_state = AsyncMock(return_value=stopped_state)
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(service, "async_stop_worker", AsyncMock(return_value={"status": "stopping"})),
+            patch.object(service, "async_start_worker", AsyncMock()) as mock_start,
+            patch.object(worker_system, "is_stop_settled", return_value=True),
+        ):
+            await service.async_restart_worker(11)
+            await self._drain_runner()
+            mock_start.assert_awaited_once_with(11)
+
+    @pytest.mark.asyncio
+    async def test_async_restart_stopped_result_also_waits_for_settle(self):
+        """async_stop 返回 stopped 时也必须等旧 run 清理，不能只检查一次。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        settled = iter([False, True])
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(
+                WorkerCoreService,
+                "async_stop_worker",
+                AsyncMock(return_value={"status": "stopped"}),
+            ),
+            patch.object(
+                WorkerCoreService,
+                "async_start_worker",
+                AsyncMock(return_value={"status": "starting"}),
+            ) as mock_start,
+            patch(
+                "worker.strategy_manager.worker_system.is_stop_settled",
+                side_effect=lambda wid: next(settled),
+            ),
+        ):
+            result = await service.async_restart_worker(11)
+            assert result["status"] == "starting"
+            mock_start.assert_awaited_once_with(11)
+
+    @pytest.mark.asyncio
+    async def test_async_restart_waits_until_old_stop_finishes(self):
+        """状态已 stopped 但 shutdown 短暂未结束时，restart 应等待而不是直接取消。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        mock_sm.get_state = AsyncMock(return_value=SimpleNamespace(status="stopped"))
+        settled_values = iter([False, True])
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch.object(
+                WorkerCoreService,
+                "async_stop_worker",
+                AsyncMock(return_value={"status": "stopping"}),
+            ),
+            patch.object(
+                WorkerCoreService,
+                "async_start_worker",
+                AsyncMock(return_value={"worker_id": 11, "status": "starting"}),
+            ) as mock_start,
+            patch(
+                "worker.strategy_manager.worker_system.is_stop_settled",
+                side_effect=lambda wid: next(settled_values),
+            ),
+        ):
+            await service.async_restart_worker(11)
+            await self._drain_runner()
+            mock_start.assert_awaited_once_with(11)
+
+    @pytest.mark.asyncio
+    async def test_async_restart_does_not_start_while_old_run_remains(self):
+        service = WorkerCoreService()
+        with (
+            patch.object(service, "async_stop_worker", AsyncMock(return_value={"status": "stopping"})),
+            patch.object(service, "async_start_worker", AsyncMock()) as mock_start,
+            patch.object(service, "_wait_for_successful_stop", AsyncMock(return_value=False)),
+        ):
+            await service.async_restart_worker(11)
+            await self._drain_runner()
+            mock_start.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_stop_settled_false_keeps_restart_waiting_until_timeout(self):
+        """stopped 状态不能绕过 run 清理门禁；超时后返回 False。"""
+        service = WorkerCoreService()
+        mock_sm = self._mock_state_manager()
+        mock_sm.get_state = AsyncMock(return_value=SimpleNamespace(status="stopped"))
+        with (
+            patch("worker.core_service.worker_state_manager", mock_sm),
+            patch("worker.strategy_manager.worker_system.is_stop_settled", return_value=False),
+        ):
+            assert await service._wait_for_successful_stop(11, timeout=0) is False
+
+
+def test_create_rejects_param_override_outside_worker_instruments():
+    with pytest.raises(ValidationError, match="不属于 trading_config"):
+        WorkerCreate.model_validate(
+            {
+                "name": "override-check",
+                "trading_config": {
+                    "exchange": "binance",
+                    "market_type": "spot",
+                    "instruments_config": {
+                        "type": "instruments",
+                        "instrument_ids": ["BTCUSDT.BINANCE"],
+                    },
+                },
+                "params_by_instrument": {"ETHUSDT.BINANCE": {"fast": 5}},
+            }
+        )

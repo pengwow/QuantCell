@@ -12,7 +12,7 @@
     - POST /stop: 终止回测
     - GET /{backtest_id}: 获取回测详情
     - GET /{backtest_id}/replay: 获取回测回放数据
-    - GET /{backtest_id}/symbols: 获取回测货币对列表
+    - GET /{backtest_id}/instruments: 获取回测完整标的 ID 列表
     - POST /analyze: 分析回测结果
     - DELETE /delete/{backtest_id}: 删除回测结果
     - POST /check-data: 检查数据完整性
@@ -38,6 +38,7 @@ from common.notifications.task_notices import (
     TASK_STATUS_SUCCEEDED,
     notify_task_event,
 )
+from instrument_ids import InstrumentId, crypto_instrument_id
 from jobs.backtest_manager import backtest_job_manager
 from jobs.pool import JobPoolFullError, pool_enabled
 from strategy.decision_recording import default_replay_dir, load_record_by_seq
@@ -160,6 +161,55 @@ def compensate_interrupted_tasks() -> int:
             error="服务重启，回测被中断",
         )
     return len(stale)
+
+
+def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
+    """数据池 raw 成分 → 完整 ID；venue 只能来自 CryptoSymbol.exchange。
+
+    数据池目前没有 venue/合约类别字段。查不到唯一交易所或同一 raw 跨交易所
+    存在时，不能默认 BINANCE，也不能按下标猜测，直接要求用户改用显式 ID。
+    """
+    from collector.db.models import CryptoSymbol
+    from utils.db_session import get_db_session
+    from vocab import normalize_symbol
+
+    raw_symbols = DataPoolBusiness.resolve_symbols(pool_id)
+    if raw_symbols is None:
+        raise HTTPException(status_code=404, detail=f"自选组不存在: {pool_id}")
+    if not raw_symbols:
+        raise HTTPException(status_code=400, detail=f"自选组 {pool_id} 当前没有成分，无法发起回测")
+
+    instrument_class = "swap" if trading_mode == "futures" else "spot"
+    resolved: list[str] = []
+    with get_db_session() as db:
+        for raw in raw_symbols:
+            try:
+                # 已经是完整 ID 的池成分直接保留，不查 raw 表。
+                instrument_id = str(InstrumentId(raw))
+                resolved.append(instrument_id)
+                continue
+            except ValueError:
+                pass
+            normalized = normalize_symbol(raw)
+            # 数据池可能保存 BTC_USDT/BTC-USDT，而采集表保存 BTCUSDT；
+            # 在本次少量成分集合内按 normalize_symbol 对齐，不做交易所默认猜测。
+            candidate_rows = db.query(CryptoSymbol.symbol, CryptoSymbol.exchange, CryptoSymbol.type).all()
+            rows = [
+                (exchange, market_type)
+                for stored_symbol, exchange, market_type in candidate_rows
+                if normalize_symbol(stored_symbol) == normalized
+            ]
+            venues = {str(exchange).upper() for exchange, _market_type in rows if exchange}
+            if len(venues) != 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        f"自选组成分 {raw} 无法确定唯一 venue（候选: {sorted(venues)}）；"
+                        "请在 instrument_ids 中显式提供 SYMBOL.VENUE"
+                    ),
+                )
+            resolved.append(str(crypto_instrument_id(normalized, next(iter(venues)), instrument_class)))
+    return resolved
 
 
 # 创建API路由实例
@@ -293,7 +343,8 @@ def get_strategy_list() -> ApiResponse:
     description="检查给定品种×周期的 Parquet 文件是否存在，返回缺失列表。只读文件系统，不加载数据。",
 )
 def precheck_data(
-    symbols: str,
+    instrument_ids: str | None = Query(None, description="完整 instrument_id 逗号分隔；数据层内部转 raw symbol"),
+    raw_symbols: str | None = Query(None, description="采集/研究等 raw 行情代码逗号分隔；与 instrument_ids 二选一"),
     intervals: str = Query(..., description='K线周期，逗号分隔，如 "15m,1h"（canonical 参数名）'),
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
     candle_type: str = "spot",
@@ -301,7 +352,7 @@ def precheck_data(
     """回测前预检哪些品种缺少本地数据。
 
     Args:
-        symbols: 逗号分隔的交易对列表，如 "ETH/USDT,LTC/USDT"
+        instrument_ids: 逗号分隔的完整标的 ID，如 "BTCUSDT.BINANCE,ETHUSDT.BINANCE"
         intervals: 逗号分隔的周期列表，如 "15m,1h"（旧名 timeframes 仍被接受）
         candle_type: 市场类型 spot/future
 
@@ -309,12 +360,26 @@ def precheck_data(
         ApiResponse: data 包含 all_available / missing / available
     """
     try:
-        symbol_list = [s.strip() for s in symbols.split(",") if s.strip()]
+        from instrument_ids import to_raw_symbol
+
+        if bool(instrument_ids) == bool(raw_symbols):
+            raise HTTPException(status_code=400, detail="instrument_ids 与 raw_symbols 必须且只能提供一个")
+        if instrument_ids:
+            try:
+                id_list = [str(InstrumentId(s.strip())) for s in instrument_ids.split(",") if s.strip()]
+                symbols_to_check = [to_raw_symbol(value) for value in id_list]
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"instrument_ids 非法: {exc}") from exc
+        else:
+            # raw_symbols 仅用于因子/研究等尚未形成统一身份的行情预检，不做 venue 猜测。
+            symbols_to_check = [s.strip() for s in (raw_symbols or "").split(",") if s.strip()]
+        if len(set(symbols_to_check)) != len(symbols_to_check):
+            raise HTTPException(status_code=400, detail="预检列表包含同 raw symbol 的重复标的")
         # 旧参数名 timeframes 仍接受（interval 优先），过渡期后移除
         effective_intervals = intervals or timeframes or ""
         timeframe_list = [t.strip() for t in effective_intervals.split(",") if t.strip()]
 
-        if not symbol_list or not timeframe_list:
+        if not symbols_to_check or not timeframe_list:
             return ApiResponse(
                 code=0,
                 message="参数为空，无需检查",
@@ -323,15 +388,18 @@ def precheck_data(
 
         provider = BacktestDataProvider()
         result = provider.check_data_availability(
-            symbols=symbol_list,
+            symbols=symbols_to_check,
             timeframes=timeframe_list,
             candle_type=candle_type,
         )
 
         return ApiResponse(code=0, message="数据预检完成", data=result)
+    except HTTPException:
+        # 参数冲突/非法 ID 是客户端错误，不能被下面的兜底统一包装成 500。
+        raise
     except Exception as e:
         logger.error(f"数据预检失败: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.post(
@@ -383,20 +451,23 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
     # 自选组入参：pool_id 在此解析为当前成分（需查库，schema 层只验二选一）。
     # 必须放在 try 之前：404/空池是用户输入错误，不能被兜底 except 改写成 500。
     if request.backtest_config.pool_id is not None:
-        resolved_symbols = DataPoolBusiness.resolve_symbols(request.backtest_config.pool_id)
-        if resolved_symbols is None:
-            raise HTTPException(status_code=404, detail=f"自选组不存在: {request.backtest_config.pool_id}")
-        if not resolved_symbols:
-            raise HTTPException(
-                status_code=400,
-                detail=f"自选组 {request.backtest_config.pool_id} 当前没有成分，无法发起回测",
-            )
-        # 组成分解析前无法校验 margin_specs 品种归属（schema 层跳过），在此补齐
-        invalid = {m.symbol for m in request.backtest_config.margin_specs} - set(resolved_symbols)
+        resolved_instrument_ids = _resolve_pool_instrument_ids(
+            request.backtest_config.pool_id,
+            request.backtest_config.trading_mode,
+        )
+        # 组成分解析前无法校验 margin_specs 标的归属（schema 层跳过），在此补齐
+        invalid = {m.instrument_id for m in request.backtest_config.margin_specs} - set(resolved_instrument_ids)
         if invalid:
             raise HTTPException(status_code=400, detail=f"margin_specs 中的 {sorted(invalid)} 不在自选组成分内")
-        # 覆盖回测标的，沿用原有单/多品种回测链路；pool_id 保留原值入库便于详情页溯源
-        request.backtest_config.symbols = resolved_symbols
+        param_overrides = request.strategy_config.strategy_params_by_instrument or {}
+        invalid_params = set(param_overrides) - set(resolved_instrument_ids)
+        if invalid_params:
+            raise HTTPException(
+                status_code=400,
+                detail=f"strategy_params_by_instrument 中的 {sorted(invalid_params)} 不在自选组成分内",
+            )
+        # pool_id 保留原值入库便于详情页溯源；请求模型不接受旧 symbols 别名。
+        request.backtest_config.instrument_ids = resolved_instrument_ids
 
     try:
         logger.info("=" * 80)
@@ -404,7 +475,7 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
         logger.info(f"策略名称: {request.strategy_config.strategy_name}")
         logger.info(f"策略参数: {json.dumps(request.strategy_config.params, ensure_ascii=False)}")
         logger.info(f"回测引擎: {request.backtest_config.engine_type}")
-        logger.info(f"交易对: {request.backtest_config.symbols}")
+        logger.info(f"回测标的: {request.backtest_config.instrument_ids}")
         logger.info(f"时间周期: {request.backtest_config.interval}")
         logger.info(f"初始资金: {request.backtest_config.initial_cash}")
         logger.info(f"时间范围: {request.backtest_config.start_time} 至 {request.backtest_config.end_time}")
@@ -415,7 +486,9 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
         strategy_config_dict = request.strategy_config.model_dump()
         # 策略参数一并入库：任务结束后详情页需要还原「创建回测时用的策略参数」
         backtest_config_dict["strategy_params"] = strategy_config_dict.get("params", {})
-        backtest_config_dict["strategy_params_by_symbol"] = strategy_config_dict.get("strategy_params_by_symbol") or {}
+        backtest_config_dict["strategy_params_by_instrument"] = (
+            strategy_config_dict.get("strategy_params_by_instrument") or {}
+        )
 
         # 检查并转换时间范围格式
         start_time = backtest_config_dict.get("start_time")
@@ -466,7 +539,7 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
                 backtest_service.create_task(
                     strategy_name=strategy_name,
                     strategy_params=strategy_params,
-                    symbols=backtest_config_dict.get("symbols", []),
+                    instrument_ids=backtest_config_dict.get("instrument_ids", []),
                     timeframes=[backtest_config_dict.get("interval", "1h")],
                     engine_type=backtest_config_dict.get("engine_type", "default"),
                     config=backtest_config_dict,
@@ -795,24 +868,33 @@ def upload_strategy(request: StrategyUploadRequest) -> ApiResponse:
     "/{backtest_id}",
     response_model=ApiResponse,
     summary="获取回测详情",
-    description="获取指定回测ID的详细结果，多品种回测可通过 symbol 参数切换品种",
+    description="获取指定回测ID的详细结果，多标的回测可通过 instrument_id 参数切换标的",
 )
-def get_backtest_detail(backtest_id: str, symbol: str | None = None) -> ApiResponse:
+def get_backtest_detail(
+    backtest_id: str,
+    request: Request,
+    instrument_id: str | None = Query(default=None),
+) -> ApiResponse:
     """
     获取回测结果详情
 
     任务信息与策略代码从数据库读取；结果数据仅来自结果 JSON 文件
-    （文件不存在时相关字段返回空列表）。多品种回测通过 symbol 指定品种；
-    传 "all" 或缺省时返回组合视图（组合指标 + 各品种交易/持仓拼接 +
-    按时间戳对齐求和的组合权益曲线）。
+    （文件不存在时相关字段返回空列表）。多标的回测通过 instrument_id 指定标的；
+    传 "all" 或缺省时返回组合视图（组合指标 + 各标的交易/持仓拼接 +
+    按时间戳对齐求和的组合权益曲线）。旧 ``symbol=`` 查询参数不静默接受。
 
     Args:
         backtest_id: 回测ID
-        symbol: 品种（如 "ETH/USDT"），或 "all" 查看组合视图；缺省同 "all"（多品种）
+        instrument_id: 完整标的 ID，或 "all" 查看组合视图；缺省同 "all"（多标的）
 
     Returns:
         ApiResponse: API响应，包含回测结果详情
     """
+    if "symbol" in request.query_params:
+        raise HTTPException(
+            status_code=400,
+            detail="查询参数 symbol 已迁移为 instrument_id，请传完整 SYMBOL.VENUE",
+        )
     try:
         logger.info(f"获取回测结果详情请求，回测ID: {backtest_id}")
 
@@ -873,7 +955,7 @@ def get_backtest_detail(backtest_id: str, symbol: str | None = None) -> ApiRespo
             equity_curve: list = []
             positions: list = []
             factors: dict = {}
-            skipped_symbols: dict = {}
+            skipped_instrument_ids: dict = {}
             # 保证金模拟结果：旧结果 JSON 无这些键时保持空值，前端按「无强平」降级
             liquidation_events: list = []
             insurance_fund_loss: float = 0.0
@@ -888,21 +970,20 @@ def get_backtest_detail(backtest_id: str, symbol: str | None = None) -> ApiRespo
 
             # 结果 JSON 是回测结果的唯一真实来源；无 JSON（未跑完/已清理）时保持空列表
             json_result = backtest_service.get_result(backtest_id)
-            result_symbols: list[str] = []
+            result_instrument_ids: list[str] = []
             if isinstance(json_result, dict):
                 status = json_result.get("status") or status
                 results = json_result.get("results") or {}
                 # 决策记录在 results 顶层（任务级），不随品种视图切换
                 decisions = results.get("decisions") or []
-                # 无数据被跳过的品种（前端据此提示「XX 在所选时间范围内无数据」）
-                skipped_symbols = results.get("skipped_symbols") or {}
-                # 归一化单品种 / 多品种(results_by_symbol)两种结构
-                entries = backtest_service.extract_symbol_entries(results)
-                result_symbols = list(entries.keys())
+                # 无数据被跳过的标的（完整 ID → 原因）
+                skipped_instrument_ids = results.get("skipped_instrument_ids") or {}
+                entries = backtest_service.extract_instrument_entries(results)
+                result_instrument_ids = list(entries.keys())
 
-                # 多品种组合视图：symbol=all，或多品种缺省（未指定具体品种）
-                is_multi = len(result_symbols) > 1
-                use_portfolio = is_multi and (symbol == "all" or symbol is None)
+                # 多标的组合视图：instrument_id=all，或多标的缺省
+                is_multi = len(result_instrument_ids) > 1
+                use_portfolio = is_multi and (instrument_id == "all" or instrument_id is None)
                 if use_portfolio:
                     view = backtest_service.build_portfolio_view(results)
                     metrics = view["metrics"]
@@ -919,10 +1000,13 @@ def get_backtest_detail(backtest_id: str, symbol: str | None = None) -> ApiRespo
                     # 旧结果 JSON 的键名是 margin_shortfall_count，回退一行避免历史统计归零
                     shortfall_count = int(view.get("shortfall_count") or view.get("margin_shortfall_count") or 0)
                 else:
-                    # 指定品种优先，缺省（单品种）取第一个品种
-                    entry = entries.get(symbol) if symbol else None
-                    if entry is None and symbol:
-                        logger.warning(f"结果中未找到品种 {symbol}，回退到第一个品种")
+                    # 指定标的必须精确匹配完整 ID；不再把未知 query 静默回退到首标的。
+                    entry = entries.get(instrument_id) if instrument_id else None
+                    if entry is None and instrument_id and instrument_id != "all":
+                        raise HTTPException(
+                            status_code=404,
+                            detail=f"结果中不存在 instrument_id={instrument_id}",
+                        )
                     if entry is None:
                         entry = next(iter(entries.values()), {})
 
@@ -964,16 +1048,19 @@ def get_backtest_detail(backtest_id: str, symbol: str | None = None) -> ApiRespo
                 "margin_specs_effective": margin_specs_effective,
                 "liquidation_count": liquidation_count,
                 "shortfall_count": shortfall_count,
-                # 结果中实际有数据的品种列表（多品种切换用），及当前返回的品种
-                "symbols": result_symbols,
-                "selected_symbol": (
+                # 结果中实际有数据的标的列表（多标的切换用）及当前选中 ID。
+                "instrument_ids": result_instrument_ids,
+                "selected_instrument_id": (
                     "all"
-                    if isinstance(json_result, dict) and len(result_symbols) > 1 and (symbol == "all" or symbol is None)
-                    else (symbol if symbol in result_symbols else (result_symbols[0] if result_symbols else None))
+                    if len(result_instrument_ids) > 1 and (instrument_id == "all" or instrument_id is None)
+                    else (
+                        instrument_id
+                        if instrument_id in result_instrument_ids
+                        else (result_instrument_ids[0] if result_instrument_ids else None)
+                    )
                 ),
-                "is_multi_symbol": len(result_symbols) > 1,
-                # 无数据被跳过的品种：{品种: 原因}，前端据此提示
-                "skipped_symbols": skipped_symbols,
+                "is_multi_instrument": len(result_instrument_ids) > 1,
+                "skipped_instrument_ids": skipped_instrument_ids,
                 # cascade 决策详情卡片数据源（非 cascade 策略回测为空列表，前端不渲染）
                 "decisions": decisions,
                 "status": status,
@@ -1083,19 +1170,19 @@ def get_decision_detail(
     summary="获取回测回放数据",
     description="获取回放所需的 K 线、成交记录与权益曲线（取自结果 JSON 文件），支持按品种过滤",
 )
-def get_backtest_replay(backtest_id: str, symbol: str | None = None) -> ApiResponse:
-    """
-    获取回测回放数据（供前端回放页 klinecharts 渲染）
-
-    Args:
-        backtest_id: 回测ID
-        symbol: 品种（如 "ETH/USDT"），缺省取结果中的第一个品种
-
-    Returns:
-        ApiResponse: API响应，包含 kline_data/trades/equity_curve/backtest_config 等
-    """
+def get_backtest_replay(
+    backtest_id: str,
+    request: Request,
+    instrument_id: str | None = None,
+) -> ApiResponse:
+    """获取回放数据；``instrument_id`` 必须是结果中的完整 ID。"""
+    if "symbol" in request.query_params:
+        raise HTTPException(
+            status_code=400,
+            detail="查询参数 symbol 已迁移为 instrument_id，请传完整 SYMBOL.VENUE",
+        )
     try:
-        logger.info(f"获取回放数据请求，回测ID: {backtest_id}, 品种: {symbol}")
+        logger.info(f"获取回放数据请求，回测ID: {backtest_id}, 标的: {instrument_id}")
 
         # 任务信息走数据库（结果 JSON 里只有结果数据）
         from backtest.models import BacktestTask
@@ -1107,11 +1194,10 @@ def get_backtest_replay(backtest_id: str, symbol: str | None = None) -> ApiRespo
 
         results = json_result.get("results") or {}
 
-        # 归一化单品种（键 "ETH/USDT_15m"）/ 多品种（results_by_symbol 封装）结构
-        entries = backtest_service.extract_symbol_entries(results)
-        entry = entries.get(symbol) if symbol else None
-        if entry is None and symbol:
-            logger.warning(f"结果中未找到品种 {symbol}，回退到第一个品种")
+        entries = backtest_service.extract_instrument_entries(results)
+        entry = entries.get(instrument_id) if instrument_id else None
+        if entry is None and instrument_id:
+            raise HTTPException(status_code=404, detail=f"结果中不存在 instrument_id={instrument_id}")
         if entry is None:
             entry = next(iter(entries.values()), {})
         entry = entry if isinstance(entry, dict) else {}
@@ -1132,9 +1218,9 @@ def get_backtest_replay(backtest_id: str, symbol: str | None = None) -> ApiRespo
                 except Exception as e:
                     logger.warning(f"解析回测配置失败: {e}")
 
-        # backtest_config中的 symbol/interval 以结果实际品种为准（回放页据此初始化图表）
-        if entry.get("symbol"):
-            backtest_config["symbol"] = entry["symbol"]
+        # 回放配置使用完整 ID；数据加载边界会自行转 raw。
+        if entry.get("instrument_id"):
+            backtest_config["instrument_ids"] = [entry["instrument_id"]]
         if entry.get("timeframe"):
             backtest_config["interval"] = entry["timeframe"]
 
@@ -1180,7 +1266,11 @@ def get_backtest_replay(backtest_id: str, symbol: str | None = None) -> ApiRespo
         "symbol 缺省时多品种回测导出组合视角，传入具体品种则导出该品种视角"
     ),
 )
-def download_backtest_report(backtest_id: str, symbol: str | None = None) -> HTMLResponse:
+def download_backtest_report(
+    backtest_id: str,
+    request: Request,
+    instrument_id: str | None = None,
+) -> HTMLResponse:
     """下载回测 HTML 报告文件
 
     Args:
@@ -1190,8 +1280,10 @@ def download_backtest_report(backtest_id: str, symbol: str | None = None) -> HTM
     Returns:
         HTMLResponse: Content-Disposition 为 attachment 的报告文件
     """
+    if "symbol" in request.query_params:
+        raise HTTPException(status_code=400, detail="查询参数 symbol 已迁移为 instrument_id")
     try:
-        html = render_backtest_report(backtest_id, symbol)
+        html = render_backtest_report(backtest_id, instrument_id)
     except ValueError as e:
         # 任务/结果不存在属于资源缺失语义，转 404
         raise HTTPException(status_code=404, detail=str(e))
@@ -1238,9 +1330,9 @@ def get_backtest_replay_portfolio(backtest_id: str) -> ApiResponse:
             return ApiResponse(code=1, message="回测结果文件不存在", data={})
 
         results = json_result.get("results") or {}
-        entries = backtest_service.extract_symbol_entries(results)
+        entries = backtest_service.extract_instrument_entries(results)
         if len(entries) <= 1:
-            return ApiResponse(code=1, message="该回测不是多品种回测，无全局视角", data={})
+            return ApiResponse(code=1, message="该回测不是多标的回测，无全局视角", data={})
 
         backtest_config: dict = {}
         with get_db_session() as db:
@@ -1274,35 +1366,20 @@ def get_backtest_replay_portfolio(backtest_id: str) -> ApiResponse:
 
 
 @router.get(
-    "/{backtest_id}/symbols",
+    "/{backtest_id}/instruments",
     response_model=ApiResponse,
-    summary="获取回测货币对列表",
-    description="获取回测包含的所有货币对信息，用于多货币对切换展示",
+    summary="获取回测标的列表",
+    description="获取回测包含的所有完整 instrument_id，用于多标的切换展示",
 )
-def get_backtest_symbols(backtest_id: str) -> ApiResponse:
-    """
-    获取回测包含的所有货币对信息
-
-    Args:
-        backtest_id: 回测ID
-
-    Returns:
-        ApiResponse: API响应，包含回测货币对列表
-    """
+def get_backtest_instruments(backtest_id: str) -> ApiResponse:
+    """获取回测包含的完整统一标的 ID。"""
     try:
-        logger.info(f"获取回测货币对列表请求，回测ID: {backtest_id}")
-
-        # 获取回测货币对列表
-        result = backtest_service.get_backtest_symbols(backtest_id)
-
+        result = backtest_service.get_backtest_instrument_ids(backtest_id)
         if result and result.get("status") == "success":
-            logger.info(f"成功获取回测货币对列表，回测ID: {backtest_id}")
-            return ApiResponse(code=0, message="获取回测货币对列表成功", data=result.get("data"))
-        else:
-            logger.error(f"获取回测货币对列表失败，回测ID: {backtest_id}")
-            return ApiResponse(code=1, message="获取回测货币对列表失败", data={})
+            return ApiResponse(code=0, message="获取回测标的列表成功", data=result.get("data"))
+        return ApiResponse(code=1, message="获取回测标的列表失败", data={})
     except Exception as e:
-        logger.error(f"获取回测货币对列表失败: {e}")
+        logger.error(f"获取回测标的列表失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -1478,8 +1555,8 @@ def get_backtest_progress(task_id: str) -> BacktestProgressResponse:
                 "current_step": progress.data_prep.current_step.value
                 if hasattr(progress.data_prep.current_step, "value")
                 else progress.data_prep.current_step,
-                "checked_symbols": progress.data_prep.checked_symbols,
-                "total_symbols": progress.data_prep.total_symbols,
+                "checked_instruments": progress.data_prep.checked_instruments,
+                "total_instruments": progress.data_prep.total_instruments,
                 "downloading": progress.data_prep.downloading,
                 "message": progress.data_prep.message,
             },
@@ -1488,9 +1565,9 @@ def get_backtest_progress(task_id: str) -> BacktestProgressResponse:
                 if isinstance(progress.execution.status, StageStatus)
                 else progress.execution.status,
                 "progress": progress.execution.progress,
-                "current_symbol": progress.execution.current_symbol,
-                "completed_symbols": progress.execution.completed_symbols,
-                "total_symbols": progress.execution.total_symbols,
+                "current_instrument_id": progress.execution.current_instrument_id,
+                "completed_instruments": progress.execution.completed_instruments,
+                "total_instruments": progress.execution.total_instruments,
                 "message": progress.execution.message,
             },
             "analysis": {

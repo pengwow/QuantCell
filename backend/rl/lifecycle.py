@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from instrument_ids import to_raw_symbol, validate_instrument_ids_for_trading_mode
 from services.retrain_policy import (
     AUTO_PROMOTE_ENV,
     AUTO_RETRAIN_ENV,
@@ -52,8 +53,11 @@ def audit_recent_oos(models_dir: str | Path | None = None) -> list[dict[str, Any
 class LifecycleConfig:
     """生命周期配置"""
 
+    # symbol 仅用于训练数据/模型命名；回测身份使用完整 instrument_id。
     symbol: str = "BTCUSDT"
+    instrument_id: str = "BTCUSDT.BINANCE"
     interval: str = "1h"
+    candle_type: str = "spot"
     algorithm: str = "ppo"
     reward_type: str = "pnl"
     train_timesteps: int = 30_000
@@ -92,6 +96,7 @@ class RLLifecycle:
             algorithm=self.config.algorithm,
             symbol=self.config.symbol,
             interval=self.config.interval,
+            candle_type=self.config.candle_type,
             total_timesteps=timesteps,
             reward_type=self.config.reward_type,
             model_name=model_name,
@@ -120,8 +125,18 @@ class RLLifecycle:
     def run_backtest(self, model_path: str) -> dict:
         """用已训练模型做真实回测，返回 services.rl_service.run_backtest 的指标字典。"""
         logger.info(f"[Phase 2] 回测: {model_path}")
+        from instrument_ids import to_raw_symbol
+
+        if to_raw_symbol(self.config.instrument_id) != self.config.symbol:
+            raise ValueError(
+                f"训练 symbol={self.config.symbol} 与回测 instrument_id={self.config.instrument_id} 不是同一 raw 标的"
+            )
         result = self._svc.run_backtest(
-            model_path, self.config.symbol, self.config.interval, reward_type=self.config.reward_type
+            model_path,
+            self.config.instrument_id,
+            self.config.interval,
+            candle_type=self.config.candle_type,
+            reward_type=self.config.reward_type,
         )
         logger.info(f"[Phase 2] 回测完成: PnL=${result.get('total_pnl', 0.0):.2f}")
         return result
@@ -390,10 +405,11 @@ def shadow_compare(
     champion_path: str,
     challenger_path: str,
     *,
-    symbol: str,
+    instrument_id: str,
     interval: str,
     reward_type: str,
     svc: Any,
+    candle_type: str = "spot",
 ) -> dict[str, Any]:
     """champion vs challenger 同窗口纸面对照。
 
@@ -412,13 +428,13 @@ def shadow_compare(
         "mode": "backtest_compare",
         "degraded": True,
         "degraded_reason": "axon_quant shadow oracle 仅内核内部且非模型对照，回退 trading_env 同窗口回测",
-        "symbol": symbol,
+        "instrument_id": instrument_id,
         "interval": interval,
     }
     metrics: dict[str, dict[str, Any]] = {}
     for role, path in (("champion", champion_path), ("challenger", challenger_path)):
         try:
-            bt = svc.run_backtest(path, symbol, interval, reward_type=reward_type)
+            bt = svc.run_backtest(path, instrument_id, interval, candle_type=candle_type, reward_type=reward_type)
         except Exception as exc:
             logger.error(f"shadow 对照 {role} 回测失败: {exc}", exception=exc)
             return {**result, "winner": None, "error": f"{role} 回测失败: {type(exc).__name__}: {exc}"}
@@ -455,6 +471,8 @@ class AutoCycleConfig:
     interval: str = "1h"
     candle_type: str = "spot"
     policy: RetrainPolicy | None = None
+    #: 模型族 raw symbol → 完整 ID；缺少映射的家族不猜测 venue，shadow 直接报错。
+    instrument_ids_by_family: dict[str, str] | None = None
     models_dir: Path | None = None
     #: None = 读 QUANTCELL_AUTO_PROMOTE；显式布尔给单测/手动触发覆写
     auto_promote: bool | None = None
@@ -463,6 +481,18 @@ class AutoCycleConfig:
 
 def _resolve_auto_promote(config: AutoCycleConfig) -> bool:
     return auto_promote_enabled() if config.auto_promote is None else bool(config.auto_promote)
+
+
+def _resolved_family_instrument_id(config: AutoCycleConfig, family: str) -> str:
+    """训练前解析并校验模型族身份，避免花完训练成本才发现缺 venue/raw 错配。"""
+    instrument_id = (config.instrument_ids_by_family or {}).get(family)
+    if not instrument_id:
+        raise ValueError(f"自动闭环缺少模型族 {family} 的 instrument_ids_by_family 完整 ID 映射；拒绝猜测 venue")
+    if to_raw_symbol(instrument_id) != family:
+        raise ValueError(f"模型族 {family} 与映射 instrument_id={instrument_id} 的 raw 标的不一致")
+    mode = "futures" if config.candle_type == "future" else "spot"
+    validate_instrument_ids_for_trading_mode([instrument_id], mode)
+    return str(instrument_id)
 
 
 def _retrain_one(
@@ -483,6 +513,8 @@ def _retrain_one(
     from services.rl_service import load_rl_meta
 
     family = candidate.family
+    # 在训练前失败：缺映射/raw 或类别错配不应先消耗训练算力。
+    instrument_id = _resolved_family_instrument_id(config, family)
     champion_path = candidate.model_path or ""
     meta = load_rl_meta(champion_path)
     model_name = f"{family}_retrain_{int(now.timestamp())}"
@@ -505,8 +537,9 @@ def _retrain_one(
     shadow = shadow_compare(
         champion_path,
         challenger_path,
-        symbol=family,
+        instrument_id=instrument_id,
         interval=config.interval,
+        candle_type=config.candle_type,
         reward_type=str(meta.get("reward_type") or "pnl"),
         svc=svc,
     )

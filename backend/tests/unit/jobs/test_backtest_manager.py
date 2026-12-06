@@ -48,14 +48,14 @@ def manager(monkeypatch):
 
 
 def test_submit_builds_picklable_spec_and_marks_queued(manager):
-    manager.submit(TASK_ID, "dual_ma", {"fast": 5}, {"symbols": ["BTC/USDT"], "interval": "1h"})
+    manager.submit(TASK_ID, "dual_ma", {"fast": 5}, {"instrument_ids": ["BTCUSDT.BINANCE"], "interval": "1h"})
 
     spec = manager._test_pool.specs[0]
     assert spec.kind == "backtest" and spec.job_id == TASK_ID
     assert spec.payload == {
         "strategy_name": "dual_ma",
         "strategy_params": {"fast": 5},
-        "backtest_config": {"symbols": ["BTC/USDT"], "interval": "1h"},
+        "backtest_config": {"instrument_ids": ["BTCUSDT.BINANCE"], "interval": "1h"},
     }
     assert manager._test_marks[0][:2] == (TASK_ID, "queued")
 

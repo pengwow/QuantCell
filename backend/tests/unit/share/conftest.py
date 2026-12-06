@@ -84,9 +84,9 @@ def sample_worker(db_session):
                 "timeframe": "1h",
                 "market_type": "spot",
                 "trading_mode": "paper",
-                "symbols_config": {
-                    "type": "symbols",
-                    "symbols": ["BTCUSDT", "ETHUSDT"],
+                "instruments_config": {
+                    "type": "instruments",
+                    "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
                 },
             }
         ),

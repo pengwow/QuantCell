@@ -24,6 +24,41 @@ class _FakePool:
         return spec.job_id
 
 
+def test_trial_forwards_futures_mode_to_backtest_loop(monkeypatch):
+    import jobs.hpo_trial_job as job
+
+    captured = {}
+
+    class _Provider:
+        def load_klines(self, symbol, interval, candle_type):
+            captured["data"] = (symbol, interval, candle_type)
+            return object()
+
+    class _Loop:
+        def __init__(self, initial_cash):
+            pass
+
+        def run(self, **kwargs):
+            captured["run"] = kwargs
+            from types import SimpleNamespace
+
+            return SimpleNamespace(total_pnl=1.0, equity_curve=[])
+
+    monkeypatch.setattr("backtest.data_provider.BacktestDataProvider", _Provider)
+    monkeypatch.setattr("backtest.backtest_loop.BacktestLoop", _Loop)
+    outcome = job.evaluate_trial_payload(
+        {
+            "params": {"fast": 5, "slow": 20},
+            "instrument_id": "BTCUSDT-PERP.BINANCE",
+            "interval": "1h",
+            "trading_mode": "futures",
+        }
+    )
+    assert outcome["value"] == 1.0
+    assert captured["data"] == ("BTCUSDT", "1h", "future")
+    assert captured["run"]["trading_mode"] == "futures"
+
+
 def test_pool_trial_executor_matches_serial_trials(monkeypatch):
     """固定 seed 下，进程池路径与串行路径 trials 逐值一致（Task 11.2）。"""
     from backtest.hpo_runner import HPORunner

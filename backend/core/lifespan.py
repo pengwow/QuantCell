@@ -242,7 +242,11 @@ async def lifespan(app: FastAPI):
     proxy_enabled = app.state.configs.get(f"exchange.{default_exchange}.proxy_enabled", "0")
     proxy_url = app.state.configs.get(f"exchange.{default_exchange}.proxy_url", "")
     proxy_username = app.state.configs.get(f"exchange.{default_exchange}.proxy_username", "")
-    proxy_password = app.state.configs.get(f"exchange.{default_exchange}.proxy_password", "")
+    # proxy_password 属敏感配置，load_system_configs 出口会掩码为空串；
+    # 启动代理需要真值，直接读库（同 key 命中敏感模式，与标记无关）
+    from settings.models import SystemConfigBusiness as _SysConfig
+
+    proxy_password = _SysConfig.get(f"exchange.{default_exchange}.proxy_password") or ""
 
     # 如果带前缀的配置不存在，尝试读取旧格式（向后兼容）
     if not proxy_enabled or proxy_enabled == "0":
@@ -252,7 +256,7 @@ async def lifespan(app: FastAPI):
     if not proxy_username:
         proxy_username = app.state.configs.get("proxy_username", "")
     if not proxy_password:
-        proxy_password = app.state.configs.get("proxy_password", "")
+        proxy_password = _SysConfig.get("proxy_password") or ""
 
     logger.info(f"交易所 {default_exchange} 代理配置: enabled={proxy_enabled}, url={proxy_url}")
 

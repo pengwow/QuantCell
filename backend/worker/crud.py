@@ -208,9 +208,33 @@ def update_worker(db: Session, worker_id: int, worker_data: schemas.WorkerUpdate
                 if json_field == "trading_config":
                     # trading_config 走双写收敛点（Phase A）：K线周期在 interval/timeframe 两键同步
                     worker.set_trading_config_dict(value)
+                    # 仅对明确 instruments 列表做级联清理；pool 的 IDs 要等展开后
+                    # 才知道，不能把暂时未命中的合法覆盖清空。
+                    instruments_section = value.get("instruments_config") or {}
+                    if instruments_section.get("type", "instruments") == "instruments":
+                        from instrument_ids import InstrumentId
+
+                        allowed_ids = {
+                            str(InstrumentId(item)) for item in instruments_section.get("instrument_ids") or []
+                        }
+                        merged_config = worker.get_config_dict()
+                        overrides = merged_config.get("strategy_params_by_instrument")
+                        if isinstance(overrides, dict):
+                            filtered = {}
+                            for key, params in overrides.items():
+                                try:
+                                    canonical_key = str(InstrumentId(key))
+                                except ValueError:
+                                    # 非法旧键留给启动校验报错，不在更新配置时静默删除。
+                                    filtered[key] = params
+                                    continue
+                                if canonical_key in allowed_ids:
+                                    filtered[key] = params
+                            merged_config["strategy_params_by_instrument"] = filtered
+                            worker.config = json.dumps(merged_config)
                 else:
                     # config 合并写（D5）：编辑弹窗只提交部分 config 键（如 initial_capital），
-                    # 整体替换会清掉创建时写入的 strategy_params / strategy_params_by_symbol
+                    # 整体替换会清掉创建时写入的 strategy_params / strategy_params_by_instrument
                     merged_config = worker.get_config_dict()
                     merged_config.update(value or {})
                     setattr(worker, json_field, json.dumps(merged_config))
@@ -258,9 +282,9 @@ def update_worker_config(db: Session, worker_id: int, config: dict[str, Any]) ->
     return worker
 
 
-def _pending_plans_entry(symbol: str) -> dict:
-    """价格计划 pending 占位条目（未固化标的也落 config，详情页 chips 才有完整标的表）"""
-    return {"symbol": symbol, "state": "pending"}
+def _pending_plans_entry(instrument_id: str) -> dict:
+    """价格计划 pending 占位条目（未固化标的也落 config，详情页 chips 才有完整标的表）。"""
+    return {"instrument_id": instrument_id, "state": "pending"}
 
 
 def save_worker_price_plans(worker_id: str | int, plans: dict[str, dict | None]) -> bool:
@@ -283,7 +307,10 @@ def save_worker_price_plans(worker_id: str | int, plans: dict[str, dict | None])
         if not worker:
             return False
         current_config = worker.get_config_dict()
-        plans_out = {sym: (entry if entry is not None else _pending_plans_entry(sym)) for sym, entry in plans.items()}
+        plans_out = {
+            instrument_id: (entry if entry is not None else _pending_plans_entry(instrument_id))
+            for instrument_id, entry in plans.items()
+        }
         current_config["price_plan"] = {"version": 2, "plans": plans_out}
         db.query(Worker).filter(Worker.id == wid).update(
             {
@@ -296,14 +323,14 @@ def save_worker_price_plans(worker_id: str | int, plans: dict[str, dict | None])
         return True
 
 
-def get_worker_price_plan(worker_id: str | int, symbol: str | None = None) -> tuple[dict | None, list[dict]]:
-    """读取价格计划固化快照（兼容 v1 单份旧结构，spec §3）。
+def get_worker_price_plan(worker_id: str | int, instrument_id: str | None = None) -> tuple[dict | None, list[dict]]:
+    """读取价格计划固化快照。
 
     Returns:
-        (entry, symbols_states)：
-        - entry: 请求标的的固化条目 {symbol, state, ref_price, plan, fixed_at}；
-          worker 不存在或从未固化 → None；请求标的为 pending → {"symbol", "state"}
-        - symbols_states: [{"symbol", "state"}] 按存储顺序；v1 → [首标的那份]
+        (entry, instrument_states)：
+        - entry: 请求标的的固化条目 {instrument_id, state, ref_price, plan, fixed_at}；
+          worker 不存在或从未固化 → None；请求标的为 pending → {"instrument_id", "state"}
+        - instrument_states: [{"instrument_id", "state"}] 按存储顺序
     """
     try:
         wid = int(worker_id)
@@ -317,24 +344,33 @@ def get_worker_price_plan(worker_id: str | int, symbol: str | None = None) -> tu
         if not isinstance(raw, dict) or not raw:
             return None, []
 
-        if "plans" in raw:  # v2：按标的多份
-            plan_map: dict[str, dict] = raw["plans"]
-        else:  # v1：单份旧结构（无 symbol 字段），对齐 v2 读取口径时补齐
-            first = raw.get("symbol") or (worker.get_symbols() or [None])[0]
-            if not first:
+        if "plans" not in raw:
+            # v1 只有一份计划，没有 instrument_id；worker 自身的交易所和市场类型
+            # 足以确定性转换首标的，不需要用户重新录入，也不能默认 BINANCE。
+            instrument_ids = worker.get_instrument_ids()
+            if not instrument_ids:
                 return None, []
-            plan_map = {first: {"symbol": first, **raw}}
+            legacy_id = str(instrument_ids[0])
+            legacy_entry = dict(raw)
+            legacy_entry["instrument_id"] = legacy_id
+            plan_map = {legacy_id: legacy_entry}
+        else:
+            plan_map = raw["plans"]
         if not plan_map:
             return None, []
 
-        symbols_states = [
-            {"symbol": k, "state": v.get("state", "fixed" if v.get("plan") else "pending")} for k, v in plan_map.items()
+        instrument_states = [
+            {
+                "instrument_id": instrument_id,
+                "state": value.get("state", "fixed" if value.get("plan") else "pending"),
+            }
+            for instrument_id, value in plan_map.items()
         ]
-        target = symbol or next(iter(plan_map))
+        target = instrument_id or next(iter(plan_map))
         entry = plan_map.get(target)
         if entry is None:
             entry = _pending_plans_entry(target)
-        return entry, symbols_states
+        return entry, instrument_states
 
 
 def delete_worker(db: Session, worker_id: int) -> bool:
@@ -639,25 +675,42 @@ def update_worker_parameters(db: Session, worker_id: int, parameters: dict[str, 
 
 
 def get_worker_param_overrides(db: Session, worker_id: int) -> dict[str, dict[str, Any]]:
-    """读取按标的参数覆盖（config.strategy_params_by_symbol，spec §3.3）。"""
+    """读取按完整 instrument_id 的参数覆盖。"""
     worker = db.query(Worker).filter(Worker.id == worker_id).first()
     if worker is None:
         return {}
-    return (worker.get_config_dict() or {}).get("strategy_params_by_symbol") or {}
+    return (worker.get_config_dict() or {}).get("strategy_params_by_instrument") or {}
 
 
 def update_worker_param_overrides(db: Session, worker_id: int, overrides: dict[str, dict[str, Any]]) -> None:
-    """整体替换按标的参数覆盖（PUT 语义）。键统一过 expand_symbol 规范化。"""
+    """整体替换按标的参数覆盖（PUT 语义）；键必须是完整 SYMBOL.VENUE。"""
     # 函数内 import：worker 包与 strategy 包循环依赖（与 create_worker 同款注释）
-    from strategy.param_resolver import normalize_symbol_key
+    from strategy.param_resolver import normalize_instrument_id_key
+
+    from .exceptions import WorkerOperationException
 
     worker = db.query(Worker).filter(Worker.id == worker_id).first()
     if not worker:
         return
-    current = worker.get_config_dict()
-    current["strategy_params_by_symbol"] = {
-        normalize_symbol_key(sym): dict(ov) for sym, ov in (overrides or {}).items()
+    normalized = {
+        normalize_instrument_id_key(instrument_id): dict(values) for instrument_id, values in (overrides or {}).items()
     }
+    allowed = set(worker.get_instrument_ids())
+    unknown = set(normalized) - allowed
+    if normalized and not allowed:
+        raise WorkerOperationException(
+            "更新参数覆盖",
+            worker_id,
+            "worker 尚未展开 instrument_ids（可能为自选组）；请先保存明确标的后再配置参数覆盖",
+        )
+    if unknown:
+        raise WorkerOperationException(
+            "更新参数覆盖",
+            worker_id,
+            f"参数覆盖标的 {sorted(unknown)} 不属于当前 worker 标的 {sorted(allowed)}",
+        )
+    current = worker.get_config_dict()
+    current["strategy_params_by_instrument"] = normalized
     db.query(Worker).filter(Worker.id == worker_id).update(
         {
             "config": json.dumps(current),
@@ -674,7 +727,7 @@ def update_worker_param_overrides(db: Session, worker_id: int, overrides: dict[s
 def get_worker_trades(
     db: Session,
     worker_id: int,
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
     skip: int = 0,
@@ -683,8 +736,8 @@ def get_worker_trades(
     """获取Worker交易记录"""
     query = db.query(WorkerTrade).filter(WorkerTrade.worker_id == worker_id)
 
-    if symbol:
-        query = query.filter(WorkerTrade.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerTrade.instrument_id == instrument_id)
     if start_time:
         query = query.filter(WorkerTrade.created_at >= start_time)
     if end_time:
@@ -750,7 +803,7 @@ def create_trade_if_not_exists(db: Session, trade_data: dict) -> WorkerTrade | N
                 client_order_id=trade_data["client_order_id"],
                 venue_order_id=trade_data.get("venue_order_id"),
                 venue_trade_id=trade_data["fill_id"],
-                symbol=trade_data["symbol"],
+                instrument_id=trade_data["instrument_id"],
                 side=trade_data["side"],
                 quantity=trade_data["quantity"],
                 price=trade_data.get("price"),
@@ -787,7 +840,7 @@ def upsert_order_filled_from_fill(
     db: Session,
     worker_id: int,
     client_order_id: str,
-    symbol: str,
+    instrument_id: str,
     side: str,
     order_type: str,
     quantity: float,
@@ -813,7 +866,7 @@ def upsert_order_filled_from_fill(
             client_order_id=client_order_id,
             venue_order_id=venue_order_id,
             worker_id=worker_id,
-            symbol=symbol,
+            instrument_id=instrument_id,
             side=normalize_side(side),
             order_type=order_type.upper(),
             quantity=quantity,
@@ -900,13 +953,13 @@ def derive_positions_from_trades(db: Session, worker_id: int) -> list[dict]:
     if not fills:
         return []
 
-    # 按 symbol 聚合净持仓：buy 为多头增量、sell 为空头增量
-    rows_by_symbol: dict[str, list[WorkerTrade]] = {}
+    # 按 instrument_id 聚合净持仓：buy 为多头增量、sell 为空头增量
+    rows_by_instrument: dict[str, list[WorkerTrade]] = {}
     for fill in fills:
-        rows_by_symbol.setdefault(fill.symbol, []).append(fill)
+        rows_by_instrument.setdefault(fill.instrument_id, []).append(fill)
 
     derived: list[dict] = []
-    for symbol, rows in rows_by_symbol.items():
+    for instrument_id, rows in rows_by_instrument.items():
         net = sum(r.quantity if normalize_side(r.side) == "buy" else -r.quantity for r in rows)
         if net == 0:
             continue  # 净额归零 = 该 symbol 已无持仓（部分平仓后的残余互相抵消）
@@ -925,8 +978,8 @@ def derive_positions_from_trades(db: Session, worker_id: int) -> list[dict]:
             {
                 "id": None,
                 "worker_id": worker_id,
-                "position_id": f"derived:{worker_id}:{symbol}",
-                "symbol": symbol,
+                "position_id": f"derived:{worker_id}:{instrument_id}",
+                "instrument_id": instrument_id,
                 # 派生持仓是推导值，此处推导合法（铁律2 只约束声明字段）
                 "position_side": "long" if net > 0 else "short",
                 # deprecated 响应别名：老前端消费方分批切换，与 position_side 恒同值
@@ -954,14 +1007,14 @@ def derive_positions_from_trades(db: Session, worker_id: int) -> list[dict]:
 def get_all_worker_trades(
     db: Session,
     worker_id: int,
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     side: str | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
 ) -> list[WorkerTrade]:
     query = db.query(WorkerTrade).filter(WorkerTrade.worker_id == worker_id)
-    if symbol:
-        query = query.filter(WorkerTrade.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerTrade.instrument_id == instrument_id)
     if side:
         query = query.filter(WorkerTrade.side == normalize_side(side))  # 大小写不敏感筛选
     if start_time:
@@ -1164,7 +1217,7 @@ def get_worker_orders_paginated(
     db: Session,
     worker_id: int,
     status: str | None = None,
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     side: str | None = None,
     order_type: str | None = None,
     start_time: datetime | None = None,
@@ -1182,8 +1235,8 @@ def get_worker_orders_paginated(
     if exclude_open:
         # 「历史委托」语义：OPEN 挂单是进行时，归当前委托页签，不进历史
         query = query.filter(WorkerOrder.status != "OPEN")
-    if symbol:
-        query = query.filter(WorkerOrder.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerOrder.instrument_id == instrument_id)
     if side:
         query = query.filter(WorkerOrder.side == normalize_side(side))  # 大小写不敏感筛选
     if order_type:
@@ -1206,15 +1259,15 @@ def get_worker_positions_filtered(
     db: Session,
     worker_id: int,
     status: str | None = "OPEN",
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     side: str | None = None,
 ) -> list[dict]:
     query = db.query(WorkerPosition).filter(WorkerPosition.worker_id == worker_id)
 
     if status:
         query = query.filter(WorkerPosition.status == status)
-    if symbol:
-        query = query.filter(WorkerPosition.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerPosition.instrument_id == instrument_id)
     if side:
         # positions 的 "side" 参数语义=持仓方向（long/short/both），与 buy/sell 不同值域
         query = query.filter(WorkerPosition.position_side == normalize_position_side(side))
@@ -1310,7 +1363,7 @@ def get_trading_summary_optimized(
 def get_worker_trades_paginated(
     db: Session,
     worker_id: int,
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     side: str | None = None,
     order_type: str | None = None,
     pnl_status: str | None = None,
@@ -1323,8 +1376,8 @@ def get_worker_trades_paginated(
 ) -> tuple[list[WorkerTrade], int]:
     query = db.query(WorkerTrade).filter(WorkerTrade.worker_id == worker_id)
 
-    if symbol:
-        query = query.filter(WorkerTrade.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerTrade.instrument_id == instrument_id)
     if side:
         query = query.filter(WorkerTrade.side == normalize_side(side))  # 大小写不敏感筛选
     if order_type:
@@ -1409,7 +1462,7 @@ def _build_group_item(group_key: str, group_rows: list[WorkerTrade]) -> dict:
 
     return {
         "trade_id": group_key,
-        "symbol": first.symbol,
+        "instrument_id": first.instrument_id,
         "timestamp": _ts(first_dt),
         "formatted_time": first_dt.strftime("%Y-%m-%d %H:%M:%S") if first_dt else "",
         "entry_time": _iso(first_dt),
@@ -1433,7 +1486,7 @@ def _build_group_item(group_key: str, group_rows: list[WorkerTrade]) -> dict:
 def get_worker_trades_grouped(
     db: Session,
     worker_id: int,
-    symbol: str | None = None,
+    instrument_id: str | None = None,
     direction: str | None = None,
     start_time: datetime | None = None,
     end_time: datetime | None = None,
@@ -1448,8 +1501,8 @@ def get_worker_trades_grouped(
     天花板是单 worker 数十万行时需改 SQL group-by 分页，升级路径明确。
     """
     query = db.query(WorkerTrade).filter(WorkerTrade.worker_id == worker_id)
-    if symbol:
-        query = query.filter(WorkerTrade.symbol == symbol)
+    if instrument_id:
+        query = query.filter(WorkerTrade.instrument_id == instrument_id)
     rows = query.all()
     if not rows:
         return [], 0

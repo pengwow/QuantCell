@@ -43,8 +43,9 @@ import RiskControlForm, {
   type RiskFormValues,
 } from './RiskControlForm';
 import type { StrategyInfo, StrategyParameter, TradingConfig, UpdateWorkerRequest, Worker as WorkerModel } from '../../types/worker';
-import SymbolParamOverrides from '../strategyParams/SymbolParamOverrides';
+import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides';
 import SymbolSelect from '@/components/SymbolSelect';
+import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
 const { TextArea } = Input;
@@ -163,12 +164,20 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
   // 策略参数
   const [strategyParams, setStrategyParams] = useState<StrategyParameter[]>([]);
   const [loadingParams, setLoadingParams] = useState(false);
+  // 覆盖映射未成功回填前禁止保存，避免慢 GET 未返回时用空对象整体 PUT 清空旧值。
+  const [paramOverridesReady, setParamOverridesReady] = useState(false);
+  // 只允许最新一次 worker 参数请求回填，防止 A 的慢响应污染 B。
+  const paramsRequestRef = useRef(0);
+  const initTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // 按标的参数覆盖（spec 2026-11-28）：{symbol: {param: value}}，编辑保存走 param-overrides 端点
-  const [paramsBySymbol, setParamsBySymbol] = useState<Record<string, Record<string, unknown>>>({});
-  // 覆盖入口标的列表：与创建弹窗同口径，取表单实时选中的标的（大写去重）
-  const watchedSymbols = Form.useWatch('symbol', form) as string[] | undefined;
-  const symbols = Array.from(new Set((watchedSymbols ?? []).map((s) => s.toUpperCase())));
+  // 按完整 instrument_id 覆盖参数，编辑保存走 param-overrides 端点。
+  const [paramsByInstrument, setParamsByInstrument] = useState<
+    Record<InstrumentId, Record<string, unknown>>
+  >({});
+  const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
+  const instrumentIds = Array.from(new Set(watchedInstrumentIds ?? []));
+  const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
+  const watchedMarketType = Form.useWatch('market_type', form) as string | undefined;
   // 公共参数表单当前值：覆盖 Popover 里 string/json 占位显示「继承自公共值」
   const watchedAll = Form.useWatch([], form) as Record<string, unknown> | undefined;
   const baseValues = useMemo(() => {
@@ -184,16 +193,25 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
 
   // 获取所有数据
   useEffect(() => {
+    // worker/visible 变化时先作废旧初始化与在途参数请求，防止 A 的定时器晚到后污染 B。
+    if (initTimerRef.current) clearTimeout(initTimerRef.current);
+    paramsRequestRef.current += 1;
+    setParamOverridesReady(false);
     if (visible && worker) {
       fetchStrategies();
       fetchExchanges();
       fetchRiskControl();
 
-      // 设置表单初始值
-      setTimeout(() => {
+      const workerId = worker.id;
+      // 设置表单初始值；回调执行前再次核对 worker，闭包不能覆盖新打开的实例。
+      initTimerRef.current = setTimeout(() => {
+        if (worker?.id !== workerId) return;
         setFormValuesFromWorker();
       }, 500); // 延迟以确保策略列表已加载
     }
+    return () => {
+      if (initTimerRef.current) clearTimeout(initTimerRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
   }, [visible, worker]);
 
@@ -332,7 +350,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       typeof worker.trading_config === 'string'
         ? JSON.parse(worker.trading_config || '{}')
         : (worker.trading_config || {});
-    const symbolsConfig = tradingConfig.symbols_config;
+    const instrumentsConfig = tradingConfig.instruments_config;
 
     const config: Record<string, unknown> =
       typeof worker.config === 'string'
@@ -346,8 +364,9 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       name: worker.name,
       description: worker.description,
       strategy_id: currentStrategyId,
-      exchange: tradingConfig.exchange || 'binance',
-      symbol: symbolsConfig?.symbols ?? [],
+      // 旧 symbols_config 不做别名兼容；缺失新字段时要求重新选择标的。
+      exchange: tradingConfig.exchange,
+      instrumentIds: instrumentsConfig?.instrument_ids ?? [],
       interval: tradingConfig.interval || '1h',
       market_type: tradingConfig.market_type || 'futures',
       trading_mode: tradingConfig.trading_mode || 'paper',
@@ -401,20 +420,23 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
   const fetchStrategyParams = async (workerId: number) => {
     if (!workerId) {
       setStrategyParams([]);
+      setParamOverridesReady(true);
       return;
     }
 
+    const requestId = ++paramsRequestRef.current;
+    setParamOverridesReady(false);
     setLoadingParams(true);
     try {
       const params = await getStrategyParameters(workerId);
+      if (requestId !== paramsRequestRef.current) return;
       setStrategyParams(params);
 
-      // 拉取按标的覆盖并回填（编辑态：覆盖项经 SymbolParamOverrides 渲染）
-      getWorkerParamOverrides(workerId)
-        .then(setParamsBySymbol)
-        .catch((error) => {
-          console.error('获取按标的参数覆盖失败:', error);
-        });
+      // 必须等待覆盖回填完成后再允许保存，否则慢请求与整体 PUT 存在清空竞态。
+      const overrides = await getWorkerParamOverrides(workerId);
+      if (requestId !== paramsRequestRef.current) return;
+      setParamsByInstrument(overrides);
+      setParamOverridesReady(true);
 
       // 将参数默认值设置到表单中
       const paramsFormValue: Record<string, unknown> = {};
@@ -429,10 +451,12 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       });
       form.setFieldsValue(paramsFormValue);
     } catch (error) {
-      console.error('获取策略参数失败:', error);
+      if (requestId !== paramsRequestRef.current) return;
+      console.error('获取策略参数或按标的覆盖失败:', error);
       setStrategyParams([]);
+      setParamOverridesReady(false);
     } finally {
-      setLoadingParams(false);
+      if (requestId === paramsRequestRef.current) setLoadingParams(false);
     }
   };
 
@@ -483,15 +507,20 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
   // 处理表单提交
   const handleSubmit = async () => {
     if (!worker) return;
+    if (!paramOverridesReady) {
+      message.warning('标的参数覆盖尚未加载成功，请关闭后重试，避免误清空已有配置');
+      return;
+    }
 
     try {
       const values = await form.validateFields();
       setLoading(true);
 
-      // 自选组已由 SymbolSelect 在选择时展开成组内标的；统一大写后提交
-      const selectedValues: string[] = values.symbol || [];
-      const symbols = Array.from(new Set(selectedValues.map((s) => s.toUpperCase())));
-      if (symbols.length === 0) {
+      // 自选组已展开为完整 instrument_id；旧 raw symbol 不会在本地补 venue。
+      const instrumentIds = Array.from(new Set(
+        (values.instrumentIds as InstrumentId[] | undefined) ?? [],
+      ));
+      if (instrumentIds.length === 0) {
         message.error(t('worker_select_valid_trading_target'));
         return;
       }
@@ -548,7 +577,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
         trading_config: {
           exchange: values.exchange,
-          symbols_config: { type: 'symbols', symbols },
+          instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
           interval: values.interval,
           market_type: values.market_type,
           trading_mode: values.trading_mode,
@@ -566,18 +595,20 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         if (Object.keys(parameters).length > 0) {
           await updateStrategyParameters(worker.id, { parameters });
         }
-        // 按标的覆盖整体替换（留空=继承；与创建弹窗同口径的逐标的空值过滤）
-        const cleanedBySymbol = Object.fromEntries(
-          Object.entries(paramsBySymbol)
-            .map(([sym, raw]) => [
-              sym,
+        // 按完整 instrument_id 覆盖整体替换；空值继承公共参数。
+        const selectedInstrumentIds = new Set(instrumentIds);
+        const cleanedByInstrument = Object.fromEntries(
+          Object.entries(paramsByInstrument)
+            // 缩小标的列表时同步丢弃已移除品种的覆盖，否则整体 PUT 会被后端拒绝，
+            // 且清空最后一项时也必须提交 {}，不能跳过更新。
+            .filter(([instrumentId]) => selectedInstrumentIds.has(instrumentId))
+            .map(([instrumentId, raw]) => [
+              instrumentId,
               Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== '' && v !== null && v !== undefined)),
             ] as const)
-            .filter(([, ov]) => Object.keys(ov as Record<string, unknown>).length > 0),
+            .filter(([, overrides]) => Object.keys(overrides as Record<string, unknown>).length > 0),
         );
-        if (Object.keys(cleanedBySymbol).length) {
-          await updateWorkerParamOverrides(worker.id, cleanedBySymbol);
-        }
+        await updateWorkerParamOverrides(worker.id, cleanedByInstrument);
         // 人工风控：仅在用户改动过风控字段时提交；live 运行中需逐项确认后再应用（PUT 不阻断主流程）
         const riskValues = form.getFieldsValue([...RISK_FORM_FIELDS]) as Partial<RiskFormValues>;
         if (!sameRiskValues(riskValues, riskSnapshotRef.current)) {
@@ -611,9 +642,12 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
 
   // 处理取消
   const handleCancel = () => {
+    // 关闭后让仍在途的 A worker 请求失效，避免下次打开时旧响应回填。
+    paramsRequestRef.current += 1;
+    setParamOverridesReady(false);
     form.resetFields();
     setStrategyParams([]);
-    setParamsBySymbol({});
+    setParamsByInstrument({});
     onCancel();
   };
 
@@ -637,7 +671,8 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
           <Button
             type="primary"
             onClick={handleSubmit}
-            loading={loading}
+            loading={loading || loadingParams}
+            disabled={!paramOverridesReady}
             icon={<EditOutlined />}
           >
             {t('save')}
@@ -764,6 +799,10 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
                 placeholder={t('worker_select_exchange')}
                 loading={loadingExchanges}
                 showSearch
+                onChange={() => {
+                  form.setFieldValue('instrumentIds', []);
+                  setParamsByInstrument({});
+                }}
               >
                 {exchanges.map((exchange) => (
                   <Option key={exchange.value} value={exchange.value}>
@@ -775,7 +814,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
           </Col>
           <Col span={12}>
             <Form.Item
-              name="symbol"
+              name="instrumentIds"
               label={
                 <Space>
                   {t('trading_target')}
@@ -790,6 +829,14 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
                 mode="multiple"
                 placeholder={t('select_trading_target')}
                 notFoundContent={t('no_trading_target')}
+                query={watchedExchange ? {
+                  exchange: watchedExchange,
+                  type: watchedMarketType === 'futures' ? 'future' : 'spot',
+                } : undefined}
+                instrumentMode={{
+                  exchange: watchedExchange,
+                  marketType: watchedMarketType,
+                }}
               />
             </Form.Item>
           </Col>
@@ -817,7 +864,13 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
               label={t('market_type')}
               rules={[{ required: true, message: t('worker_please_select_market_type') }]}
             >
-              <Select placeholder={t('worker_select_market_type')}>
+              <Select
+                placeholder={t('worker_select_market_type')}
+                onChange={() => {
+                  form.setFieldValue('instrumentIds', []);
+                  setParamsByInstrument({});
+                }}
+              >
                 {MARKET_TYPES.map((type) => (
                   <Option key={type.value} value={type.value}>
                     {t(type.label)}
@@ -901,7 +954,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
                   ))}
                 </Row>
                 {/* 按标的参数覆盖入口（spec 2026-11-28）：保存走 param-overrides 端点 */}
-                <SymbolParamOverrides
+                <InstrumentParamOverrides
                   schema={strategyParams.map((p) => ({
                     name: p.param_name,
                     type: p.param_type,
@@ -909,9 +962,9 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
                     description: p.description ?? '',
                     required: !!p.required,
                   }))}
-                  symbols={symbols}
-                  value={paramsBySymbol}
-                  onChange={setParamsBySymbol}
+                  instrumentIds={instrumentIds}
+                  value={paramsByInstrument}
+                  onChange={setParamsByInstrument}
                   baseValues={baseValues}
                 />
               </Flex>

@@ -106,6 +106,13 @@ def _make_rust_runner(
     )
 
 
+def _margin_value(item: Any, key: str, default: Any = None) -> Any:
+    """读取保证金配置，兼容 Pydantic 对象和任务 JSON dict。"""
+    if isinstance(item, dict):
+        return item.get(key, default)
+    return getattr(item, key, default)
+
+
 def adapter_feature_frame(df: pd.DataFrame) -> pd.DataFrame | None:
     """从适配器输出的 `feature_*` 列派生逐 bar 特征帧（供策略 ctx.features 消费）。
 
@@ -154,7 +161,7 @@ class EventDrivenBacktestService:
         results = service.run_backtest(
             strategy_name="sma_crossover",
             strategy_params={"fast_period": 10},
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             timeframes=["1h"],
             engine_config={"initial_capital": 100000}
         )
@@ -169,19 +176,114 @@ class EventDrivenBacktestService:
         """
         self.provider = data_provider
 
+    @staticmethod
+    def _build_raw_instrument_map(instrument_ids: list[str]) -> dict[str, str]:
+        """构造 ``normalize_symbol(raw) -> instrument_id`` 的唯一映射。
+
+        本地 K 线和多数因子适配器只有 raw symbol，且没有 venue / instrument_class
+        维度。两个完整 ID 若归一化后共用 raw（例如不同交易所，或现货与永续），
+        当前数据层无法证明它们来自不同文件，必须显式拒绝而不是静默共用数据。
+        """
+        from instrument_ids import raw_instrument_map
+
+        return raw_instrument_map(instrument_ids)
+
+    @staticmethod
+    def _resolve_loaded_instrument(
+        data_key: str,
+        timeframes: list[str],
+        raw_to_instrument: dict[str, str],
+    ) -> tuple[str, str]:
+        """从 provider 的 ``{raw_symbol}_{timeframe}`` 键还原完整 ID。
+
+        raw 自身可能含 ``_``（如 BTC_USDT），因此不能直接 rsplit 后把左半段与
+        紧缩 raw 比较；只按本次请求的 timeframe 精确去后缀，再用 normalize_symbol
+        统一分隔符。无法唯一识别时明确报错，不做包含匹配或首标的 fallback。
+        """
+        from vocab import normalize_symbol
+
+        matched: set[str] = set()
+        for timeframe in timeframes:
+            suffix = f"_{timeframe}"
+            if data_key.endswith(suffix) and len(data_key) > len(suffix):
+                raw_part = data_key[: -len(suffix)]
+                instrument_id = raw_to_instrument.get(normalize_symbol(raw_part))
+                if instrument_id is not None:
+                    matched.add(instrument_id)
+        if len(matched) == 1:
+            from instrument_ids import to_raw_symbol
+
+            instrument_id = next(iter(matched))
+            return instrument_id, to_raw_symbol(instrument_id)
+        if len(matched) > 1:
+            raise ValueError(f"数据键无法唯一映射 instrument_id: {data_key}")
+        raise ValueError(f"无法从数据键识别请求标的: {data_key}（timeframes={timeframes}）")
+
+    @staticmethod
+    def _engine_instrument_key(instrument_id: str) -> str:
+        """完整 ID → 当前 axon 加密 Instrument 的 BASE/QUOTE 键。
+
+        这是引擎规格/状态映射的唯一转换点；待 axon 接受完整 instrument_id 后，
+        只需收敛此函数及事件行解析，不改变 API、结果和报告键。
+        """
+        from instrument_ids import engine_instrument_key
+
+        return engine_instrument_key(instrument_id)
+
+    def _engine_to_instrument_map(self, instrument_ids: list[str]) -> dict[str, str]:
+        return {self._engine_instrument_key(value): value for value in instrument_ids}
+
+    @staticmethod
+    def _instrument_id_from_engine_value(value: Any, engine_to_instrument: dict[str, str]) -> str | None:
+        """把 axon 旧版结构化 Instrument / 新版 instrument_id 精确还原为完整 ID。"""
+        if value is None:
+            return None
+        candidate: Any = value
+        if isinstance(value, dict):
+            explicit = value.get("instrument_id")
+            if explicit:
+                text = str(explicit)
+                if text in engine_to_instrument.values():
+                    return text
+                candidate = value.get("symbol") or explicit
+            elif value.get("base") and value.get("quote"):
+                candidate = f"{value['base']}/{value['quote']}"
+            else:
+                return None
+        elif isinstance(value, (list, tuple)):
+            # 旧 PyO3 Instrument 序列形如 [kind, base, quote, ...]；只按固定位置取，
+            # 不做字符串包含匹配。新版若只返回单元素 ID，也走标量分支。
+            if len(value) >= 3 and all(isinstance(part, str) for part in value[1:3]):
+                candidate = f"{value[1]}/{value[2]}"
+            elif len(value) == 1:
+                candidate = value[0]
+            else:
+                return None
+
+        text = str(candidate)
+        # 新版 axon / 已规范化结果可能直接给完整 instrument_id。
+        if text in engine_to_instrument.values():
+            return text
+        if text in engine_to_instrument:
+            return engine_to_instrument[text]
+        # 兼容 BTCUSDT / BTC_USDT 等旧序列化形式，但仍只在本次显式映射表中查找。
+        from vocab import expand_symbol
+
+        return engine_to_instrument.get(expand_symbol(text))
+
     def run_backtest(
         self,
         strategy_name: str,
         strategy_params: dict[str, Any],
-        symbols: list[str],
+        instrument_ids: list[str],
         timeframes: list[str],
         engine_config: dict | None = None,
-        strategy_params_by_symbol: dict[str, dict[str, Any]] | None = None,
+        strategy_params_by_instrument: dict[str, dict[str, Any]] | None = None,
         show_progress: bool = False,
         data_type: str = "kline",
         market: str = "spot",
         factor_names: list[str] | None = None,
-        on_symbol_progress: SymbolProgressCallback | None = None,
+        on_instrument_progress: SymbolProgressCallback | None = None,
         on_bar_progress: callable | None = None,
         stop_event: threading.Event | None = None,
         task_id: Any = None,
@@ -192,18 +294,17 @@ class EventDrivenBacktestService:
         Args:
             strategy_name: 策略名称
             strategy_params: 策略参数
-            symbols: 品种列表
+            instrument_ids: 完整统一标的 ID 列表（SYMBOL.VENUE）
             timeframes: 时间周期列表
             engine_config: 引擎配置（可选），支持 trading_mode: "spot"/"futures"
-            strategy_params_by_symbol: 按标的参数覆盖（{symbol: {param: value}}），
-                逐标的与 strategy_params 合并后加载/运行（spec 2026-11-28 §5）；
-                None/空 = 行为与旧版一致（多品种共享同一份参数）
+            strategy_params_by_instrument: 按完整 instrument_id 覆盖参数，
+                逐标的与 strategy_params 合并后加载/运行；None/空 = 共享基础参数
             show_progress: 是否显示进度
             data_type: 数据类型 (kline/aggTrades/fundingRate/bookDepth 等)
             market: 市场类型 (spot/um/cm)
             factor_names: 参与回测的因子名称列表（可选）
-            on_symbol_progress: 逐品种进度回调，每个品种开跑前以
-                (已完成品种数, 品种总数, 当前品种) 触发（可选）
+            on_instrument_progress: 逐标的进度回调，每个标的开跑前以
+                (已完成标的数, 标的总数, 当前 instrument_id) 触发（可选）
             on_bar_progress: 逐 bar 进度回调，load_frames 先报 (0, total)，之后每帧
                 以 (已处理帧数, 总帧数) 触发一次，由 axon_quant kernel 内调用；
                 仅 runner=kernel 默认路径生效，legacy / python runner 无回调（可选）
@@ -261,36 +362,66 @@ class EventDrivenBacktestService:
             msg = "币本位合约暂不支持杠杆与保证金模拟，请改用 U 本位合约"
             raise ValueError(msg)
 
+        # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
+        # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
+        from instrument_ids import (
+            InstrumentId,
+            to_raw_symbol,
+            validate_instrument_ids_for_trading_mode,
+        )
+
+        normalized_instrument_ids = [str(InstrumentId(value)) for value in instrument_ids]
+        validate_instrument_ids_for_trading_mode(normalized_instrument_ids, trading_mode)
+        if len(set(normalized_instrument_ids)) != len(normalized_instrument_ids):
+            raise ValueError("instrument_ids 不能重复")
+        raw_to_instrument = self._build_raw_instrument_map(normalized_instrument_ids)
+        instrument_to_raw = {instrument_id: raw for raw, instrument_id in raw_to_instrument.items()}
+        raw_symbols = list(raw_to_instrument)
+
         # 每品种保证金规格（空 dict = 不启用）。启用即**全品种参与**：未配置的品种
         # 按 1x / cross 默认注入，否则全仓的 ΣMMR 会漏算品种，强平判定失真。
+        # margin_specs 对外以完整 ID 为键；build_margin_specs 内部集中转换为当前
+        # axon 引擎使用的 BASE/QUOTE 规格键，不能让引擎键泄漏回 API/报告。
         margin_specs: dict[str, dict] = {}
         if specs_cfg:
-            configured = {item["symbol"]: item for item in specs_cfg}
-            settings = [
-                (
-                    configured[sym]["symbol"],
-                    float(configured[sym]["leverage"]),
-                    configured[sym].get("margin_mode", "cross"),
-                )
-                if sym in configured
-                else (sym, 1.0, "cross")
-                for sym in symbols
-            ]
-            margin_specs = build_margin_specs(settings)
+            # 直接服务调用可能传 Pydantic 模型，路由/任务反序列化后则是 dict。
+            configured = {str(InstrumentId(_margin_value(item, "instrument_id"))): item for item in specs_cfg}
+            unknown = set(configured) - set(normalized_instrument_ids)
+            if unknown:
+                raise ValueError(f"margin_specs 中的标的不在回测列表内: {sorted(unknown)}")
+            settings = []
+            for instrument_id in normalized_instrument_ids:
+                item = configured.get(instrument_id)
+                raw = instrument_to_raw[instrument_id]
+                if item is None:
+                    settings.append((raw, 1.0, "cross"))
+                else:
+                    settings.append(
+                        (
+                            raw,
+                            float(_margin_value(item, "leverage")),
+                            _margin_value(item, "margin_mode", "cross"),
+                        )
+                    )
+            engine_margin_specs = build_margin_specs(settings)
+            for instrument_id in normalized_instrument_ids:
+                engine_key = self._engine_instrument_key(instrument_id)
+                if engine_key in engine_margin_specs:
+                    margin_specs[instrument_id] = engine_margin_specs[engine_key]
             if leverage != 1.0:
                 logger.warning(
                     "保证金已启用，全局 leverage 被每品种杠杆接管",
                     extra={"leverage": leverage},
                 )
 
-        # 1. 加载数据
-        # 无数据被剔除的品种：{品种名: 原因}。剔除本身是正确行为（空数据跑回测产出假结果），
-        # 但必须随结果透出，否则「选 2 个标的跑完只剩 1 个」用户无从知道原因
-        skipped_symbols: dict[str, str] = {}
+        # 1. 加载数据。数据层键是 raw symbol，结果层再通过 raw_to_instrument 还原。
+        # 无数据被剔除的品种：{instrument_id: 原因}。
+        skipped_instrument_ids: dict[str, str] = {}
+        loaded_data: dict[str, Any] = {}
         if data_type == "kline":
             # K线数据：使用原有加载逻辑
             data_dict, _ = self.provider.load_multiple(
-                symbols=symbols,
+                symbols=raw_symbols,
                 timeframes=timeframes,
                 candle_type=candle_type,
                 time_range=time_range,
@@ -298,36 +429,40 @@ class EventDrivenBacktestService:
                 show_progress=show_progress,
             )
             # 转换为统一格式
-            loaded_data: dict[str, Any] = {}
             for key, df in data_dict.items():
+                instrument_id, _ = self._resolve_loaded_instrument(key, timeframes, raw_to_instrument)
+                raw_symbol = to_raw_symbol(instrument_id)
                 # 时间范围内无数据的品种剔除：空 df 进回测会产出全 fallback 的假
                 # 结果（初始权益 100000 / 最终权益 0），污染详情页按品种视图
                 if df is None or df.empty:
-                    logger.warning(f"{key} 在配置时间范围内无数据，已跳过该品种")
-                    skipped_symbols[key.rsplit("_", 1)[0]] = "配置时间范围内无数据"
+                    logger.warning(f"{instrument_id} 在配置时间范围内无数据，已跳过该标的")
+                    skipped_instrument_ids[instrument_id] = "配置时间范围内无数据"
                     continue
                 loaded_data[key] = {
                     "data": df,
                     "features": None,
                     "feature_dataframe": None,
                     "data_type": "kline",
+                    "instrument_id": instrument_id,
+                    "raw_symbol": raw_symbol,
                 }
         else:
-            # 非K线数据：通过适配器加载
+            # 非K线数据：通过适配器加载；适配器只接受 raw symbol
             adapter_dict, _ = self.provider.load_multiple_data(
-                symbols=symbols,
+                symbols=raw_symbols,
                 timeframes=timeframes,
                 data_type=data_type,
                 market=market,
                 time_range=time_range,
                 show_progress=show_progress,
             )
-            loaded_data: dict[str, Any] = {}
             for key, result in adapter_dict.items():
+                instrument_id, _ = self._resolve_loaded_instrument(key, timeframes, raw_to_instrument)
+                raw_symbol = to_raw_symbol(instrument_id)
                 # 同 kline 分支：无数据品种剔除，避免空结果条目污染详情页
                 if result.data is None or result.data.empty:
-                    logger.warning(f"{key} 在配置时间范围内无数据，已跳过该品种")
-                    skipped_symbols[key.rsplit("_", 1)[0]] = "配置时间范围内无数据"
+                    logger.warning(f"{instrument_id} 在配置时间范围内无数据，已跳过该标的")
+                    skipped_instrument_ids[instrument_id] = "配置时间范围内无数据"
                     continue
                 loaded_data[key] = {
                     "data": result.data,
@@ -338,6 +473,8 @@ class EventDrivenBacktestService:
                     if result.features is not None and not result.features.empty
                     else adapter_feature_frame(result.data),
                     "data_type": data_type,
+                    "instrument_id": instrument_id,
+                    "raw_symbol": raw_symbol,
                 }
 
         if not loaded_data:
@@ -365,12 +502,12 @@ class EventDrivenBacktestService:
             rank_factor = (strategy_params or {}).get("factor_name") or factor_names[0]
             frames = build_feature_frames(
                 factor_names=factor_names,
-                symbols=symbols,
+                symbols=raw_symbols,
                 interval=timeframes[0],
                 candle_type=candle_type,
                 start=f_start,
                 end=f_end,
-                rank_factor=rank_factor if len(symbols) >= 2 else None,
+                rank_factor=rank_factor if len(raw_symbols) >= 2 else None,
             )
             feature_frames = frames
             attach_feature_frames(loaded_data, frames)
@@ -390,21 +527,20 @@ class EventDrivenBacktestService:
         # 函数内 import：与上方 StrategyLoaderService 同款循环依赖约定
         from strategy.param_resolver import resolve_strategy_params
 
-        by_symbol = strategy_params_by_symbol or {}
-
-        instrument_ids = [{"symbol": s, "venue": "BINANCE"} for s in symbols for _ in timeframes]
-        bar_types = list(timeframes) * len(symbols)
+        by_instrument = strategy_params_by_instrument or {}
+        bar_types = list(timeframes) * len(normalized_instrument_ids)
 
         # 单品种：一次加载（有该标的覆盖则合并进参数，无覆盖 = 旧行为不变）。
         # 多品种的加载延后到下方分支（共享资金池逐标的加载；独立资金池有覆盖
         # 才逐标的加载、无覆盖复用单一实例——回归守护）。此处不为多品种额外
         # 预加载，否则「多品种 + 覆盖」会多出一个无覆盖语义的冗余实例。
         strategy = None
-        if len(symbols) == 1:
+        if len(normalized_instrument_ids) == 1:
+            only_instrument_id = normalized_instrument_ids[0]
             strategy = StrategyLoaderService.load_strategy(
                 strategy_name=strategy_name,
-                strategy_params=resolve_strategy_params(strategy_params, by_symbol, symbols[0]),
-                instrument_ids=instrument_ids,
+                strategy_params=resolve_strategy_params(strategy_params, by_instrument, only_instrument_id),
+                instrument_ids=[only_instrument_id],
                 bar_types=bar_types,
                 # 回测不允许真实请求 LLM：mode='llm' 的策略在此被强制包成 ReplayProvider
                 run_mode="backtest",
@@ -413,8 +549,8 @@ class EventDrivenBacktestService:
                 msg = f"无法加载策略: {strategy_name}"
                 raise ValueError(msg)
 
-        # 多品种结果占位（单品种路径不赋值，保持 None）
-        per_symbol_results: dict[str, dict[str, Any]] | None = None
+        # 多标的结果占位（单标的路径不赋值，保持 None）
+        per_instrument_results: dict[str, dict[str, Any]] | None = None
 
         # 3. 执行回测 —— 唯一路径：BaseStrategy → BacktestLoop（ctx 注入 features/funding/account）
         loop = BacktestLoop(initial_cash=init_cash)
@@ -440,24 +576,24 @@ class EventDrivenBacktestService:
 
         _check_cancelled()
 
-        if len(symbols) == 1:
+        if len(normalized_instrument_ids) == 1:
             first_key = next(iter(loaded_data.keys()))
             entry = loaded_data[first_key]
             df = entry["data"]
-            parts = first_key.rsplit("_", 1)
-            symbol = parts[0] if len(parts) > 1 else first_key
-            if on_symbol_progress:
-                on_symbol_progress(0, 1, symbol)
+            instrument_id = entry["instrument_id"]
+            raw_symbol = entry["raw_symbol"]
+            if on_instrument_progress:
+                on_instrument_progress(0, 1, instrument_id)
             if use_rust_runner:
                 # Rust 原生编排：内核逐 bar 调策略，结果映射回同一契约
                 result = self._run_rust_single(
                     strategy=strategy,
                     df=df,
-                    symbol=symbol,
+                    instrument_id=instrument_id,
                     init_cash=init_cash,
                     force_liquidate=force_liquidate,
                     feature_dataframe=entry.get("feature_dataframe"),
-                    funding_df=self._load_funding(symbol, trading_mode, time_range),
+                    funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
                     futures=(trading_mode == "futures"),
                     settle=swap_settle,
                     contract_size=contract_size,
@@ -470,13 +606,13 @@ class EventDrivenBacktestService:
                 result = loop.run(
                     strategy=strategy,
                     data=df,
-                    symbol=symbol,
+                    instrument_id=instrument_id,
                     force_liquidate=force_liquidate,
                     features=entry.get("features"),
                     feature_dataframe=entry.get("feature_dataframe"),
                     data_type=entry.get("data_type", "kline"),
                     trading_mode=trading_mode,
-                    funding_df=self._load_funding(symbol, trading_mode, time_range),
+                    funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
                     settle=swap_settle,
                     contract_size=contract_size,
                 )
@@ -487,32 +623,31 @@ class EventDrivenBacktestService:
             # 组合共享资金池：所有品种的**策略实例**注册到**同一个** runner（单 engine、
             # 一笔 init_cash），总名义敞口受 init_cash × leverage 约束。与下面 else 的
             # 「各品种独立资金池」循环是两条互斥路径，后者逐字保持原样。
-            if on_symbol_progress:
-                # 共享模式是单次阻塞调用，无法逐品种上报（见设计文档「7. 进度上报」）
-                on_symbol_progress(0, 1, "组合共享资金池")
+            if on_instrument_progress:
+                # 共享模式是单次阻塞调用，无法逐标的上报（见设计文档「7. 进度上报」）
+                on_instrument_progress(0, 1, "组合共享资金池")
             _check_cancelled()
-            strategies_by_symbol: dict[str, Any] = {}
+            strategies_by_instrument: dict[str, Any] = {}
             entries_for_multi: dict[str, dict[str, Any]] = {}
-            for key, entry in loaded_data.items():
-                parts = key.rsplit("_", 1)
-                sym = parts[0] if len(parts) > 1 else key
-                # 每个品种一个独立策略实例：共享账户下策略内部的滚动状态必须按品种隔离，
-                # 否则两品种会互相污染彼此的指标窗口；参数按标的合并（D1 resolver 唯一出口）
-                sym_strategy = StrategyLoaderService.load_strategy(
+            for entry in loaded_data.values():
+                instrument_id = entry["instrument_id"]
+                # 每个标的一个独立策略实例：共享账户下策略内部的滚动状态必须隔离，
+                # 否则会互相污染指标窗口；参数按完整 ID 合并（resolver 唯一出口）。
+                instrument_strategy = StrategyLoaderService.load_strategy(
                     strategy_name=strategy_name,
-                    strategy_params=resolve_strategy_params(strategy_params, by_symbol, sym),
-                    instrument_ids=[{"symbol": sym, "venue": "BINANCE"}],
+                    strategy_params=resolve_strategy_params(strategy_params, by_instrument, instrument_id),
+                    instrument_ids=[instrument_id],
                     bar_types=[timeframes[0]] if timeframes else ["15m"],
                     # 与单品种路径一致：LLM 策略在回测中只读 replay
                     run_mode="backtest",
                 )
-                if sym_strategy is None:
-                    msg = f"无法加载策略: {strategy_name} ({sym})"
+                if instrument_strategy is None:
+                    msg = f"无法加载策略: {strategy_name} ({instrument_id})"
                     raise ValueError(msg)
-                strategies_by_symbol[sym] = sym_strategy
-                entries_for_multi[sym] = entry
-            multi_result, per_symbol_trades, per_symbol_fills = self._run_rust_multi(
-                strategies_by_symbol=strategies_by_symbol,
+                strategies_by_instrument[instrument_id] = instrument_strategy
+                entries_for_multi[instrument_id] = entry
+            multi_result, per_instrument_trades, per_instrument_fills = self._run_rust_multi(
+                strategies_by_instrument=strategies_by_instrument,
                 entries=entries_for_multi,
                 init_cash=init_cash,
                 # 保证金启用后由引擎按每品种档位做资金约束，shared 的敞口预算
@@ -530,52 +665,47 @@ class EventDrivenBacktestService:
                 on_bar_progress=on_bar_progress,
             )
             raw_results = multi_result
-            per_symbol_results = {}
-            for sym, entry in entries_for_multi.items():
-                # 各品种条目是同一共享账户的**拆分视图**：
-                # - 成交派生指标（盈亏、收益率、成交笔数、胜率…）按品种归因，
-                #   否则切换品种时详情页看到的是同一组聚合数字（各品种完全一样）；
+            per_instrument_results = {}
+            for instrument_id, entry in entries_for_multi.items():
+                # 各标的条目是同一共享账户的**拆分视图**：
+                # - 成交派生指标（盈亏、收益率、成交笔数、胜率…）按完整 ID 归因，
+                #   否则切换标的时详情页看到的是同一组聚合数字；
                 # - 账户级口径（初始/最终权益、权益峰值、夏普、回撤、手续费）属于整个
-                #   共享账户，无法按品种拆分 → 保持 agg 真值（前端在品种视角隐藏它们）
-                sym_result = dict(multi_result)
-                sym_trades = per_symbol_trades.get(sym, [])
-                sym_result["trades"] = sym_trades
-                sym_result["trade_count"] = len(sym_trades)
-                sym_result["fills"] = per_symbol_fills.get(sym, 0)
-                # 引擎 realized_pnl 可加：按品种汇总即该品种对账户盈亏的贡献。
-                # 账户级费用（未平仓腿的手续费/盯市/资金费）无法归属到品种，故各品种
-                # 已实现盈亏之和允许与账户 total_pnl 有小差异（差额留在组合视图）
-                sym_pnl = sum(float(t.get("pnl") or 0.0) for t in sym_trades)
-                sym_result["total_pnl"] = sym_pnl
-                # 胜率按本品种成交重算（引擎 win_rate 是全账户口径，沿用会让所有品种一样）
-                sym_wins = sum(1 for t in sym_trades if float(t.get("pnl") or 0.0) > 0)
-                sym_result["win_rate"] = (sym_wins / len(sym_trades) * 100.0) if sym_trades else 0.0
-                # total_return 由 format_axon_results 用 total_pnl / initial_capital 算：
-                # initial_capital 是共享账户的一笔 init_cash（各品种统一基数 → 贡献可加）
-                # 品种视角权益曲线按用户确认口径取共享账户合并曲线（见设计「5. 回放口径」）
-                sym_result["equity_curve"] = list(multi_result["equity_curve"])
-                sym_result["klines"] = self._build_kline_records(
+                #   共享账户，无法按标的拆分 → 保持 agg 真值。
+                instrument_result = dict(multi_result)
+                instrument_trades = per_instrument_trades.get(instrument_id, [])
+                instrument_result["trades"] = instrument_trades
+                instrument_result["trade_count"] = len(instrument_trades)
+                instrument_result["fills"] = per_instrument_fills.get(instrument_id, 0)
+                # 引擎 realized_pnl 可加：按标的汇总即该标的对账户盈亏的贡献。
+                instrument_pnl = sum(float(t.get("pnl") or 0.0) for t in instrument_trades)
+                instrument_result["total_pnl"] = instrument_pnl
+                instrument_wins = sum(1 for t in instrument_trades if float(t.get("pnl") or 0.0) > 0)
+                instrument_result["win_rate"] = (
+                    (instrument_wins / len(instrument_trades) * 100.0) if instrument_trades else 0.0
+                )
+                instrument_result["equity_curve"] = list(multi_result["equity_curve"])
+                instrument_result["klines"] = self._build_kline_records(
                     clean_ohlcv_df(entry["data"]), engine_config, time_range
                 )
-                per_symbol_results[sym] = sym_result
+                per_instrument_results[instrument_id] = instrument_result
         else:
             aggregated_metrics: dict[str, Any] = {}
-            per_symbol_results = {}
+            per_instrument_results = {}
             loaded_entries = list(loaded_data.items())
             # 有按标的覆盖时逐标的加载独立实例（参数各自合并）；
             # 无覆盖沿用单一 strategy 实例（与旧行为逐字段一致，回归守护）。
             # 多品种 + 无覆盖时 strategy 尚未加载（单品种路径才在加载块实例化），
             # 此处补一次加载供全品种复用。
-            per_symbol_strategies: dict[str, Any] | None = None
-            if by_symbol:
-                per_symbol_strategies = {}
-                for key, _entry in loaded_entries:
-                    parts = key.rsplit("_", 1)
-                    sym = parts[0] if len(parts) > 1 else key
-                    per_symbol_strategies[sym] = StrategyLoaderService.load_strategy(
+            per_instrument_strategies: dict[str, Any] | None = None
+            if by_instrument:
+                per_instrument_strategies = {}
+                for entry in loaded_data.values():
+                    instrument_id = entry["instrument_id"]
+                    per_instrument_strategies[instrument_id] = StrategyLoaderService.load_strategy(
                         strategy_name=strategy_name,
-                        strategy_params=resolve_strategy_params(strategy_params, by_symbol, sym),
-                        instrument_ids=[{"symbol": sym, "venue": "BINANCE"}],
+                        strategy_params=resolve_strategy_params(strategy_params, by_instrument, instrument_id),
+                        instrument_ids=[instrument_id],
                         bar_types=[timeframes[0]] if timeframes else ["15m"],
                         run_mode="backtest",
                     )
@@ -583,31 +713,31 @@ class EventDrivenBacktestService:
                 strategy = StrategyLoaderService.load_strategy(
                     strategy_name=strategy_name,
                     strategy_params=strategy_params,
-                    instrument_ids=instrument_ids,
+                    instrument_ids=normalized_instrument_ids,
                     bar_types=bar_types,
                     run_mode="backtest",
                 )
                 if strategy is None:
                     msg = f"无法加载策略: {strategy_name}"
                     raise ValueError(msg)
-            for idx, (key, entry) in enumerate(loaded_entries):
+            for idx, (_key, entry) in enumerate(loaded_entries):
                 _check_cancelled()
                 df = entry["data"]
-                parts = key.rsplit("_", 1)
-                sym = parts[0] if len(parts) > 1 else key
-                if on_symbol_progress:
-                    on_symbol_progress(idx, len(loaded_entries), sym)
-                sym_strategy = (per_symbol_strategies or {}).get(sym) or strategy
+                instrument_id = entry["instrument_id"]
+                raw_symbol = entry["raw_symbol"]
+                if on_instrument_progress:
+                    on_instrument_progress(idx, len(loaded_entries), instrument_id)
+                instrument_strategy = (per_instrument_strategies or {}).get(instrument_id) or strategy
                 if use_rust_runner:
-                    # 每品种独立跑一个 Rust 内核（与 BacktestLoop 每品种独立资金池口径一致）
+                    # 每标的独立跑一个 Rust 内核（独立资金池口径）
                     loop_result = self._run_rust_single(
-                        strategy=sym_strategy,
+                        strategy=instrument_strategy,
                         df=df,
-                        symbol=sym,
+                        instrument_id=instrument_id,
                         init_cash=init_cash,
                         force_liquidate=force_liquidate,
                         feature_dataframe=entry.get("feature_dataframe"),
-                        funding_df=self._load_funding(sym, trading_mode, time_range),
+                        funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
                         futures=(trading_mode == "futures"),
                         settle=swap_settle,
                         contract_size=contract_size,
@@ -619,20 +749,20 @@ class EventDrivenBacktestService:
                 else:
                     # BacktestLoop Python 回退路径：无 bar 级进度回调
                     loop_result = loop.run(
-                        strategy=sym_strategy,
+                        strategy=instrument_strategy,
                         data=df,
-                        symbol=sym,
+                        instrument_id=instrument_id,
                         force_liquidate=force_liquidate,
                         features=entry.get("features"),
                         feature_dataframe=entry.get("feature_dataframe"),
                         data_type=entry.get("data_type", "kline"),
                         trading_mode=trading_mode,
-                        funding_df=self._load_funding(sym, trading_mode, time_range),
+                        funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
                         settle=swap_settle,
                         contract_size=contract_size,
                     )
                 result = self._convert_backtest_result(loop_result)
-                per_symbol_results[sym] = result
+                per_instrument_results[instrument_id] = result
                 # 清洗后 K 线写入结果，供回放页 kline_data（只进结果 JSON，不入 DB）
                 result["klines"] = self._build_kline_records(clean_ohlcv_df(df), engine_config, time_range)
                 self._accumulate_symbol_metrics(result, aggregated_metrics)
@@ -644,20 +774,22 @@ class EventDrivenBacktestService:
                 feature_frames=feature_frames,
                 loaded_data=loaded_data,
                 raw_results=raw_results,
-                per_symbol_results=per_symbol_results,
+                per_instrument_results=per_instrument_results,
                 factor_names=factor_names,
                 strategy_params=strategy_params or {},
-                symbols=symbols,
+                instrument_ids=normalized_instrument_ids,
+                raw_to_instrument=raw_to_instrument,
             )
-            if len(symbols) == 1:
-                raw_results["factors"] = factors_payload.get(symbols[0], {})
-            elif per_symbol_results:
-                for sym in symbols:
-                    if sym in per_symbol_results and sym in factors_payload:
-                        per_symbol_results[sym]["factors"] = factors_payload[sym]
+            if len(normalized_instrument_ids) == 1:
+                only_instrument_id = normalized_instrument_ids[0]
+                raw_results["factors"] = factors_payload.get(only_instrument_id, {})
+            elif per_instrument_results:
+                for instrument_id in normalized_instrument_ids:
+                    if instrument_id in per_instrument_results and instrument_id in factors_payload:
+                        per_instrument_results[instrument_id]["factors"] = factors_payload[instrument_id]
 
         # 5. 格式化结果
-        if len(symbols) == 1:
+        if len(normalized_instrument_ids) == 1:
             # axon 引擎结果格式（final_nav/total_pnl/...）,
             # 与 event 格式（metrics/trades/...）不同,必须用 format_axon_results
             # 否则 metrics 字段全部为 0
@@ -665,27 +797,29 @@ class EventDrivenBacktestService:
 
             formatted_results = ResultFormatterService.format_axon_results(
                 results=raw_results,
-                symbol=symbols[0],
+                instrument_id=normalized_instrument_ids[0],
                 timeframe=timeframes[0] if timeframes else "1h",
                 strategy_name=strategy_name,
+                engine_to_instrument=self._engine_to_instrument_map(normalized_instrument_ids),
             )
             # 单品种路径也带上资金使用方式：详情页/回放页据此显示口径
             formatted_results["capital_mode"] = capital_mode
         else:
-            # 多品种结果汇总（多品种路径下 per_symbol_results 必为 dict）
+            # 多品种结果汇总（多品种路径下 per_instrument_results 必为 dict）
             formatted_results = self._format_results(
                 results=raw_results,
-                symbols=symbols,
+                instrument_ids=normalized_instrument_ids,
                 timeframe=timeframes[0] if timeframes else "15m",
                 strategy_name=strategy_name,
-                per_symbol_results=per_symbol_results or {},
+                per_instrument_results=per_instrument_results or {},
                 capital_mode=capital_mode,
+                raw_to_instrument=raw_to_instrument,
             )
 
-        # 无数据品种剔除信息写入最终结果：service 层据此修正成功/失败口径，
+        # 无数据标的剔除信息写入最终结果：service 层据此修正成功/失败口径，
         # 详情接口透传给前端提示「XX 在所选时间范围内无数据」
-        if skipped_symbols:
-            formatted_results["skipped_symbols"] = skipped_symbols
+        if skipped_instrument_ids:
+            formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
 
         # 4. 采集 cascade 决策记录（如果策略装配了 RecordingCascadeLayer）
         #    决策录制已经在 layer.decide() 里每行 flush 落盘，这里回测结束时
@@ -693,8 +827,8 @@ class EventDrivenBacktestService:
         try:
             formatted_results["decisions"] = self._collect_cascade_decisions(
                 strategy=strategy,
-                strategies_by_symbol=locals().get("strategies_by_symbol"),
-                per_symbol_strategies=locals().get("per_symbol_strategies"),
+                strategies_by_instrument=locals().get("strategies_by_instrument"),
+                per_instrument_strategies=locals().get("per_instrument_strategies"),
             )
         except Exception as e:
             logger.warning(f"[cascade] 决策记录采集失败: {e}")
@@ -707,8 +841,8 @@ class EventDrivenBacktestService:
     def _collect_cascade_decisions(
         self,
         strategy: Any = None,
-        strategies_by_symbol: dict[str, Any] | None = None,
-        per_symbol_strategies: dict[str, Any] | None = None,
+        strategies_by_instrument: dict[str, Any] | None = None,
+        per_instrument_strategies: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         """从所有策略实例收集 cascade 决策记录。
 
@@ -725,10 +859,10 @@ class EventDrivenBacktestService:
         all_strategies: list[Any] = []
         if strategy is not None:
             all_strategies.append(strategy)
-        if strategies_by_symbol:
-            all_strategies.extend(strategies_by_symbol.values())
-        if per_symbol_strategies:
-            all_strategies.extend(per_symbol_strategies.values())
+        if strategies_by_instrument:
+            all_strategies.extend(strategies_by_instrument.values())
+        if per_instrument_strategies:
+            all_strategies.extend(per_instrument_strategies.values())
 
         # 去重（同一实例可能被多处引用）
         seen_ids: set[int] = set()
@@ -806,26 +940,26 @@ class EventDrivenBacktestService:
         return self._klines_to_records(kline_df)
 
     @staticmethod
-    def _filter_liquidation_events(events, symbol: str) -> list[dict]:
-        """按品种过滤强平事件（共享账户的事件是全账户全量，必须拆分到品种视图）。
-
-        Rust 事件里的 symbol 是 `BASE/QUOTE` 归一化名，而品种条目键是 QuantCell
-        原始名（如 BTCUSDT），比较前统一归一化；缺 symbol 的事件无法归属到任何
-        品种，只保留在组合视图。
-        """
+    def _filter_liquidation_events(
+        events,
+        instrument_id: str,
+        engine_to_instrument: dict[str, str] | None = None,
+    ) -> list[dict]:
+        """按完整 instrument_id 过滤强平事件；无法可靠归因的只留在组合视图。"""
         if not isinstance(events, list):
             return []
-        # 函数内 import：strategy 包 __init__ 会连带载入 routes/service，
-        # 提到模块顶层会让 engine_service 的导入链变重并可能成环
-        from vocab import expand_symbol
-
-        target = expand_symbol(symbol)
+        mapping = engine_to_instrument or {
+            EventDrivenBacktestService._engine_instrument_key(instrument_id): instrument_id
+        }
         return [
             event
             for event in events
             if isinstance(event, dict)
-            and isinstance(event.get("symbol"), str)
-            and expand_symbol(event["symbol"]) == target
+            and EventDrivenBacktestService._instrument_id_from_engine_value(
+                event.get("instrument_id") or event.get("instrument") or event.get("symbol"),
+                mapping,
+            )
+            == instrument_id
         ]
 
     @staticmethod
@@ -866,23 +1000,23 @@ class EventDrivenBacktestService:
         feature_frames: dict[str, pd.DataFrame],
         loaded_data: dict[str, Any],
         raw_results: dict[str, Any],
-        per_symbol_results: dict[str, dict[str, Any]] | None,
+        per_instrument_results: dict[str, dict[str, Any]] | None,
         factor_names: list[str],
         strategy_params: dict[str, Any],
-        symbols: list[str],
+        instrument_ids: list[str],
+        raw_to_instrument: dict[str, str],
     ) -> dict[str, dict[str, Any]]:
-        """从特征帧构建因子分析载荷（列式时序 + 交易时点因子值 + 归因）。
+        """从特征帧构建因子分析载荷。
 
-        返回 {symbol: {names, thresholds, time_series, trade_factors, attribution}}。
-        任一环节失败时该 symbol 条目为 {}，不阻断回测主流程。
+        返回 ``{instrument_id: {...}}``；因子库内部仍以 raw symbol 为键，
+        在本函数出口统一转换，任何失败只把对应 ID 的载荷置空。
         """
         from factor.attribution import compute_factor_attribution
 
         payload: dict[str, dict[str, Any]] = {}
 
-        for key, entry in loaded_data.items():
-            parts = key.rsplit("_", 1)
-            symbol = parts[0] if len(parts) > 1 else key
+        for entry in loaded_data.values():
+            instrument_id = entry["instrument_id"]
             feat_df = entry.get("feature_dataframe")
             if feat_df is None or feat_df.empty:
                 continue
@@ -901,18 +1035,17 @@ class EventDrivenBacktestService:
                     time_series[col] = [None if pd.isna(v) else float(v) for v in feat_df[col]]
 
                 # ② 交易时点因子值：按 trade timestamp 在特征帧中 lookup
-                # 单品种用 raw_results.trades；多品种用 per_symbol_results[symbol].trades
-                if len(symbols) == 1 or not per_symbol_results:
+                if len(instrument_ids) == 1 or not per_instrument_results:
                     trades = raw_results.get("trades", [])
                 else:
-                    trades = per_symbol_results.get(symbol, {}).get("trades", [])
+                    trades = per_instrument_results.get(instrument_id, {}).get("trades", [])
                 trade_factors = self._trade_factors_lookup(feat_df, trades)
 
-                # ③ 归因：取该品种的收盘价计算 forward returns
+                # ③ 归因：取该标的的收盘价计算 forward returns
                 closes = self._extract_closes(entry.get("data"), idx)
                 attribution = compute_factor_attribution(feat_df, closes) if closes is not None else {}
 
-                payload[symbol] = {
+                payload[instrument_id] = {
                     "names": list(feat_df.columns),
                     "thresholds": self._extract_thresholds(strategy_params),
                     "time_series": time_series,
@@ -920,8 +1053,8 @@ class EventDrivenBacktestService:
                     "attribution": attribution,
                 }
             except Exception as e:
-                logger.warning(f"品种 {symbol} 因子载荷构建失败: {e}")
-                payload[symbol] = {}
+                logger.warning(f"标的 {instrument_id} 因子载荷构建失败: {e}")
+                payload[instrument_id] = {}
 
         return payload
 
@@ -1044,7 +1177,7 @@ class EventDrivenBacktestService:
         self,
         strategy,
         df: pd.DataFrame,
-        symbol: str,
+        instrument_id: str,
         init_cash: float,
         force_liquidate: bool = False,
         feature_dataframe: pd.DataFrame | None = None,
@@ -1072,16 +1205,16 @@ class EventDrivenBacktestService:
         - `interval`：真实 K 线周期（内核派生收市时刻用），None = 内核默认。
         """
         from strategy.rust_adapter import RustStrategyAdapter
-        from vocab import expand_symbol
 
         # 与 BacktestLoop 一致：先做 K 线清洗归一（单调时间/无 NaN/Inf）
         df = clean_ohlcv_df(df)
         bars = self._df_to_rust_bars(df)
         bar_ts_list = [b["timestamp"] for b in bars]
-        rust_symbol = expand_symbol(symbol)
-
-        states_by_symbol = self._build_rust_states(feature_dataframe, bar_ts_list, rust_symbol)
-        funding_by_symbol = self._build_rust_funding(funding_df, rust_symbol, futures)
+        # margin_specs 与 bars/state/funding 一样使用完整 instrument_id；
+        # axon 注册表负责把它转换为撮合器内部的结构化合约键。
+        margin_by_instrument: dict[str, dict] = dict(margin_specs or {})
+        states_by_instrument = self._build_rust_states(feature_dataframe, bar_ts_list, instrument_id)
+        funding_by_instrument = self._build_rust_funding(funding_df, instrument_id, futures)
 
         runner = _make_rust_runner(
             initial_cash=init_cash,
@@ -1092,45 +1225,36 @@ class EventDrivenBacktestService:
             interval=interval,
             engine_config=engine_config,
         )
-        # symbol 显式传给适配器：多品种「独立资金池」分支（run_backtest 的 else 分支）
-        # 复用同一个策略实例（config.symbol 固定为首品种），而本次回测品种是入参 symbol。
-        # 不覆盖会让引擎按策略 symbol 建 instrument，把入参品种的数据跑到首品种上，
-        # 同时让 states/funding 的键与引擎查找键错位。
+        # instrument_id 显式传给适配器：多品种「独立资金池」分支可能复用同一个策略实例，
+        # 而本次回测品种由入参 instrument_id 指定。适配器同步 config/ctx，避免查持仓串到首品种。
         adapter = RustStrategyAdapter(
             strategy,
             initial_cash=init_cash,
-            symbol=symbol,
+            instrument_id=instrument_id,
             # 杠杆只在适配器乘一次；Rust 侧收到的已是绝对数量
-            leverage=(margin_specs or {}).get(rust_symbol, {}).get("leverage", 1.0),
+            leverage=margin_by_instrument.get(instrument_id, {}).get("leverage", 1.0),
         )
         runner.add_strategy(adapter)
-        if margin_specs:
-            # 单品种 runner 只挂本品种那一条规格，避免把其他品种的档位带进引擎
-            symbol_spec = margin_specs.get(rust_symbol)
-            runner.with_margin({rust_symbol: symbol_spec} if symbol_spec else margin_specs)
+        if margin_by_instrument:
+            instrument_spec = margin_by_instrument.get(instrument_id)
+            runner.with_margin({instrument_id: instrument_spec} if instrument_spec else margin_by_instrument)
         # 统一入口：单品种包装成「单 symbol 网格」（无 None 缺口），与共享资金池同一路径
         # runner.run 会阻塞直到全部 bar 处理完；on_progress 回调在内核 drain_queue 里
         # 每 5% 触发一次，传 (已处理帧数, 总帧数)。legacy BacktestRunner 无 on_progress 参数，
         # 用 getattr 做软降级。
-        try:
-            rust_result = runner.run(
-                bars_by_symbol={rust_symbol: list(bars)},
-                states_by_symbol=states_by_symbol,
-                funding_by_symbol=funding_by_symbol,
-                on_progress=on_bar_progress,
-            )
-        except TypeError:
-            # legacy BacktestRunner.run 不接受 on_progress 参数
-            rust_result = runner.run(
-                bars_by_symbol={rust_symbol: list(bars)},
-                states_by_symbol=states_by_symbol,
-                funding_by_symbol=funding_by_symbol,
-            )
-        return self._map_rust_result(rust_result, df, symbol)
+        run_kwargs = {
+            "bars_by_instrument_id": {instrument_id: list(bars)},
+            "states_by_instrument_id": states_by_instrument,
+            "funding_by_instrument_id": funding_by_instrument,
+        }
+        if on_bar_progress is not None and (engine_config or {}).get("runner") not in ("legacy", "rust"):
+            run_kwargs["on_progress"] = on_bar_progress
+        rust_result = runner.run(**run_kwargs)
+        return self._map_rust_result(rust_result, df, instrument_id)
 
     def _run_rust_multi(
         self,
-        strategies_by_symbol: dict[str, Any],
+        strategies_by_instrument: dict[str, Any],
         entries: dict[str, dict[str, Any]],
         init_cash: float,
         capital_budget: float | None,
@@ -1163,33 +1287,34 @@ class EventDrivenBacktestService:
         """
         from backtest.shared_capital_grid import align_bars_to_grid, build_shared_grid
         from strategy.rust_adapter import RustStrategyAdapter
-        from vocab import expand_symbol
 
-        # 1) 各品种清洗 → Rust bars → 网格并集（Rust 侧要求所有品种等长，故按并集对齐）
-        bars_by_symbol: dict[str, list[dict[str, Any]]] = {}
-        rust_to_qc: dict[str, str] = {}
-        for sym, entry in entries.items():
+        # 传给内核的 bars/state/funding 均以完整 instrument_id 为键；
+        # raw_symbol 只用于加载行情和资金费，不进入引擎身份。
+        bars_by_instrument: dict[str, list[dict[str, Any]]] = {}
+        engine_to_instrument: dict[str, str] = {}
+        raw_by_instrument: dict[str, str] = {}
+        for instrument_id, entry in entries.items():
             df = clean_ohlcv_df(entry["data"])
-            bars_by_symbol[sym] = self._df_to_rust_bars(df)
-            # Rust 侧 instrument 用 BASE/QUOTE 归一化名，回拆成交时需还原成 QuantCell 品种名
-            rust_to_qc[expand_symbol(sym)] = sym
-        grid = build_shared_grid(bars_by_symbol)
+            bars = self._df_to_rust_bars(df)
+            bars_by_instrument[instrument_id] = bars
+            engine_to_instrument[self._engine_instrument_key(instrument_id)] = instrument_id
+            raw_by_instrument[instrument_id] = entry["raw_symbol"]
+        grid = build_shared_grid(bars_by_instrument)
         grid_len = len(grid)
 
         # 2) 按网格对齐 bar（缺口 None，由 Rust 前向填充价格）
-        aligned_bars = {expand_symbol(sym): align_bars_to_grid(bars, grid) for sym, bars in bars_by_symbol.items()}
+        aligned_bars = {
+            instrument_id: align_bars_to_grid(bars, grid) for instrument_id, bars in bars_by_instrument.items()
+        }
 
-        # 3) 逐 bar state 按同一网格对齐（复用 _build_rust_states 的键口径）；
-        #    funding 查找表语义同 _run_rust_single（仅 futures 时非空）
-        states_by_symbol: dict[str, list] = {}
-        funding_by_symbol: dict[str, dict[int, tuple[float, float]]] = {}
-        for sym, entry in entries.items():
-            rust_symbol = expand_symbol(sym)
-            states_by_symbol.update(self._build_rust_states(entry.get("feature_dataframe"), grid, rust_symbol))
-            funding_by_symbol.update(
+        states_by_instrument: dict[str, list] = {}
+        funding_by_instrument: dict[str, dict[int, tuple[float, float]]] = {}
+        for instrument_id, entry in entries.items():
+            states_by_instrument.update(self._build_rust_states(entry.get("feature_dataframe"), grid, instrument_id))
+            funding_by_instrument.update(
                 self._build_rust_funding(
-                    self._load_funding(sym, trading_mode, time_range),
-                    rust_symbol,
+                    self._load_funding(raw_by_instrument[instrument_id], trading_mode, time_range),
+                    instrument_id,
                     futures,
                 )
             )
@@ -1204,30 +1329,29 @@ class EventDrivenBacktestService:
             interval=interval,
             engine_config=engine_config,
         )
-        for sym, strategy in strategies_by_symbol.items():
+        for instrument_id, strategy in strategies_by_instrument.items():
             # 每品种独立杠杆：共享账户下各品种的放大倍数可以不同
-            leverage = (margin_specs or {}).get(expand_symbol(sym), {}).get("leverage", 1.0)
-            runner.add_strategy(RustStrategyAdapter(strategy, initial_cash=init_cash, leverage=leverage))
+            leverage = (margin_specs or {}).get(instrument_id, {}).get("leverage", 1.0)
+            runner.add_strategy(
+                RustStrategyAdapter(
+                    strategy,
+                    initial_cash=init_cash,
+                    instrument_id=instrument_id,
+                    leverage=leverage,
+                )
+            )
         if margin_specs:
-            # 全品种参与：未列入配置的品种也带着默认 1x / cross 规格进来
             runner.with_margin(margin_specs)
 
-        try:
-            rust_result = runner.run(
-                bars_by_symbol=aligned_bars,
-                states_by_symbol=states_by_symbol or None,
-                funding_by_symbol=funding_by_symbol or None,
-                capital_budget=capital_budget,
-                on_progress=on_bar_progress,
-            )
-        except TypeError:
-            # legacy BacktestRunner.run 不接受 on_progress 参数
-            rust_result = runner.run(
-                bars_by_symbol=aligned_bars,
-                states_by_symbol=states_by_symbol or None,
-                funding_by_symbol=funding_by_symbol or None,
-                capital_budget=capital_budget,
-            )
+        run_kwargs = {
+            "bars_by_instrument_id": aligned_bars,
+            "states_by_instrument_id": states_by_instrument or None,
+            "funding_by_instrument_id": funding_by_instrument or None,
+            "capital_budget": capital_budget,
+        }
+        if on_bar_progress is not None and (engine_config or {}).get("runner") not in ("legacy", "rust"):
+            run_kwargs["on_progress"] = on_bar_progress
+        rust_result = runner.run(**run_kwargs)
 
         # 5) 结果映射：共享账户没有单一 df，数据时间范围显式取网格端点
         agg = self._convert_backtest_result(
@@ -1239,40 +1363,39 @@ class EventDrivenBacktestService:
             )
         )
 
-        # 6) 成交按 instrument 拆分回各品种（rust_result.trades 每个 fill 带 instrument 元组）
-        per_symbol_raw: dict[str, list[dict]] = {sym: [] for sym in entries}
+        # 6) 成交按 instrument 拆分回完整 ID；无法识别的合约不能随便归到某个品种。
+        engine_to_qc = engine_to_instrument
+        per_instrument_raw: dict[str, list[dict]] = {instrument_id: [] for instrument_id in entries}
         for tr in list(rust_result.trades):
-            inst = tr.get("instrument")
-            if not inst:
-                continue
-            qc_sym = rust_to_qc.get(f"{inst[1]}/{inst[2]}")
-            if qc_sym is not None:
-                per_symbol_raw[qc_sym].append(tr)
+            instrument_id = self._instrument_id_from_engine_value(
+                tr.get("instrument_id") or tr.get("instrument"), engine_to_qc
+            )
+            if instrument_id is not None:
+                per_instrument_raw[instrument_id].append(tr)
 
-        per_symbol_trades = {
-            sym: BacktestLoop._format_round_trip_trades(raw, sym, list(rust_result.fills_detail))
-            for sym, raw in per_symbol_raw.items()
+        per_instrument_trades = {
+            instrument_id: BacktestLoop._format_round_trip_trades(raw, instrument_id, list(rust_result.fills_detail))
+            for instrument_id, raw in per_instrument_raw.items()
         }
         # 6b. 成交笔数按 fills_detail 的 instrument 拆分：`trade_records` 是开平配对后的
         #     round-trip（条数≠fill 数），而详情页「交易次数」沿用引擎 fills 口径（开+平各计一笔），
         #     只有逐笔 fill 明细能精确归属到品种，且各品种之和 == 账户总 fills。
-        per_symbol_fills: dict[str, int] = dict.fromkeys(entries, 0)
+        per_instrument_fills: dict[str, int] = dict.fromkeys(entries, 0)
         for fr in list(rust_result.fills_detail):
-            inst = fr.get("instrument")
-            if not inst:
-                continue
-            qc_sym = rust_to_qc.get(f"{inst[1]}/{inst[2]}")
-            if qc_sym is not None:
-                per_symbol_fills[qc_sym] += 1
-        return agg, per_symbol_trades, per_symbol_fills
+            instrument_id = self._instrument_id_from_engine_value(
+                fr.get("instrument_id") or fr.get("instrument"), engine_to_qc
+            )
+            if instrument_id is not None:
+                per_instrument_fills[instrument_id] += 1
+        return agg, per_instrument_trades, per_instrument_fills
 
     @staticmethod
     def _build_rust_states(
         feature_dataframe: pd.DataFrame | None,
         bar_ts_list: list[int],
-        rust_symbol: str,
+        engine_key: str,
     ) -> dict[str, list]:
-        """因子帧 → Rust per-bar state 列表（`{symbol: [state或None, ...]}`）。
+        """因子帧 → 当前 axon 引擎键的 per-bar state 列表。
 
         口径对齐 BacktestLoop 的 feature_lookup：DatetimeIndex 按纳秒建键，
         整数索引按原值建键；无匹配 bar 的 state 置 None（不注入，保持 ctx 上次值）。
@@ -1299,15 +1422,15 @@ class EventDrivenBacktestService:
                 state["cross_sectional_rank"] = int(rank_v)
             per_bar.append(state)
 
-        return {rust_symbol: per_bar}
+        return {engine_key: per_bar}
 
     @staticmethod
     def _build_rust_funding(
         funding_df: pd.DataFrame | None,
-        rust_symbol: str,
+        engine_key: str,
         futures: bool,
     ) -> dict[str, dict[int, tuple[float, float]]]:
-        """资金费率 DataFrame → Rust 查找表 `{symbol: {bar_纳秒: (rate, mark_price)}}`。
+        """资金费率 DataFrame → 当前 axon 引擎键的查找表。
 
         仅期货模式构建；键为 bar 纳秒时间戳，Rust 侧命中即入队结算。
         """
@@ -1319,7 +1442,7 @@ class EventDrivenBacktestService:
             rate = float(row.get("funding_rate", 0.0) or 0.0)
             mark = float(row.get("mark_price", 0.0) or 0.0)
             sched[ts_ns] = (rate, mark)
-        return {rust_symbol: sched}
+        return {engine_key: sched}
 
     @staticmethod
     def _df_to_rust_bars(df: pd.DataFrame) -> list[dict[str, Any]]:
@@ -1349,7 +1472,7 @@ class EventDrivenBacktestService:
     def _map_rust_result(
         rust_result,
         df: pd.DataFrame | None,
-        symbol: str,
+        instrument_id: str,
         data_range: tuple[int, int] | None = None,
     ) -> BacktestResult:
         """Rust BacktestResult → QuantCell BacktestResult（口径与 BacktestLoop 完全一致）。
@@ -1367,7 +1490,7 @@ class EventDrivenBacktestService:
         )
 
         trade_records = BacktestLoop._format_round_trip_trades(
-            list(rust_result.trades), symbol, list(rust_result.fills_detail)
+            list(rust_result.trades), instrument_id, list(rust_result.fills_detail)
         )
 
         # 数据时间范围：显式 data_range（共享模式取网格端点）优先，其次 timestamp 列，
@@ -1384,11 +1507,32 @@ class EventDrivenBacktestService:
             data_start_ns = int(pd.Timestamp(df.index[0]).timestamp() * 1e9)
             data_end_ns = int(pd.Timestamp(df.index[-1]).timestamp() * 1e9)
 
-        # 保证金相关字段：旧 wheel 没有这些属性，getattr 兜底保证向后兼容
-        liquidation_events = [dict(e) for e in getattr(rust_result, "liquidation_events", []) or []]
-        # 生效回显：margin_specs_effective 是 list[dict]，统一转成纯 dict 便于 JSON 落盘
+        # 保证金相关字段：旧 wheel 没有这些属性，getattr 兜底保证向后兼容。
+        # 单标的在这里把引擎 symbol/Instrument 收敛为完整 ID；组合聚合行保留到
+        # _format_results，由本次多标的显式映射统一解析，避免错误归因。
+        from backtest.result_formatter_service import ResultFormatterService
+
+        identity_map: dict[str, str] = {}
+        if instrument_id != "PORTFOLIO":
+            try:
+                current_engine_key = EventDrivenBacktestService._engine_instrument_key(instrument_id)
+            except ValueError:
+                # 私有静态方法的历史直接调用可能传 raw；仅用于解析本次引擎行。
+                from vocab import expand_symbol
+
+                current_engine_key = expand_symbol(instrument_id)
+            identity_map = {current_engine_key: instrument_id}
+        liquidation_events = ResultFormatterService._normalize_engine_rows(
+            getattr(rust_result, "liquidation_events", []) or [],
+            instrument_id,
+            identity_map,
+        )
         raw_specs = getattr(rust_result, "margin_specs_effective", None) or []
-        margin_specs_effective = [dict(item) for item in raw_specs if isinstance(item, dict)]
+        margin_specs_effective = ResultFormatterService._normalize_engine_rows(
+            raw_specs,
+            instrument_id,
+            identity_map,
+        )
 
         return BacktestResult(
             total_pnl=float(rust_result.total_pnl),
@@ -1515,19 +1659,19 @@ class EventDrivenBacktestService:
     def _format_results(
         self,
         results: dict,
-        symbols: list[str],
+        instrument_ids: list[str],
         timeframe: str,
         strategy_name: str,
-        per_symbol_results: dict,
+        per_instrument_results: dict,
         capital_mode: str = "per_symbol",
+        raw_to_instrument: dict[str, str] | None = None,
     ) -> dict:
-        """汇总多品种回测结果
+        """汇总多标的回测结果；对外键一律使用完整 instrument_id。
 
         Args:
-            results: 跨品种聚合后的指标(PnL/fills/fees 累加,data_start 取 min 等)
-            per_symbol_results: 每个品种单独的原始结果,用于 results_by_symbol[k].metrics
-                填单品种 metrics(否则 output_results 显示的"贡献盈亏"是聚合 PnL)
-            symbols: 品种列表
+            results: 跨标的聚合后的指标(PnL/fills/fees 累加,data_start 取 min 等)
+            per_instrument_results: 每个标的单独的原始结果
+            instrument_ids: 请求中的完整标的 ID 列表
             timeframe: 时间周期
             strategy_name: 策略名称
             capital_mode: 资金使用方式。per_symbol=N 个独立资金池（现状口径）；
@@ -1539,13 +1683,13 @@ class EventDrivenBacktestService:
         """
         from backtest.result_formatter_service import ResultFormatterService
 
-        # 计算 portfolio-level 指标(从 per_symbol_results 重算,不能简单 sum 百分比类)
-        n = len(per_symbol_results)
+        # 计算 portfolio-level 指标(从 per_instrument_results 重算,不能简单 sum 百分比类)
+        n = len(per_instrument_results)
         total_pnl = results.get("total_pnl", 0.0)
         shares_equity = capital_mode == "shared"
         # 共享模式：成交数取各品种拆分后之和（引擎聚合值含全部 instrument，口径会偏）
         total_trades = (
-            sum(len(r.get("trades", [])) for r in per_symbol_results.values())
+            sum(len(r.get("trades", [])) for r in per_instrument_results.values())
             if shares_equity
             else results.get("trade_count", 0)
         )
@@ -1561,7 +1705,7 @@ class EventDrivenBacktestService:
             # initial_equity / final_equity:每品种独立资金池(每 run 都 initial_cash 起步)
             # 从实际参与回测的首个品种读初始资金：按请求 symbols[0] 取会在该品种
             # 无数据被剔除时拿到空 dict，fallback 成 100000 污染组合初始权益
-            first_result = next(iter(per_symbol_results.values()), {})
+            first_result = next(iter(per_instrument_results.values()), {})
             initial_cash_per_symbol = first_result.get("initial_capital", 100000.0)
             initial_equity = initial_cash_per_symbol * n  # N 个独立资金池
             final_equity = initial_equity + total_pnl
@@ -1572,7 +1716,7 @@ class EventDrivenBacktestService:
         # 没 trade records 数据时 fallback 到 fills 兜底(撮合成交笔数 = 交易笔数近似)
         winning_trades = 0
         losing_trades = 0
-        for r in per_symbol_results.values():
+        for r in per_instrument_results.values():
             sym_trades = r.get("trades", [])
             if sym_trades:
                 # 有 trade records(开平仓配对)
@@ -1595,7 +1739,7 @@ class EventDrivenBacktestService:
             max_dd_pct = float(results.get("max_drawdown_pct", 0.0))
         else:
             max_dd_pct = 0.0
-            for r in per_symbol_results.values():
+            for r in per_instrument_results.values():
                 sym_dd = r.get("max_drawdown_pct", 0.0)
                 if sym_dd > max_dd_pct:
                     max_dd_pct = sym_dd
@@ -1609,11 +1753,11 @@ class EventDrivenBacktestService:
         else:
             if total_fills > 0:
                 sharpe_ratio = (
-                    sum(r.get("sharpe_ratio", 0.0) * r.get("fills", 0) for r in per_symbol_results.values())
+                    sum(r.get("sharpe_ratio", 0.0) * r.get("fills", 0) for r in per_instrument_results.values())
                     / total_fills
                 )
             else:
-                sharpe_ratio = sum(r.get("sharpe_ratio", 0.0) for r in per_symbol_results.values()) / n
+                sharpe_ratio = sum(r.get("sharpe_ratio", 0.0) for r in per_instrument_results.values()) / n
 
         # 填充 results 的 portfolio-level 字段,让 output_results 能读到
         # (原本只有 sum/min/max 字段,initial_equity/win_rate 等需显式计算)
@@ -1629,9 +1773,9 @@ class EventDrivenBacktestService:
         # 下各品种条目的 equity_curve 是同一账户曲线的复制，列间无差异（没有可比对象），
         # 保持 None；单品种同理由 pbo() 内部的列数防御返回 None
         pbo_value = None
-        if not shares_equity and len(per_symbol_results) >= 2:
+        if not shares_equity and len(per_instrument_results) >= 2:
             ret_cols = {}
-            for sym, r in per_symbol_results.items():
+            for sym, r in per_instrument_results.items():
                 ts_list, ret_list, _ = robustness.curve_returns(r.get("equity_curve"))
                 ret_cols[sym] = pd.Series(ret_list, index=ts_list)
             pbo_value = robustness.pbo(pd.DataFrame(ret_cols))
@@ -1644,7 +1788,7 @@ class EventDrivenBacktestService:
         # 组合（「全部」）视图也需要真实输入，否则 SQN/凯利/暴露时间/波动率/平均回撤
         # 等派生指标在组合视图恒为 0。成交取各品种拼接；曲线：共享模式即单账户曲线，
         # 独立资金池模式按时间戳并集对齐后逐点求和（复用读取侧同一函数）
-        merged_trades = [t for r in per_symbol_results.values() for t in (r.get("trades") or [])]
+        merged_trades = [t for r in per_instrument_results.values() for t in (r.get("trades") or [])]
         if shares_equity:
             merged_curve = list(results.get("equity_curve") or [])
         else:
@@ -1654,7 +1798,10 @@ class EventDrivenBacktestService:
             # 只喂 dict 点：_merge_equity_curves 的契约是 list[dict]，历史/合成
             # 结果里残缺的非 dict 点（如旧写法 [(ts, equity)]）直接跳过，避免其 .get 崩
             merged_curve = BacktestService._merge_equity_curves(
-                [[p for p in (r.get("equity_curve") or []) if isinstance(p, dict)] for r in per_symbol_results.values()]
+                [
+                    [p for p in (r.get("equity_curve") or []) if isinstance(p, dict)]
+                    for r in per_instrument_results.values()
+                ]
             )
 
         # 保证金字段：组合视图必须带全量强平事件。共享模式的聚合 dict 直接含全账户事件；
@@ -1667,13 +1814,13 @@ class EventDrivenBacktestService:
         else:
             portfolio_events = [
                 e
-                for r in per_symbol_results.values()
+                for r in per_instrument_results.values()
                 for e in (r.get("liquidation_events") or [])
                 if isinstance(e, dict)
             ]
             # 各品种是独立资金池，穿仓损失按品种相加即总损失
             portfolio_insurance_loss = sum(
-                float(r.get("insurance_fund_loss") or 0.0) for r in per_symbol_results.values()
+                float(r.get("insurance_fund_loss") or 0.0) for r in per_instrument_results.values()
             )
         portfolio_price_basis = str(results.get("price_basis") or "close")
         # 生效保证金回显：共享账户直接取聚合结果；独立资金池模式下聚合 dict 只有标量，
@@ -1686,15 +1833,15 @@ class EventDrivenBacktestService:
             portfolio_liquidation_count = int(results.get("liquidation_count") or 0)
             portfolio_shortfall_count = int(results.get("shortfall_count") or 0)
         else:
-            portfolio_margin_applied = any(bool(r.get("margin_applied")) for r in per_symbol_results.values())
+            portfolio_margin_applied = any(bool(r.get("margin_applied")) for r in per_instrument_results.values())
             portfolio_margin_specs = [
                 dict(spec)
-                for r in per_symbol_results.values()
+                for r in per_instrument_results.values()
                 for spec in (r.get("margin_specs_effective") or [])
                 if isinstance(spec, dict)
             ]
             portfolio_liquidation_count = len(portfolio_events)
-            portfolio_shortfall_count = sum(int(r.get("shortfall_count") or 0) for r in per_symbol_results.values())
+            portfolio_shortfall_count = sum(int(r.get("shortfall_count") or 0) for r in per_instrument_results.values())
         portfolio_payload = ResultFormatterService.format_axon_results(
             results={
                 **results,
@@ -1711,9 +1858,10 @@ class EventDrivenBacktestService:
                 "liquidation_count": portfolio_liquidation_count,
                 "shortfall_count": portfolio_shortfall_count,
             },
-            symbol=symbols[0] if symbols else "PORTFOLIO",
+            instrument_id="PORTFOLIO",
             timeframe=timeframe,
             strategy_name=strategy_name,
+            engine_to_instrument=self._engine_to_instrument_map(instrument_ids),
         ).get("portfolio", {})
         # 组合条目：trades 保留各品种拼接（formatter 的盈利/亏损、盈亏比、最佳/最差交易
         # 全部从 trades 现算，置空会退化成「盈利 0 / 亏损=trade_count / 盈亏比 0」的假值）；
@@ -1725,33 +1873,39 @@ class EventDrivenBacktestService:
         # 品种条目：共享账户下每个条目都复制了全账户事件，必须按品种拆分，
         # 否则切换品种时看到的是所有品种的强平记录（独立资金池模式的条目自带本品种事件，
         # 过滤后不变，顺手统一两条路径的口径）。
-        # 只遍历实际参与回测的品种：无数据品种不在 per_symbol_results 里，按请求 symbols
-        # 全集遍历会让缺失品种以空 dict 走 fallback，产出初始权益 100000 的假条目
-        results_by_symbol: dict[str, dict[str, Any]] = {}
-        for symbol, raw in per_symbol_results.items():
-            entry_events = self._filter_liquidation_events(raw.get("liquidation_events"), symbol)
+        # 只遍历实际参与回测的标的：无数据标的不在 per_instrument_results 里。
+        results_by_instrument: dict[str, dict[str, Any]] = {}
+        for instrument_id, raw in per_instrument_results.items():
+            entry_events = self._filter_liquidation_events(
+                raw.get("liquidation_events"),
+                instrument_id,
+                self._engine_to_instrument_map(instrument_ids),
+            )
             entry_results = {
                 **raw,
+                "instrument_id": instrument_id,
                 "liquidation_events": entry_events,
-                # 计数按过滤后的本品种事件重算：共享账户的 raw 是全账户计数，
-                # 直接沿用会让每个品种都显示账户总强平次数
+                # 计数按过滤后的本标的事件重算：共享账户的 raw 是全账户计数。
                 "liquidation_count": len(entry_events),
             }
-            results_by_symbol[symbol] = ResultFormatterService.format_axon_results(
+            formatted = ResultFormatterService.format_axon_results(
                 results=entry_results,
-                symbol=symbol,
+                instrument_id=instrument_id,
                 timeframe=timeframe,
                 strategy_name=strategy_name,
-            ).get(f"{symbol}_{timeframe}", {})
+                engine_to_instrument=self._engine_to_instrument_map(instrument_ids),
+            )
+            formatted_entry = formatted.get(f"{instrument_id}_{timeframe}", {})
+            results_by_instrument[instrument_id] = formatted_entry
 
         return {
             "strategy_name": strategy_name,
-            "symbols": symbols,
+            "instrument_ids": instrument_ids,
             "timeframe": timeframe,
-            "is_multi_symbol": True,
-            # 资金使用方式：组合视图/回放按模式切换聚合口径（Task 7 消费）
+            "is_multi_instrument": True,
+            # 资金使用方式：组合视图/回放按模式切换聚合口径。
             "capital_mode": capital_mode,
-            "results_by_symbol": results_by_symbol,
+            "results_by_instrument": results_by_instrument,
             "portfolio": portfolio_payload,
             # 保留 _meta 和 account 信息
             "_meta": {

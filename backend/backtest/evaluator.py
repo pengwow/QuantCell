@@ -27,7 +27,7 @@ class BacktestEvaluator:
 
         evaluator = BacktestEvaluator(
             data=df,
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             build_strategy=_build_strategy,   # (params) -> BaseStrategy
             param_space={"fast": (3, 10), "slow": (15, 40)},
         )
@@ -41,18 +41,24 @@ class BacktestEvaluator:
     def __init__(
         self,
         data: pd.DataFrame,
-        symbol: str,
+        instrument_id: str,
         build_strategy: Callable[[dict], object],
         param_space: dict,
         initial_cash: float = 100_000.0,
         metric: str = "sharpe_ratio",
+        trading_mode: str = "spot",
+        settle: str = "usd_margin",
+        contract_size: float = 1.0,
     ):
         self._data = data
-        self._symbol = symbol
+        self._instrument_id = instrument_id
         self._build_strategy = build_strategy
         self._param_space = param_space
         self._initial_cash = initial_cash
         self._metric = metric
+        self._trading_mode = trading_mode
+        self._settle = settle
+        self._contract_size = contract_size
 
     def evaluate(
         self,
@@ -68,7 +74,12 @@ class BacktestEvaluator:
         try:
             strategy = self._build_strategy(params)
             result = BacktestLoop(initial_cash=self._initial_cash).run(
-                strategy=strategy, data=self._data, symbol=self._symbol
+                strategy=strategy,
+                data=self._data,
+                instrument_id=self._instrument_id,
+                trading_mode=self._trading_mode,
+                settle=self._settle,
+                contract_size=self._contract_size,
             )
         except Exception as e:
             logger.warning(f"回测评估失败 params={params}: {e}")

@@ -80,7 +80,7 @@ def test_multi_symbol_download_progress_accumulates(monkeypatch, tracker):
         service._ensure_kline_data(
             task_id,
             {
-                "symbols": ["AAA/USDT", "BBB/USDT"],
+                "instrument_ids": ["AAAUSDT.BINANCE", "BBBUSDT.BINANCE"],
                 "timeframes": ["1h"],
                 "config": {"start_time": "2026-01-01 00:00:00", "end_time": "2026-01-02 00:00:00"},
             },
@@ -108,22 +108,22 @@ def test_multi_symbol_execution_progress_accumulates(monkeypatch, tracker, tmp_p
         def __init__(self, data_provider=None):
             pass
 
-        def run_backtest(self, *, task_id=None, on_symbol_progress=None, on_bar_progress=None, **kwargs):
-            # 模拟 2 品种、每品种 2 bars 的引擎回调序列
-            for idx, sym in enumerate(["AAA/USDT", "BBB/USDT"]):
-                on_symbol_progress(idx, 2, sym)
+        def run_backtest(self, *, task_id=None, on_instrument_progress=None, on_bar_progress=None, **kwargs):
+            # 模拟 2 标的、每标的 2 bars 的引擎回调序列
+            for idx, instrument_id in enumerate(["AAAUSDT.BINANCE", "BBBUSDT.BINANCE"]):
+                on_instrument_progress(idx, 2, instrument_id)
                 for cur in (0, 1, 2):
                     on_bar_progress(cur, 2)
                     if tracker.get_progress(task_id):
                         exec_seen.append(tracker.get_progress(task_id).execution.progress)
-            return {"skipped_symbols": {}}
+            return {"skipped_instrument_ids": {}}
 
     monkeypatch.setattr("backtest.engine_service.EventDrivenBacktestService", FakeEngine)
 
     service.create_task(
         strategy_name="demo",
         strategy_params={},
-        symbols=["AAA/USDT", "BBB/USDT"],
+        instrument_ids=["AAAUSDT.BINANCE", "BBBUSDT.BINANCE"],
         timeframes=["1h"],
         engine_type="default",
         # 不带 start_time/end_time：跳过自动下载分支，专注执行阶段

@@ -59,7 +59,7 @@ def test_run_backtest_default_engine_is_trading_env(monkeypatch, ohlcv_df):
         ),
     )
 
-    result = svc.run_backtest("fake.zip", "BTCUSDT")
+    result = svc.run_backtest("fake.zip", "BTCUSDT.BINANCE")
 
     assert result["engine"] == "trading_env"
     assert result["total_pnl"] == 12.0
@@ -90,8 +90,8 @@ def test_run_backtest_kernel_engine_registers_rl_host(monkeypatch, ohlcv_df):
         def add_rl_strategy(self, *args, **kwargs):
             calls["register"] = args
 
-        def run(self, bars_by_symbol, **kwargs):
-            calls["bars"] = bars_by_symbol
+        def run(self, bars_by_instrument_id, **kwargs):
+            calls["bars"] = bars_by_instrument_id
             return SimpleNamespace(
                 total_pnl=250.0,
                 sharpe_ratio=1.2,
@@ -105,7 +105,7 @@ def test_run_backtest_kernel_engine_registers_rl_host(monkeypatch, ohlcv_df):
 
     monkeypatch.setattr(axon_quant.worker, "Kernel", FakeKernel)
 
-    result = svc.run_backtest("data/models/demo_ppo_1.zip", "BTCUSDT", engine="kernel")
+    result = svc.run_backtest("data/models/demo_ppo_1.zip", "BTCUSDT.BINANCE", engine="kernel")
 
     assert result["engine"] == "kernel"
     assert result["num_trades"] == 3
@@ -114,8 +114,8 @@ def test_run_backtest_kernel_engine_registers_rl_host(monkeypatch, ohlcv_df):
     # 注册参数顺序：predict / model_id / spec_version / window / features / action_space / symbol
     register = calls["register"]
     assert register[1] == "demo_ppo_1"
-    assert register[6] == "BTC/USDT", "内核按 BASE/QUOTE 建 instrument"
-    assert calls["bars"].keys() == {"BTC/USDT"}
+    assert register[6] == "BTCUSDT.BINANCE"
+    assert calls["bars"].keys() == {"BTCUSDT.BINANCE"}
 
 
 def test_run_backtest_rejects_unknown_engine(monkeypatch, ohlcv_df):
@@ -126,7 +126,7 @@ def test_run_backtest_rejects_unknown_engine(monkeypatch, ohlcv_df):
     )
 
     with pytest.raises(ValueError, match="未知 engine"):
-        svc.run_backtest("fake.zip", "BTCUSDT", engine="unknown")
+        svc.run_backtest("fake.zip", "BTCUSDT.BINANCE", engine="unknown")
 
 
 def test_kernel_backtest_runs_real_kernel(monkeypatch, ohlcv_df):
@@ -148,7 +148,7 @@ def test_kernel_backtest_runs_real_kernel(monkeypatch, ohlcv_df):
     )
     monkeypatch.setattr(svc, "load_model", lambda path: FixedModel())
 
-    result = svc.run_backtest("fake.zip", "BTCUSDT", interval="1h", engine="kernel")
+    result = svc.run_backtest("fake.zip", "BTCUSDT.BINANCE", interval="1h", engine="kernel")
 
     assert result["engine"] == "kernel"
     assert result["num_trades"] >= 1, "0.5 权益占比必须真的成交"
@@ -182,10 +182,12 @@ def test_build_rl_kernel_rejects_bad_model_or_spec(tmp_path):
     mgr = StrategyManager(max_workers=1)
     try:
         with pytest.raises(ValueError, match="模型文件不存在"):
-            mgr.build_rl_kernel(1, {"model_path": str(tmp_path / "missing.zip")}, "1h", ["BTCUSDT"])
+            mgr.build_rl_kernel(1, {"model_path": str(tmp_path / "missing.zip")}, "1h", ["BTCUSDT-PERP.BINANCE"])
 
         with pytest.raises(ValueError, match="spec_version 不匹配"):
-            mgr.build_rl_kernel(1, {"model_path": str(model_path), "spec_version": "v2"}, "1h", ["BTCUSDT"])
+            mgr.build_rl_kernel(
+                1, {"model_path": str(model_path), "spec_version": "v2"}, "1h", ["BTCUSDT-PERP.BINANCE"]
+            )
     finally:
         mgr.shutdown()
 
@@ -214,7 +216,7 @@ def test_build_rl_kernel_registers_rl_host(monkeypatch, tmp_path):
 
     mgr = StrategyManager(max_workers=1)
     try:
-        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT"])
+        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT-PERP.BINANCE"])
     finally:
         mgr.shutdown()
 
@@ -226,7 +228,7 @@ def test_build_rl_kernel_registers_rl_host(monkeypatch, tmp_path):
     args = registered["register"]
     assert args[1] == "demo_ppo"
     assert args[2] == "v1", "spec_version 取自元数据校验结果"
-    assert args[6] == "BTC/USDT"
+    assert args[6] == "BTCUSDT-PERP.BINANCE"
     # 伪造的 meta 没有 observation_stats → 传 None，不伪造空统计量
     assert registered["stats"] is None
 
@@ -293,7 +295,7 @@ def test_kernel_backtest_passes_observation_stats(monkeypatch, tmp_path, ohlcv_d
         def add_rl_strategy(self, *args, **kwargs):
             calls["stats"] = kwargs.get("stats")
 
-        def run(self, bars_by_symbol, **kwargs):
+        def run(self, bars_by_instrument_id, **kwargs):
             return SimpleNamespace(
                 total_pnl=0.0,
                 sharpe_ratio=0.0,
@@ -307,7 +309,7 @@ def test_kernel_backtest_passes_observation_stats(monkeypatch, tmp_path, ohlcv_d
 
     monkeypatch.setattr(axon_quant.worker, "Kernel", FakeKernel)
 
-    svc.run_backtest(str(model_path), "BTCUSDT", engine="kernel")
+    svc.run_backtest(str(model_path), "BTCUSDT.BINANCE", engine="kernel")
 
     assert calls["stats"] == DEMO_STATS
 
@@ -334,7 +336,7 @@ def test_build_rl_kernel_passes_observation_stats(monkeypatch, tmp_path):
 
     mgr = StrategyManager(max_workers=1)
     try:
-        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT"])
+        mgr.build_rl_kernel(1, {"model_path": str(model_path)}, "1h", ["BTCUSDT-PERP.BINANCE"])
     finally:
         mgr.shutdown()
 
@@ -424,11 +426,11 @@ def test_start_rl_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_path
     mgr = StrategyManager(max_workers=1)
     good = {"model_path": str(model_path), "credentials_account": "acct-1"}
     with pytest.raises(ValueError, match="仅支持永续合约"):
-        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT"], "binance", "spot")
+        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "spot")
     with pytest.raises(ValueError, match="暂只支持 binance"):
-        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT"], "okx", "swap")
+        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "okx", "swap")
     with pytest.raises(ValueError, match="credentials_account"):
-        mgr.start_rl_live(7, {"model_path": str(model_path)}, "1h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_rl_live(7, {"model_path": str(model_path)}, "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap")
 
     runtime = StrategyRuntime(worker_id=7, strategy_id=0, name="rl-live-test", status="starting")
     strategy_registry.register(runtime)
@@ -436,7 +438,7 @@ def test_start_rl_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_path
         journal = mgr._rl_live_journal_path(7)
         assert journal.startswith(str(tmp_path)), "journal 必须落在重定向的数据目录里"
 
-        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap")
 
         assert first_tick_done.wait(timeout=10), "驱动线程应在超时前完成首次 tick"
         cfg = calls["config"]
@@ -445,12 +447,12 @@ def test_start_rl_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_path
         assert "binancefuture" in cfg.ws_url
         assert cfg.api_key == "key-1"
         assert calls["credential"] == "acct-1"
-        assert calls["symbols"] == ["BTC/USDT"]
+        assert calls["symbols"] == ["BTCUSDT-PERP.BINANCE"]
         assert calls["start"] == journal, "journal 不存在时走全新 start"
         from services.rl_service import RL_TRANSACTION_COST
 
         assert calls["init"]["fee_rate"] == RL_TRANSACTION_COST
-        assert calls["register"][6] == "BTC/USDT"
+        assert calls["register"][6] == "BTCUSDT-PERP.BINANCE"
 
         # 停机：事件唤醒 tick 循环 → join → driver.shutdown → 运行态清理
         asyncio.run(mgr.stop_strategy(7))
@@ -522,24 +524,24 @@ def test_start_rl_paper_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_pat
     mgr = StrategyManager(max_workers=1)
     good = {"model_path": str(model_path)}
     with pytest.raises(ValueError, match="仅支持永续合约"):
-        mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT"], "binance", "spot")
+        mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "spot")
     with pytest.raises(ValueError, match="暂只支持 binance"):
-        mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT"], "okx", "swap")
+        mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "okx", "swap")
     with pytest.raises(ValueError, match="不支持时间周期"):
-        mgr.start_rl_paper(9, dict(good), "2h", ["BTCUSDT"], "binance", "swap")
+        mgr.start_rl_paper(9, dict(good), "2h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap")
 
     runtime = StrategyRuntime(worker_id=9, strategy_id=0, name="rl-paper-test", status="starting")
     strategy_registry.register(runtime)
     try:
-        paper = mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT"], "binance", "swap")
+        paper = mgr.start_rl_paper(9, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap")
 
-        assert calls["symbols"] == ["BTC/USDT"]
+        assert calls["symbols"] == ["BTCUSDT-PERP.BINANCE"]
         from services.rl_service import RL_TRANSACTION_COST
 
         # 费率必须与 RL 训练环境同源，周期原样透传给驱动与 REST
         assert calls["init"]["fee_rate"] == RL_TRANSACTION_COST
         assert calls["init"]["interval"] == "1h"
-        assert calls["register"][6] == "BTC/USDT"
+        assert calls["register"][6] == "BTCUSDT-PERP.BINANCE"
         assert calls["register_stats"] is None
         # paper 无 journal：注册表条目与停机路径复用的 _kernel_runs 一致
         assert set(paper.keys()) == {"driver", "stop_event", "thread"}
@@ -582,16 +584,16 @@ def test_paper_pump_round_feeds_closed_bars_once(monkeypatch):
     mgr = StrategyManager(max_workers=1)
     try:
         seen: dict[str, int] = {}
-        mgr._paper_pump_round(1, driver, ["BTC/USDT"], "1m", seen, limit=10)
+        mgr._paper_pump_round(1, driver, ["BTCUSDT-PERP.BINANCE"], ["BTCUSDT-PERP.BINANCE"], "1m", seen, limit=10)
 
         assert len(fed) == 2, "未收市的最新 K 线不喂"
-        assert fed[0][0] == "BTC/USDT"
+        assert fed[0][0] == "BTCUSDT-PERP.BINANCE"
         assert fed[0][1] == base_ms * 1_000_000, "timestamp 必须是开市时刻的纳秒"
         assert fed[0][2:] == (100.0, 101.0, 99.0, 100.5, 10.0), "OHLCV 从字符串转 float"
         assert ticks == [1], "每轮 tick 一次"
 
         # 重叠窗口重拉：同三根 bar 只剩去重后的不重复喂（两个开市都已 seen）
-        mgr._paper_pump_round(1, driver, ["BTC/USDT"], "1m", seen, limit=10)
+        mgr._paper_pump_round(1, driver, ["BTCUSDT-PERP.BINANCE"], ["BTCUSDT-PERP.BINANCE"], "1m", seen, limit=10)
         assert len(fed) == 2, "重叠窗口不允许重复喂同一根 bar"
         assert ticks == [1, 1]
     finally:

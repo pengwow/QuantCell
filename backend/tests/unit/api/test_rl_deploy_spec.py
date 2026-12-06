@@ -116,7 +116,7 @@ def test_deploy_spec_creates_rl_strategy_and_postable_worker_body(tmp_path, clea
     assert worker["strategy_file_name"] is None
     assert worker["trading_config"] == {
         "exchange": "binance",
-        "symbols_config": {"type": "symbols", "symbols": []},
+        "instruments_config": {"type": "instruments", "instrument_ids": []},
         "interval": "1h",
         "market_type": "futures",
         "trading_mode": "paper",
@@ -128,15 +128,15 @@ def test_deploy_spec_creates_rl_strategy_and_postable_worker_body(tmp_path, clea
     assert parsed.strategy_id == strategy["id"]
 
 
-def test_deploy_spec_carries_symbol_query(tmp_path, cleanup_strategies):
-    model_id = "rl_model_ppo_deploy_symbol"
+def test_deploy_spec_carries_instrument_query(tmp_path, cleanup_strategies):
+    model_id = "rl_model_ppo_deploy_instrument"
     task_id = _done_task(_artifact(tmp_path, model_id))
     cleanup_strategies.append(f"{DEPLOY_STRATEGY_PREFIX}{model_id}")
 
-    resp = _make_client().post(f"/api/v1/rl/train/{task_id}/deploy-spec?symbol=btcusdt")
+    resp = _make_client().post(f"/api/v1/rl/train/{task_id}/deploy-spec?instrument_id=btcusdt-perp.binance")
 
     assert resp.status_code == 200
-    assert resp.json()["worker"]["trading_config"]["symbols_config"]["symbols"] == ["BTCUSDT"]
+    assert resp.json()["worker"]["trading_config"]["instruments_config"]["instrument_ids"] == ["BTCUSDT-PERP.BINANCE"]
 
 
 def test_deploy_spec_is_idempotent(tmp_path, cleanup_strategies):

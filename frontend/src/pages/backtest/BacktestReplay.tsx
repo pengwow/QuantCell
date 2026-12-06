@@ -33,7 +33,8 @@ import ReplayControlBar from '@/components/replay/ReplayControlBar';
 import { useReplayClock } from '@/hooks/useReplayClock';
 import { feedReplayChart } from '@/utils/feedReplayChart';
 import { backtestApi } from '../../api';
-import type { ReplayData, ReplayKline, SymbolInfo } from '../../types/backtest';
+import type { ReplayData, ReplayKline, InstrumentInfo } from '../../types/backtest';
+import { instrumentIdToRawSymbol, type InstrumentId } from '@/utils/instrumentId';
 import { buildLeverageMap } from '../../types/backtest';
 import PortfolioReplayView from './PortfolioReplayView';
 // 显式带 .tsx 扩展名：同目录存在仅大小写不同的 factorSnapshot.ts，
@@ -69,9 +70,9 @@ const toChartKlines = (klines: ReplayKline[]): KLineData[] =>
 
 const BacktestReplay = () => {
   const { backtestId } = useParams<{ backtestId: string }>();
-  // 详情页跳转可携带 ?symbol= 指定初始品种
+  // 仅接受新 instrument_id；旧 ?symbol= 不做兼容或猜测。
   const [searchParams] = useSearchParams();
-  const initialSymbol = searchParams.get('symbol') || '';
+  const initialInstrument = searchParams.get('instrument_id') || '';
   const { t } = useTranslation();
   const { message } = App.useApp();
   // 统一返回逻辑：returnUrl 优先（保留列表筛选状态），否则历史返回
@@ -87,9 +88,8 @@ const BacktestReplay = () => {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // 货币对相关状态
-  const [symbols, setSymbols] = useState<SymbolInfo[]>([]);
-  const [selectedSymbol, setSelectedSymbol] = useState<string>('');
+  const [instruments, setInstruments] = useState<InstrumentInfo[]>([]);
+  const [selectedInstrument, setSelectedInstrument] = useState<InstrumentId | ''>('');
   const [loadingSymbols, setLoadingSymbols] = useState<boolean>(false);
 
   // 推进回调 ref：rAF 引擎只认引用稳定的转发通道，实际逻辑每渲染重赋值。
@@ -228,38 +228,32 @@ const BacktestReplay = () => {
    * 后端返回数据结构: { symbols: ["ETH/USDT", "BTC/USDT"], total: 2 }
    * 注意：apiRequest 已经通过响应拦截器返回 data 字段，不需要再访问 .data
    */
-  const loadSymbols = async () => {
+  const loadInstruments = async () => {
     if (!backtestId) return;
 
     setLoadingSymbols(true);
     setError(null);
 
     try {
-      const data = await backtestApi.getBacktestSymbols(backtestId);
-      // 适配新的数据结构：后端返回字符串数组
-      const symbolList: string[] = data?.symbols || [];
-      
-      // 将字符串数组转换为 SymbolInfo 数组用于下拉列表显示
-      const formattedSymbols: SymbolInfo[] = symbolList.map((symbol: string) => ({
-        symbol,
+      const data = await backtestApi.getBacktestInstruments(backtestId);
+      const instrumentIds: InstrumentId[] = data?.instrument_ids || [];
+      const formatted: InstrumentInfo[] = instrumentIds.map((instrument_id) => ({
+        instrument_id,
         status: 'success',
-        message: t('backtest_symbol_success')
+        message: t('backtest_symbol_success'),
       }));
-      
-      setSymbols(formattedSymbols);
 
-      // 多品种默认全局视角；单品种固定品种视角
-      setViewMode(symbolList.length > 1 ? 'portfolio' : 'symbol');
+      setInstruments(formatted);
+      setViewMode(instrumentIds.length > 1 ? 'portfolio' : 'symbol');
 
-      if (formattedSymbols.length > 0) {
-        // 优先使用详情页携带的品种（需在结果品种列表中），否则取第一个
-        const preferred = initialSymbol && symbolList.includes(initialSymbol)
-          ? initialSymbol
-          : formattedSymbols[0].symbol;
-        setSelectedSymbol(preferred);
+      if (formatted.length > 0) {
+        const preferred = initialInstrument && instrumentIds.includes(initialInstrument)
+          ? initialInstrument
+          : formatted[0].instrument_id;
+        setSelectedInstrument(preferred);
       }
     } catch (err) {
-      console.error('加载货币对列表失败:', err);
+      console.error('加载回测标的列表失败:', err);
       message.error(t('backtest_load_symbols_failed'));
     } finally {
       setLoadingSymbols(false);
@@ -270,14 +264,14 @@ const BacktestReplay = () => {
    * 加载回放数据
    * 后端新格式：data 中包含 kline_data, trades, equity_curve, metrics, backtest_config 等
    */
-  const loadReplayData = async (symbol?: string) => {
+  const loadReplayData = async (instrumentId?: InstrumentId) => {
     if (!backtestId) return;
 
     setLoading(true);
     setError(null);
 
     try {
-      const response = await backtestApi.getReplayData(backtestId, symbol);
+      const response = await backtestApi.getReplayData(backtestId, instrumentId);
 
       // 后端返回的新格式：response 直接是 data 内容
       // 包含：id, strategy_name, backtest_config, metrics, equity_curve, trades, kline_data, equity_data, status, created_at, metadata
@@ -289,7 +283,7 @@ const BacktestReplay = () => {
         trades_length: data.trades?.length || 0,
         equity_curve_length: data.equity_curve?.length || 0,
         strategy_name: data.strategy_name,
-        symbol: data.backtest_config?.symbol || symbol,
+        instrument_id: data.backtest_config?.instrument_id || instrumentId,
         interval: data.backtest_config?.interval,
       });
 
@@ -304,7 +298,7 @@ const BacktestReplay = () => {
         // 生效保证金回显：仅启用保证金时回放交易表显示「保证金占用」列
         margin_applied: data.margin_applied ?? false,
         margin_specs_effective: data.margin_specs_effective ?? [],
-        symbol: data.backtest_config?.symbol || symbol || 'BTCUSDT',
+        instrument_id: data.backtest_config?.instrument_id || instrumentId || '',
         interval: data.backtest_config?.interval || '15m',
       };
 
@@ -321,8 +315,8 @@ const BacktestReplay = () => {
   /**
    * 处理货币对切换
    */
-  const handleSymbolChange = (value: string) => {
-    setSelectedSymbol(value);
+  const handleInstrumentChange = (value: InstrumentId) => {
+    setSelectedInstrument(value);
     handleReset();
     loadReplayData(value);
   };
@@ -376,18 +370,18 @@ const BacktestReplay = () => {
 
   // 组件挂载时加载货币对列表
   useEffect(() => {
-    loadSymbols();
+    loadInstruments();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时一次性初始化
   }, [backtestId]);
 
   // 货币对列表加载完成后（且处于品种视角）加载回放数据；
   // 从全局视角切回时重新加载，以便重新初始化图表
   useEffect(() => {
-    if (viewMode === 'symbol' && selectedSymbol) {
-      loadReplayData(selectedSymbol);
+    if (viewMode === 'symbol' && selectedInstrument) {
+      loadReplayData(selectedInstrument);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
-  }, [viewMode, selectedSymbol]);
+  }, [viewMode, selectedInstrument]);
 
   // 数据就绪或游标变化 → 统一喂数四连（refreshData / 本地指标 / 后端指标 / scrollToDataIndex）。
   // viewChanging 进依赖原因同 loadReplayData effect 注释：过渡 Spin 期间容器卸载，
@@ -430,13 +424,13 @@ const BacktestReplay = () => {
   }
 
   // §5 页头副标只写真实数据：当前品种 · 周期（未加载数据时不渲染）
-  const replaySubtitle = [selectedSymbol, replayData?.backtest_config?.interval]
+  const replaySubtitle = [selectedInstrument, replayData?.backtest_config?.interval]
     .filter(Boolean)
     .join(' · ') || undefined;
 
   return (
     <PageContainer title={t('backtest_replay')} subtitle={replaySubtitle} onBack={handleBack}>
-      {symbols.length > 1 && (
+      {instruments.length > 1 && (
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 12 }}>
           <Segmented
             value={viewMode}
@@ -447,7 +441,10 @@ const BacktestReplay = () => {
       )}
 
       {viewMode === 'portfolio' && backtestId ? (
-        <PortfolioReplayView backtestId={backtestId} symbols={symbols.map((s) => s.symbol)} />
+        <PortfolioReplayView
+          backtestId={backtestId}
+          instrumentIds={instruments.map((item) => item.instrument_id)}
+        />
       ) : (
       <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
         <ReplayControlBar
@@ -469,17 +466,17 @@ const BacktestReplay = () => {
               <StockOutlined style={{ fontSize: 18, color: 'var(--qc-info)' }} />
               <span style={{ fontWeight: 500 }}>{t('symbol')}</span>
               <Select
-                value={selectedSymbol}
-                onChange={handleSymbolChange}
-                style={{ width: 140 }}
-                disabled={loadingSymbols || symbols.length === 0}
+                value={selectedInstrument}
+                onChange={handleInstrumentChange}
+                style={{ width: 230 }}
+                disabled={loadingSymbols || instruments.length === 0}
                 loading={loadingSymbols}
                 placeholder={t('select_symbol_placeholder')}
                 suffixIcon={<StockOutlined />}
               >
-                {symbols.map((symbol) => (
-                  <Option key={symbol.symbol} value={symbol.symbol}>
-                    {symbol.symbol}
+                {instruments.map((item) => (
+                  <Option key={item.instrument_id} value={item.instrument_id}>
+                    {item.instrument_id}
                   </Option>
                 ))}
               </Select>
@@ -499,8 +496,9 @@ const BacktestReplay = () => {
             ref={shellRef}
             chartId="backtest-replay-kline"
             symbol={{
-              code: (replayData?.symbol || selectedSymbol || '').replace(/USDT$/, '/USDT'),
-              name: selectedSymbol || replayData?.symbol,
+              // 图表宿主消费 raw 行情代码；身份提交与筛选仍使用完整 instrument_id。
+              code: instrumentIdToRawSymbol(replayData?.instrument_id || selectedInstrument || ''),
+              name: selectedInstrument || replayData?.instrument_id,
             }}
             periods={periodItems}
             currentPeriod={interval}
@@ -552,7 +550,7 @@ const BacktestReplay = () => {
                     data={visibleTrades}
                     loading={loading}
                     pagination={true}
-                    leverageBySymbol={buildLeverageMap(
+                    leverageByInstrument={buildLeverageMap(
                       replayData.margin_applied,
                       replayData.margin_specs_effective
                     )}

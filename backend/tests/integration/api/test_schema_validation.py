@@ -72,14 +72,14 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
-            symbols=["BTCUSDT", "ETHUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
             interval="1d",
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
             initial_cash=10000.0,
             commission=0.001,
         )
-        assert config.symbols == ["BTCUSDT", "ETHUSDT"]
+        assert config.instrument_ids == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
         assert config.interval == "1d"
 
     def test_backtest_config_defaults(self):
@@ -87,7 +87,7 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
         )
@@ -101,27 +101,27 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         with pytest.raises(ValidationError) as exc_info:
-            BacktestConfig(symbols=["BTCUSDT"])
+            BacktestConfig(instrument_ids=["BTCUSDT.BINANCE"])
         assert "start_time" in str(exc_info.value)
 
-    def test_backtest_config_empty_symbols(self):
-        """测试空交易对列表"""
+    def test_backtest_config_empty_instrument_ids(self):
+        """测试空标的列表"""
         from backtest.schemas import BacktestConfig
 
         with pytest.raises(ValidationError) as exc_info:
             BacktestConfig(
-                symbols=[],
+                instrument_ids=[],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
             )
-        assert "symbols" in str(exc_info.value)
+        assert "instrument_ids" in str(exc_info.value)
 
     def test_backtest_config_invalid_interval(self):
         """测试无效的时间周期"""
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             interval="invalid",
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
@@ -134,7 +134,7 @@ class TestBacktestSchemas:
 
         with pytest.raises(ValidationError) as exc_info:
             BacktestConfig(
-                symbols=["BTCUSDT"],
+                instrument_ids=["BTCUSDT.BINANCE"],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
                 initial_cash=-1000.0,
@@ -146,7 +146,7 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
             commission=0.5,
@@ -185,7 +185,7 @@ class TestBacktestSchemas:
         request = BacktestRunRequest(
             strategy_config=StrategyConfig(strategy_name="SmaCross", params={"n1": 10, "n2": 20}),
             backtest_config=BacktestConfig(
-                symbols=["BTCUSDT"],
+                instrument_ids=["BTCUSDT.BINANCE"],
                 interval="1d",
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
@@ -200,7 +200,7 @@ class TestBacktestSchemas:
         with pytest.raises(ValidationError) as exc_info:
             BacktestRunRequest(
                 backtest_config=BacktestConfig(
-                    symbols=["BTCUSDT"],
+                    instrument_ids=["BTCUSDT.BINANCE"],
                     start_time="2023-01-01 00:00:00",
                     end_time="2023-12-31 23:59:59",
                 )
@@ -510,20 +510,25 @@ class TestSchemaEdgeCases:
 
         formats = ["2023-01-01 00:00:00", "2023-12-31 23:59:59", "2023-06-15 12:30:45"]
         for fmt in formats:
-            config = BacktestConfig(symbols=["BTCUSDT"], start_time=fmt, end_time="2023-12-31 23:59:59")
+            config = BacktestConfig(instrument_ids=["BTCUSDT.BINANCE"], start_time=fmt, end_time="2023-12-31 23:59:59")
             assert config.start_time == fmt
 
     def test_array_with_various_types(self):
         """测试包含各种类型的数组"""
         from backtest.schemas import BacktestConfig
 
-        symbols = ["BTCUSDT", "ETH-USDT", "ADA_USDT", "XRP/USD"]
+        instrument_ids = [
+            "BTCUSDT.BINANCE",
+            "ETH-USDT.BINANCE",
+            "ADA_USDT.BINANCE",
+            "XRP/USD.BINANCE",
+        ]
         config = BacktestConfig(
-            symbols=symbols,
+            instrument_ids=instrument_ids,
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
         )
-        assert len(config.symbols) == 4
+        assert len(config.instrument_ids) == 4
 
     def test_nested_dict_validation(self):
         """测试嵌套字典验证"""

@@ -34,7 +34,7 @@ pytestmark = [pytest.mark.upstream]
 # 恢复配置漂移会被 manifest 逐字段校验拒绝,这里故意显式写出锁契约
 _INITIAL_CASH = 100_000.0
 _INTERVAL = "1m"
-_SYMBOL = "BTC/USDT"
+_INSTRUMENT_ID = "BTCUSDT.BINANCE"
 _NS = 1_700_000_000_000_000_000  # 固定基点,与墙上时钟无关
 _BAR_STEP = 60_000_000_000  # 1m 间隔(纳秒)
 _N_BARS = 5
@@ -43,7 +43,7 @@ _N_BARS = 5
 def _bars(n: int = _N_BARS) -> dict[str, list[dict]]:
     """n 根 1m bar,价格匀速上行(纳秒时间戳)。"""
     return {
-        _SYMBOL: [
+        _INSTRUMENT_ID: [
             {
                 "timestamp": _NS + i * _BAR_STEP,
                 "open": 100.0 + i,
@@ -67,9 +67,9 @@ class AlwaysBuy:
 def _record_journal(tmp_path) -> str:
     """首跑录制:Kernel.run(journal_path=...) 生成临时 journal,返回路径。"""
     kernel = worker.Kernel(initial_cash=_INITIAL_CASH, interval=_INTERVAL)
-    kernel.add_strategy(AlwaysBuy(), symbol=_SYMBOL)
+    kernel.add_strategy(AlwaysBuy(), instrument_id=_INSTRUMENT_ID)
     journal = str(tmp_path / "live.journal")
-    result = kernel.run(bars_by_symbol=_bars(), journal_path=journal)
+    result = kernel.run(bars_by_instrument_id=_bars(), journal_path=journal)
     assert result.n_bars == _N_BARS, "夹具前置条件:本次运行应消费全部 bar"
     return journal
 
@@ -92,7 +92,7 @@ def test_resume_replay_snapshot_contract(tmp_path) -> None:
     """
     journal = _record_journal(tmp_path)
     recovery = worker.LiveRecovery(initial_cash=_INITIAL_CASH, interval=_INTERVAL)
-    recovery.add_strategy(AlwaysBuy(), symbol=_SYMBOL)
+    recovery.add_strategy(AlwaysBuy(), instrument_id=_INSTRUMENT_ID)
     snap = recovery.resume(journal)
 
     assert set(snap) == {
@@ -113,11 +113,11 @@ def test_reconcile_report_contract(tmp_path) -> None:
     """对账 report 键集合与 serde 字段形状;持仓 break 带 instrument/local/venue。"""
     journal = _record_journal(tmp_path)
     recovery = worker.LiveRecovery(initial_cash=_INITIAL_CASH, interval=_INTERVAL)
-    recovery.add_strategy(AlwaysBuy(), symbol=_SYMBOL)
+    recovery.add_strategy(AlwaysBuy(), instrument_id=_INSTRUMENT_ID)
     local = recovery.resume(journal)
 
     # 本地无仓 vs 交易所有仓 → 必然产生持仓 break 并冻结该品种
-    venue = {"positions": {_SYMBOL: 1.5}, "cash": _INITIAL_CASH, "fill_ids": []}
+    venue = {"positions": {_INSTRUMENT_ID: 1.5}, "cash": _INITIAL_CASH, "fill_ids": []}
     report = worker.reconcile(local, venue)
 
     assert set(report) == {
@@ -136,9 +136,9 @@ def test_reconcile_report_contract(tmp_path) -> None:
     assert report["position_breaks"], "有持仓差异时 position_breaks 不得为空"
     brk = report["position_breaks"][0]
     assert set(brk) == {"instrument", "local", "venue"}
-    assert brk["instrument"] == _SYMBOL
+    assert brk["instrument"] == _INSTRUMENT_ID
     assert brk["venue"] == 1.5 and brk["local"] == 0.0
-    assert report["frozen_instruments"] == [_SYMBOL]
+    assert report["frozen_instruments"] == [_INSTRUMENT_ID]
     assert report["cash_break"] is None, "现金一致时 cash_break 必须是 None"
 
 
@@ -146,13 +146,13 @@ def test_resume_guard_semantics(tmp_path) -> None:
     """门禁三分支:干净放行 / 持仓 break 拒绝 / 仅成交差异放行(告警责任在调用方)。"""
     journal = _record_journal(tmp_path)
     recovery = worker.LiveRecovery(initial_cash=_INITIAL_CASH, interval=_INTERVAL)
-    recovery.add_strategy(AlwaysBuy(), symbol=_SYMBOL)
+    recovery.add_strategy(AlwaysBuy(), instrument_id=_INSTRUMENT_ID)
     local = recovery.resume(journal)
 
     clean = worker.reconcile(local, {"positions": {}, "cash": _INITIAL_CASH, "fill_ids": []})
     worker.resume_guard(clean)  # 不抛即通过
 
-    broken = worker.reconcile(local, {"positions": {_SYMBOL: 1.0}, "cash": _INITIAL_CASH, "fill_ids": []})
+    broken = worker.reconcile(local, {"positions": {_INSTRUMENT_ID: 1.0}, "cash": _INITIAL_CASH, "fill_ids": []})
     with pytest.raises(ValueError, match="恢复门禁"):
         worker.resume_guard(broken)
 

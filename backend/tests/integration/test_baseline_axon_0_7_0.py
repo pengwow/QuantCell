@@ -68,13 +68,13 @@ def test_funding_arbitrage_delta_neutral_invariant(tmp_path: Path) -> None:
     df = _flat_kline(n=192)
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
         data=df,
         funding_history_path=str(funding_csv),
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
     report = svc.run()
 
@@ -96,9 +96,11 @@ def test_funding_arbitrage_delta_neutral_invariant(tmp_path: Path) -> None:
 
     perp = swap_instrument("BTC", "USDT", settle="usd_margin", contract_size=1.0)
     spot = spot_instrument("BTC", "USDT")
+    perp_id = "BTCUSDT-PERP.BINANCE"
+    spot_id = "BTCUSDT.BINANCE"
 
-    strategy = FundingArbitrage(StrategyConfig(name="funding_arbitrage", symbol="BTCUSDT-PERP"))
-    ctx = StrategyContext(symbol="BTCUSDT-PERP", spot_symbol="BTCUSDT")
+    strategy = FundingArbitrage(StrategyConfig(name="funding_arbitrage", instrument_id="BTCUSDT-PERP.BINANCE"))
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", spot_instrument_id="BTCUSDT.BINANCE")
     ctx.account_equity = initial_cash
     strategy.on_start(ctx)
 
@@ -132,8 +134,8 @@ def test_funding_arbitrage_delta_neutral_invariant(tmp_path: Path) -> None:
                 break
 
         engine.set_clock(ts_ns)
-        engine.begin_bar(price=close, instrument=perp)
-        engine.begin_bar(price=close, instrument=spot)
+        engine.begin_bar_for_id(instrument_id=perp_id, price=close, instrument=perp)
+        engine.begin_bar_for_id(instrument_id=spot_id, price=close, instrument=spot)
 
         action = strategy.on_bar(bar, ctx)
         ctx.spot_target_position = getattr(ctx, "spot_target_position", 0.0)
@@ -143,13 +145,13 @@ def test_funding_arbitrage_delta_neutral_invariant(tmp_path: Path) -> None:
         spot_ratio = float(getattr(ctx, "spot_target_position", 0.0) or 0.0)
         spot_qty = spot_ratio * ctx.account_equity / close
 
-        engine.set_target_position(perp, perp_qty)
-        engine.set_target_position(spot, spot_qty)
+        engine.set_target_position_for_id(perp_id, perp, perp_qty)
+        engine.set_target_position_for_id(spot_id, spot, spot_qty)
         engine.rebalance_to_target()
 
-        # 捕获实时仓位差
-        perp_pos = engine.get_position(perp)
-        spot_pos = engine.get_position(spot)
+        # 捕获实时仓位差：同 raw 的 spot/perp 必须分别查询。
+        perp_pos = engine.get_position_for_id(perp_id)
+        spot_pos = engine.get_position_for_id(spot_id)
         delta = abs(perp_pos + spot_pos)
         if perp_pos != 0.0 or spot_pos != 0.0:
             in_position_bars += 1
@@ -157,7 +159,7 @@ def test_funding_arbitrage_delta_neutral_invariant(tmp_path: Path) -> None:
 
         if ts_ms in funding_history:
             rate_at = funding_history[ts_ms]
-            engine.push_funding(perp, rate_at, close, ts_ns + 1)
+            engine.push_funding_for_id(perp_id, perp, rate_at, close, ts_ns + 1)
             while engine.pending_events > 0:
                 engine.step()
 
@@ -184,7 +186,7 @@ def test_funding_arbitrage_spot_disabled_falls_back_to_single_leg(
     df = _flat_kline(n=192)
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
@@ -210,13 +212,13 @@ def test_funding_arbitrage_funding_csv_mid_backtest(tmp_path: Path) -> None:
     df = _flat_kline(n=192)
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
         data=df,
         funding_history_path=str(funding_csv),
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
     report = svc.run()
     assert report.total_funding_pnl > 0.0, f"中段 funding 应累加,got {report.total_funding_pnl}"
@@ -237,13 +239,13 @@ def test_funding_arbitrage_pnl_breakdown_is_consistent(tmp_path: Path) -> None:
     df = _flat_kline(n=192)
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
         data=df,
         funding_history_path=str(funding_csv),
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
     report = svc.run()
 
@@ -264,13 +266,13 @@ def test_funding_arbitrage_zero_funding_yields_zero_funding_pnl(tmp_path: Path) 
     df = _flat_kline(n=192)
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT-PERP",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         output_dir=tmp_path,
         data=df,
         funding_history_path=str(funding_csv),
-        spot_symbol="BTCUSDT",
+        spot_instrument_id="BTCUSDT.BINANCE",
     )
     report = svc.run()
     assert report.total_funding_pnl == 0.0, f"0 funding rate 应得 0 funding_pnl,got {report.total_funding_pnl}"

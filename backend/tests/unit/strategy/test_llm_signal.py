@@ -60,7 +60,7 @@ def test_heuristic_hold_when_no_cross():
 def test_on_bar_warmup_hold():
     """冷启动阶段全部 Hold。"""
     s = LLMSignalStrategy(StrategyConfig(name="llm_signal", params={"fast": 3, "slow": 5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     for p in [100.0] * 5:
         a = s.on_bar(_bar(p), ctx)
@@ -70,7 +70,7 @@ def test_on_bar_warmup_hold():
 def test_on_bar_buy_signal():
     """金叉后返回 Buy Action。"""
     s = LLMSignalStrategy(StrategyConfig(name="llm_signal", params={"fast": 3, "slow": 5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     prices = [100.0] * 6 + [110.0, 120.0, 130.0]
     actions = [s.on_bar(_bar(p), ctx) for p in prices]
@@ -80,7 +80,7 @@ def test_on_bar_buy_signal():
 def test_on_bar_sell_signal():
     """死叉后返回 Sell Action。"""
     s = LLMSignalStrategy(StrategyConfig(name="llm_signal", params={"fast": 3, "slow": 5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     prices = [100.0] * 4 + [120.0, 130.0, 140.0, 150.0, 100.0, 80.0, 60.0]
     actions = [s.on_bar(_bar(p), ctx) for p in prices]
@@ -101,7 +101,7 @@ def test_llm_mode_with_mock_provider():
             params={"mode": "llm", "fast": 3, "slow": 5, "llm_provider": mock_provider},
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     # 喂足够K线触发信号
     for p in [100.0] * 6:
@@ -125,7 +125,7 @@ def test_llm_mode_parse_error_fallback():
             params={"mode": "llm", "fast": 3, "slow": 5, "llm_provider": bad_provider},
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     for p in [100.0] * 6:
         s.on_bar(_bar(p), ctx)
@@ -141,7 +141,7 @@ def test_llm_mode_no_provider_fallback():
             params={"mode": "llm", "fast": 3, "slow": 5},  # no llm_provider
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     for p in [100.0] * 6:
         s.on_bar(_bar(p), ctx)
@@ -157,7 +157,7 @@ def test_position_pct_config():
             params={"fast": 3, "slow": 5, "position_pct": 0.5},
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     s.on_start(ctx)
     prices = [100.0] * 6 + [110.0, 120.0, 130.0]
     actions = [s.on_bar(_bar(p), ctx) for p in prices]

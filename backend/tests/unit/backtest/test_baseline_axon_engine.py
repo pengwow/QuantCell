@@ -41,7 +41,7 @@ def test_baseline_dual_ma_via_axon_engine(tmp_path: Path, trending_kline: pd.Dat
     """
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -62,7 +62,7 @@ def test_baseline_total_trades_uses_result_trades(tmp_path: Path, trending_kline
 
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -74,7 +74,7 @@ def test_baseline_total_trades_uses_result_trades(tmp_path: Path, trending_kline
     for i, close in enumerate([100.0 + j * 0.5 for j in range(50)]):
         ts = 1_700_000_000_000_000_000 + i * 3_600_000_000_000
         bt.set_clock(ts)
-        bt.begin_bar(price=close, instrument=spot)
+        bt.begin_bar_for_id("BTCUSDT.BINANCE", price=close, instrument=spot)
     result = bt.run()
     # trades 字段是 round-trip 列表(可能空),与 fills 区分
     assert hasattr(result, "trades")
@@ -106,7 +106,7 @@ def test_baseline_total_pnl_uses_final_nav_minus_initial(tmp_path: Path) -> None
     )
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -122,7 +122,7 @@ def test_baseline_sharpe_uses_bar_nav_curve(tmp_path: Path, trending_kline: pd.D
     """Task 5:sharpe_ratio 用 bar_nav_curve 重算(避免 0.7.0 短回测失真)。"""
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -150,7 +150,7 @@ def test_baseline_axon_0_10_0_new_fields(tmp_path: Path) -> None:
     )
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,

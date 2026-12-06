@@ -9,7 +9,7 @@ from strategy import Action, BaseStrategy, StrategyConfig
 
 class SpyStrategy(BaseStrategy):
     def __init__(self):
-        super().__init__(StrategyConfig(name="spy", symbol="BTCUSDT"))
+        super().__init__(StrategyConfig(name="spy", instrument_id="BTCUSDT.BINANCE"))
         self.records: list[tuple[int, dict, int]] = []
 
     def on_bar(self, bar: dict, ctx) -> Action:
@@ -53,7 +53,7 @@ def test_features_injected_bar_by_bar_and_aligned_by_timestamp():
     feat = _feature_frame(df)
     spy = SpyStrategy()
 
-    BacktestLoop(initial_cash=100_000.0).run(spy, df, symbol="BTCUSDT", feature_dataframe=feat)
+    BacktestLoop(initial_cash=100_000.0).run(spy, df, instrument_id="BTCUSDT.BINANCE", feature_dataframe=feat)
 
     assert len(spy.records) == len(df)
     # 热身期：因子不注入、rank 为默认 0
@@ -70,7 +70,11 @@ def test_features_injected_bar_by_bar_and_aligned_by_timestamp():
 def test_no_feature_dataframe_means_empty_features():
     df = _ohlcv()
     spy = SpyStrategy()
-    BacktestLoop(initial_cash=100_000.0).run(spy, df, symbol="BTCUSDT")
+    BacktestLoop(initial_cash=100_000.0).run(spy, df, instrument_id="ETHUSDT.BINANCE")
+    # 复用实例的初始配置是 BTC，本次 ETH 回测必须同步 config/ctx。
+    assert spy.config.instrument_id == "ETHUSDT.BINANCE"
+    assert spy._ctx is not None
+    assert spy._ctx.instrument_id == "ETHUSDT.BINANCE"
     assert all(features == {} for _, features, _ in spy.records)
     assert all(rank == 0 for _, _, rank in spy.records)
 
@@ -79,7 +83,7 @@ def test_feature_frame_without_rank_column():
     df = _ohlcv()
     feat = _feature_frame(df, with_rank=False)
     spy = SpyStrategy()
-    BacktestLoop(initial_cash=100_000.0).run(spy, df, symbol="BTCUSDT", feature_dataframe=feat)
+    BacktestLoop(initial_cash=100_000.0).run(spy, df, instrument_id="BTCUSDT.BINANCE", feature_dataframe=feat)
     # 因子正常注入；无 rank 列时 bar 不带真实排名（默认 0）
     assert "momentum_5d" in spy.records[-1][1]
     assert spy.records[-1][2] == 0
@@ -99,7 +103,7 @@ def test_features_aligned_when_data_is_datetime_index():
         index=dt_index,
     )
     spy = SpyStrategy()
-    BacktestLoop(initial_cash=100_000.0).run(spy, df_dt, symbol="BTCUSDT", feature_dataframe=feat)
+    BacktestLoop(initial_cash=100_000.0).run(spy, df_dt, instrument_id="BTCUSDT.BINANCE", feature_dataframe=feat)
 
     assert len(spy.records) == len(df_dt)
     for _ts, features, rank in spy.records[:10]:
@@ -148,10 +152,10 @@ def test_futures_mode_uses_swap_instrument_with_funding(monkeypatch):
         positions={},
     )
 
-    def _fake_push(instrument, funding_rate, mark_price, timestamp_ns):
-        push_calls.append((instrument, funding_rate, mark_price, timestamp_ns))
+    def _fake_push(instrument_id, instrument, funding_rate, mark_price, timestamp_ns):
+        push_calls.append((instrument_id, instrument, funding_rate, mark_price, timestamp_ns))
 
-    fake_engine.push_funding.side_effect = _fake_push
+    fake_engine.push_funding_for_id.side_effect = _fake_push
     monkeypatch.setattr(bl, "_NativeBacktestEngine", MagicMock(return_value=fake_engine))
 
     ohlcv = _ohlcv(5)
@@ -165,7 +169,7 @@ def test_futures_mode_uses_swap_instrument_with_funding(monkeypatch):
     bl.BacktestLoop(initial_cash=100_000.0).run(
         SpyStrategy(),
         ohlcv,
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         trading_mode="futures",
         funding_df=funding_df,
     )
@@ -174,9 +178,10 @@ def test_futures_mode_uses_swap_instrument_with_funding(monkeypatch):
     fake_engine.add_funding_data.assert_not_called()
     # 命中 2 个 funding 时刻
     assert len(push_calls) == 2
-    for instrument, _rate, _mark, _ts in push_calls:
+    for instrument_id, instrument, _rate, _mark, _ts in push_calls:
+        assert instrument_id == "BTCUSDT.BINANCE"
         assert instrument["kind"] == "swap"
         assert instrument["base"] == "BTC"
         assert instrument["quote"] == "USDT"
     # 校验按 bar 时间戳精确匹配
-    assert [ts for _, _, _, ts in push_calls] == funding_ts
+    assert [ts for _, _, _, _, ts in push_calls] == funding_ts

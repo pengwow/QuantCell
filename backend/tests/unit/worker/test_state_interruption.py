@@ -12,6 +12,7 @@
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -69,14 +70,28 @@ async def test_stop_worker_after_interrupted_settlement_converges():
         service = WorkerCoreService()
         # 复现启动收口现场：lifespan 恢复扫描 transition(interrupted) 成功后的缓存状态
         worker_state_manager._state_cache[wid] = WorkerStateRecord(worker_id=wid, status="interrupted")
+
+        class _DB:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def commit(self):
+                pass
+
         with (
             patch.object(worker_state_manager, "_persist_state", new=AsyncMock()),
-            patch.object(service, "stop_worker", return_value={"worker_id": wid, "status": "stopped"}),
+            patch("worker.strategy_manager.get_db_session", return_value=_DB()),
+            patch("worker.strategy_manager.crud.update_worker_status"),
+            patch.object(service, "get_db", return_value=_DB()),
+            patch("worker.core_service.crud.get_worker", return_value=SimpleNamespace(id=wid)),
         ):
             # 修复前此处抛 WorkerOperationException("当前状态 (interrupted) 不允许停止")
             result = await service.async_stop_worker(wid)
             assert result["status"] == "stopping"
-            # 等后台收尾 runner 跑完（幂等 stop 收尾 + 状态机补转 stopped）
+            # 等后台真实 manager stop 完成 stopping→stopped（core 不再重复补写）
             for _ in range(100):
                 await asyncio.sleep(0.01)
             assert worker_state_manager._state_cache[wid].status == "stopped"

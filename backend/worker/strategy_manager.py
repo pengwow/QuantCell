@@ -24,18 +24,21 @@ from typing import Any
 
 from axon_quant import worker as axon_worker
 
+from instrument_ids import to_raw_symbol
 from marketdata.service import fetch_latest_price
 from observability import metrics as obs_metrics
 from observability import runtime_health
 from strategy.decision_recording import default_replay_dir, worker_replay_path, wrap_rl_predict
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
+from utils.paths import get_persistent_dir
 
 from . import crud, execution_lock, resume_auto_recovery
 from .events import EVENTS_SCHEMA_VERSION
 from .exceptions import (
     WorkerAlreadyRunningException,
     WorkerNotFoundException,
+    WorkerOperationException,
 )
 from .live_trade_sync import LIVE_TRADE_SYNC_INTERVAL_S, LiveTradeSync, find_orphan_fill_client_ids
 from .log_utils import append_worker_error_log, start_worker_log_sink, stop_worker_log_sink
@@ -102,6 +105,59 @@ _WORKER_MONITOR_INTERVAL_S = 10.0
 class _TerminalDriverError(Exception):
     """驱动线程终态故障标记：失败路径已落 worker error 并清理运行态，
     监督循环收到此异常必须直接退出，不得再自愈重试（重试会与已落终态矛盾）。"""
+
+
+class _StalePaperStartError(RuntimeError):
+    """启动结果已被换代或停止请求作废，不得清理新 run 或覆盖最终状态。"""
+
+
+def get_book_data_dir() -> Path:
+    """簿录制/回放的受控根目录；桌面端随持久化数据目录迁移。"""
+    backend_dir = Path(__file__).resolve().parents[1]
+    return get_persistent_dir("books", backend_dir / "data" / "books")
+
+
+def _resolve_positive_tick_interval_s(params: dict[str, Any], key: str, default_ms: int = 50) -> float:
+    tick_interval_ms = int(params.get(key, default_ms))
+    if tick_interval_ms <= 0:
+        raise ValueError(f"{key} 必须是正整数")
+    return tick_interval_ms / 1000.0
+
+
+def _resolve_replay_tick_interval_s(params: dict[str, Any]) -> float | None:
+    """回放模式的 tick 间隔；未配置簿回放时保持原有 bar 等待节奏。"""
+    if not params.get("book_replay_path"):
+        return None
+    return _resolve_positive_tick_interval_s(params, "book_replay_tick_interval_ms")
+
+
+def _paper_gateway_enabled(params: dict[str, Any]) -> bool:
+    return bool(params.get("book_gateway_enabled", False))
+
+
+def _normalize_paper_market_type(value: Any) -> str:
+    """paper 的 spot 是历史表单默认值，但 K 线一直走 USDT-M fapi，按永续别名处理。"""
+    market_type = str(value or "swap")
+    if market_type in ("spot", "future", "futures", "swap"):
+        return "swap"
+    raise ValueError("实时 gateway 簿当前仅支持 binance USDT-M 永续行情")
+
+
+def _resolve_book_replay_path(raw_path: Any) -> Path:
+    """把 worker 参数中的相对路径限制在 book 数据根目录内。"""
+    text = str(raw_path or "").strip()
+    if not text:
+        raise ValueError("book_replay_path 不能为空")
+    candidate = Path(text)
+    if candidate.is_absolute():
+        raise ValueError("book_replay_path 只允许 book 数据目录内的相对路径")
+    root = get_book_data_dir().resolve()
+    resolved = (root / candidate).resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError("book_replay_path 越界：必须位于 book 数据目录内")
+    if not resolved.is_file():
+        raise ValueError(f"book_replay_path 文件不存在: {text}")
+    return resolved
 
 
 def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, Any]) -> tuple[str, str]:
@@ -227,6 +283,13 @@ class StrategyManager:
         # 规则/LLM paper、RL paper、RL live 三类运行共用，停机统一走 stop_strategy；
         # live 额外带 journal_path，paper 无持久化
         self._kernel_runs: dict[int, dict[str, Any]] = {}
+        # 每个 worker 一把生命周期锁：start 的状态转换/装配/错误收口与 stop 的
+        # pop/shutdown/finalize 全程互斥。threading.Lock 可跨 asyncio.run 工作线程。
+        # start 使用非阻塞获取拒绝并发；stop 可等待，但等待过程可取消且不占线程。
+        self._start_locks: dict[int, threading.Lock] = {}
+        self._starting_workers: set[int] = set()
+        self._stopping_workers: set[int] = set()
+        self._locks_guard = threading.Lock()
         # 监护线程启动标志（initialize 幂等之外的二道闸：泳道测试会重复调 initialize）
         self._monitor_started = False
 
@@ -308,15 +371,31 @@ class StrategyManager:
             runtime = strategy_registry.get(worker_id)
             if runtime is None or runtime.status != "running":
                 continue
-            logger.error(
-                f"[StrategyManager] 监护扫描发现驱动线程已死但状态仍 running，兜底落 error: worker_id={worker_id}"
-            )
+            # 与 stop/start 共用生命周期锁；获取失败说明正在换代，直接跳过本轮。
+            # 锁内必须重新按 run 身份检查，防止扫描期间旧 run 已被 stop 清掉、
+            # B 的新 run 已登记后，旧扫描把 B 写成 error 并删除。
+            if not self._rule_paper_start_lock(worker_id).acquire(blocking=False):
+                continue
             try:
-                obs_metrics.inc_pump_exception(worker_id, "run")
-            except Exception:
-                pass
-            self._mark_rl_live_error(worker_id, "驱动线程意外退出且未自愈（监护线程兜底清理）")
-            self._kernel_runs.pop(worker_id, None)
+                if self._kernel_runs.get(worker_id) is not run:
+                    continue
+                if run["thread"].is_alive() or (stop_event is not None and stop_event.is_set()):
+                    continue
+                runtime = strategy_registry.get(worker_id)
+                if runtime is None or runtime.status != "running":
+                    continue
+                logger.error(
+                    f"[StrategyManager] 监护扫描发现驱动线程已死但状态仍 running，兜底落 error: worker_id={worker_id}"
+                )
+                try:
+                    obs_metrics.inc_pump_exception(worker_id, "run")
+                except Exception:
+                    pass
+                self._mark_rl_live_error(worker_id, "驱动线程意外退出且未自愈（监护线程兜底清理）")
+                if self._kernel_runs.get(worker_id) is run:
+                    self._kernel_runs.pop(worker_id, None)
+            finally:
+                self._rule_paper_start_lock(worker_id).release()
 
     @staticmethod
     def _sample_process_resources() -> None:
@@ -439,12 +518,12 @@ class StrategyManager:
         strategy_name: str,
         params: dict,
         ref_prices: dict[str, float | None],
-        by_symbol: dict[str, dict[str, Any]] | None = None,
+        by_instrument: dict[str, dict[str, Any]] | None = None,
     ) -> None:
-        """按标的多份固化（spec §3 D4 + 2026-11-28 D1）。
+        """按完整 instrument_id 多份固化价格计划。
 
         ref_prices 缺失（None/<=0）→ 该标的落 pending 占位，不阻塞其他标的（Partial 固化）。
-        每标的的参数 = resolve_strategy_params(params, by_symbol, symbol)，
+        每标的的参数 = resolve_strategy_params(params, by_instrument, instrument_id)，
         与执行实例同参数（预览=执行同源）。预览是纯函数，逐标的调用互不影响。
         """
         # 函数内 import：strategy.service 在模块加载期与 workers 包有循环依赖，
@@ -461,24 +540,28 @@ class StrategyManager:
         # 9 位纳秒 ISO（项目时间戳规范），与 marketdata/service.py 同款手法
         now = datetime.now(UTC).isoformat(timespec="microseconds").replace("+00:00", "000+00:00")
         plans: dict[str, dict | None] = {}
-        for symbol, ref in ref_prices.items():
+        for instrument_id, ref in ref_prices.items():
             if ref and float(ref) > 0:
                 try:
                     plan = svc.preview_price_plan(
-                        strategy_name, resolve_strategy_params(params, by_symbol, symbol), float(ref)
+                        strategy_name,
+                        resolve_strategy_params(params, by_instrument, instrument_id),
+                        float(ref),
                     )
-                    plans[symbol] = {
-                        "symbol": symbol,
+                    plans[instrument_id] = {
+                        "instrument_id": instrument_id,
                         "state": "fixed",
                         "ref_price": float(ref),
                         "plan": plan,
                         "fixed_at": now,
                     }
                 except PlanPreviewError as exc:  # 既有 pending 占位语义
-                    plans[symbol] = None
-                    logger.warning(f"price plan pending worker_id={worker_id} symbol={symbol} code={exc.code}")
+                    plans[instrument_id] = None
+                    logger.warning(
+                        f"price plan pending worker_id={worker_id} instrument_id={instrument_id} code={exc.code}"
+                    )
             else:
-                plans[symbol] = None
+                plans[instrument_id] = None
         crud.save_worker_price_plans(int(worker_id), plans)
 
     async def _anchor_missing_refs_with_spot(
@@ -514,15 +597,19 @@ class StrategyManager:
         # market_type 口径不统一（trading_config 可能给 future、RL 标 swap、
         # ticker 端点认 futures）：别名归一后取价，仍不认识则 fetch 抛错兜 pending
         mtype = {"future": "futures", "swap": "futures"}.get(market_type, market_type)
-        for symbol, ref in ref_prices.items():
+        from instrument_ids import to_raw_symbol
+
+        for instrument_id, ref in ref_prices.items():
             if ref is not None and float(ref) > 0:
                 continue
             try:
-                quote = await fetch_latest_price(symbol, mtype, exchange)
-                ref_prices[symbol] = float(quote["price"])
+                raw_symbol = to_raw_symbol(instrument_id)
+                quote = await fetch_latest_price(raw_symbol, mtype, exchange)
+                ref_prices[instrument_id] = float(quote["price"])
             except Exception as exc:
                 logger.warning(
-                    f"price plan spot re-anchor failed worker_id={worker_id} symbol={symbol} market={mtype} err={exc}"
+                    "price plan spot re-anchor failed "
+                    f"worker_id={worker_id} instrument_id={instrument_id} market={mtype} err={exc}"
                 )
 
     async def start_strategy(self, worker_id: int, ref_price: float | dict[str, float | None] | None = None) -> bool:
@@ -531,43 +618,92 @@ class StrategyManager:
         Args:
             worker_id: Worker ID
             ref_price: 启动参考价（锚定固化价格计划；None 时计划落 pending）。
-                dict = {symbol: ref_price}（多标的，启动确认弹窗逐标的采集），
+                dict = {instrument_id: ref_price}（多标的，启动确认弹窗逐标的采集），
                 标量只锚定第一个标的、其余落 pending
 
         Returns:
             是否启动成功
         """
+        # 从 starting 转换到外层异常收口都持同一把锁：A 失败写 error 未结束时，
+        # B 不可能已 starting/running；锁释放后 B 的启动不会再被 A 的迟到异常覆盖。
+        lock = await self._acquire_lifecycle_lock(worker_id, wait=False)
+        if lock is None:
+            logger.info(f"[StrategyManager] Worker {worker_id} 启动/停止正在进行，拒绝并发启动")
+            return False
+        with self._locks_guard:
+            self._starting_workers.add(worker_id)
         try:
-            with get_db_session() as db:
-                worker = crud.get_worker(db, worker_id)
-                if worker is None:
-                    raise WorkerNotFoundException(worker_id)
+            try:
+                with get_db_session() as db:
+                    worker = crud.get_worker(db, worker_id)
+                    if worker is None:
+                        raise WorkerNotFoundException(worker_id)
 
-                logger.info(
-                    f"[StrategyManager] ===== start_strategy 被调用 ====="
-                    f"\n  worker_id={worker_id} (type={type(worker_id).__name__})"
-                    f"\n  数据库 name={worker.name}"
+                    logger.info(
+                        f"[StrategyManager] ===== start_strategy 被调用 ====="
+                        f"\n  worker_id={worker_id} (type={type(worker_id).__name__})"
+                        f"\n  数据库 name={worker.name}"
+                    )
+
+                    # Rust 日志桥按需上电（幂等）：initialize()（桥的原安装点）是泳道测试
+                    # 遗留路径，生产不调用——若不在此处装桥，paper/live 的 Rust WARN+ 告警
+                    # （订单被拒、断线重连等）永远不会进入 Python 日志面。axon 侧
+                    # try_init 抢占式幂等：已装时返回 False，静默跳过
+                    if axon_worker.install_rust_logging():
+                        logger.info("[StrategyManager] Rust 日志桥已安装（WARN+ 转发至 axon_quant.rust logger）")
+
+                    # 必须等生命周期锁到手后再写 starting。否则并发 A 尚未完成
+                    # error 收口时，B 会先写 starting，随后抢锁失败且无人收口。
+                    started_transition = await worker_state_manager.transition(worker_id, "starting")
+                    if not started_transition:
+                        current = await worker_state_manager.get_state(worker_id)
+                        status = current.status if current else "unknown"
+                        if status == "running":
+                            raise WorkerAlreadyRunningException(worker_id)
+                        raise WorkerOperationException(
+                            "启动", worker_id, f"取得启动锁后状态已变为 ({status})，本次启动已取消"
+                        )
+                    return await self._do_start_strategy_locked(worker_id, worker, db, ref_price=ref_price)
+            except WorkerNotFoundException as e:
+                logger.warning(f"[StrategyManager] {e.message}")
+                return False
+            except WorkerAlreadyRunningException as e:
+                # 重复启动的输家没有自己的 run，不能把运行中实例改成 error。
+                logger.info(f"[StrategyManager] 启动被拒: {e.message}")
+                return False
+            except _StalePaperStartError as e:
+                logger.warning(f"[StrategyManager] 过期 paper 启动失败已忽略: {e}")
+                return False
+            except Exception as e:
+                logger.error(
+                    f"[StrategyManager] 启动策略失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}"
                 )
+                await worker_state_manager.transition(worker_id, "error", error_message=str(e))
+                # 启动失败的异常发生在 per-worker 日志 sink 挂载之前，全局日志前端看不到；
+                # 手动写入 per-worker 通道（文件 + 内存环），详情页日志 tab / 头部才能看到原因
+                append_worker_error_log(worker_id, f"启动失败: {e}")
+                return False
+        finally:
+            with self._locks_guard:
+                self._starting_workers.discard(worker_id)
+            lock.release()
 
-                # Rust 日志桥按需上电（幂等）：initialize()（桥的原安装点）是泳道测试
-                # 遗留路径，生产不调用——若不在此处装桥，paper/live 的 Rust WARN+ 告警
-                # （订单被拒、断线重连等）永远不会进入 Python 日志面。axon 侧
-                # try_init 抢占式幂等：已装时返回 False，静默跳过
-                if axon_worker.install_rust_logging():
-                    logger.info("[StrategyManager] Rust 日志桥已安装（WARN+ 转发至 axon_quant.rust logger）")
+    def _rule_paper_start_lock(self, worker_id: int) -> threading.Lock:
+        with self._locks_guard:
+            return self._start_locks.setdefault(worker_id, threading.Lock())
 
-                await worker_state_manager.transition(worker_id, "starting")
-                return await self._do_start_strategy(worker_id, worker, db, ref_price=ref_price)
-        except WorkerNotFoundException as e:
-            logger.warning(f"[StrategyManager] {e.message}")
-            return False
-        except Exception as e:
-            logger.error(f"[StrategyManager] 启动策略失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}")
-            await worker_state_manager.transition(worker_id, "error", error_message=str(e))
-            # 启动失败的异常发生在 per-worker 日志 sink 挂载之前，全局日志前端看不到；
-            # 手动写入 per-worker 通道（文件 + 内存环），详情页日志 tab / 头部才能看到原因
-            append_worker_error_log(worker_id, f"启动失败: {e}")
-            return False
+    async def _acquire_lifecycle_lock(self, worker_id: int, *, wait: bool) -> threading.Lock | None:
+        """获取 worker 生命周期锁。
+
+        try_acquire 是同步非阻塞调用；等待时用 asyncio.sleep 轮询。这样任务在
+        任何 await 点被取消都不可能“随后在工作线程迟到 acquire 成功却无人释放”。
+        """
+        lock = self._rule_paper_start_lock(worker_id)
+        while not lock.acquire(blocking=False):
+            if not wait:
+                return None
+            await asyncio.sleep(0.02)
+        return lock
 
     async def _do_start_strategy(
         self, worker_id: int, worker, db=None, ref_price: float | dict[str, float | None] | None = None
@@ -585,6 +721,19 @@ class StrategyManager:
         Returns:
             是否启动成功
         """
+        # 公开 start_strategy 走 _locked 并已持锁；测试/恢复路径直调本方法时
+        # 仍自行获取同一把锁，保持启动互斥契约。
+        lock = await self._acquire_lifecycle_lock(worker_id, wait=False)
+        if lock is None:
+            raise WorkerAlreadyRunningException(worker_id)
+        try:
+            return await self._do_start_strategy_locked(worker_id, worker, db, ref_price)
+        finally:
+            lock.release()
+
+    async def _do_start_strategy_locked(
+        self, worker_id: int, worker, db=None, ref_price: float | dict[str, float | None] | None = None
+    ) -> bool:
         from .state import StrategyRuntime, strategy_registry
 
         logger.info(
@@ -608,13 +757,22 @@ class StrategyManager:
             strategy_registry.register(runtime)
             logger.info(f"[StrategyManager] Worker {worker.id} 未在注册表中，已兜底注册后继续启动")
 
+        if worker_id in self._kernel_runs:
+            residual = self._kernel_runs[worker_id]
+            if residual.get("stop_requested") or runtime.status == "error":
+                # 停止 join 超时后会保留活线程和 run。此时手动启动不是良性的
+                # “重复启动”，必须向 start_strategy 外层抛错并保留/更新 error，
+                # 不能静默返回 False 让 core 的 starting 悬挂。
+                raise RuntimeError("旧 driver 尚未退出并完成收口，请先确认停止状态后再启动")
+            raise WorkerAlreadyRunningException(worker_id)
         if runtime.is_running:
             raise WorkerAlreadyRunningException(worker_id)
 
-        # 获取交易所配置
-        exchange = getattr(worker, "exchange", "binance") or "binance"
-        if hasattr(exchange, "value"):
-            exchange = exchange.value
+        # Worker ORM 没有独立 exchange 列，真实来源是 trading_config；这里只保留
+        # 对旧对象/测试桩属性的兼容读取，稍后与配置交叉核对，不能让默认值掩盖 okx。
+        worker_exchange = getattr(worker, "exchange", None)
+        if hasattr(worker_exchange, "value"):
+            worker_exchange = worker_exchange.value
 
         # 兜底取 paper：与 schemas.TradingConfig.trading_mode 默认值一致（此前兜底 testnet
         # 会让未显式配置的 worker 假装走 testnet，实际 monetize 路径并没有 testnet 语义）
@@ -631,7 +789,6 @@ class StrategyManager:
         try:
             from backtest.strategy_loader_service import StrategyLoaderService
             from strategy.models import Strategy
-            from vocab import expand_symbol
 
             # 关联的策略对象
             strategy = getattr(worker, "strategy", None)
@@ -642,15 +799,35 @@ class StrategyManager:
                 msg = f"无法找到 worker {worker_id} 关联的策略"
                 raise ValueError(msg)
 
-            # 解析交易配置，获取品种和时间周期
+            # 解析交易配置，获取统一标的 ID 和时间周期
+            from instrument_ids import InstrumentId, raw_instrument_map
+
             trading_config = worker.get_trading_config_dict() if hasattr(worker, "get_trading_config_dict") else {}
-            symbols = worker.get_symbols() if hasattr(worker, "get_symbols") else []
+            config_exchange = trading_config.get("exchange")
+            if hasattr(config_exchange, "value"):
+                config_exchange = config_exchange.value
+            if config_exchange and worker_exchange and str(config_exchange).lower() != str(worker_exchange).lower():
+                raise ValueError(
+                    f"worker {worker_id} 的 exchange 属性 {worker_exchange} 与 "
+                    f"trading_config.exchange {config_exchange} 不一致，拒绝启动"
+                )
+            exchange = config_exchange or worker_exchange or "binance"
+            exchange = str(exchange).strip().lower()
+            instrument_ids = [
+                str(InstrumentId(value))
+                for value in (worker.get_instrument_ids() if hasattr(worker, "get_instrument_ids") else [])
+            ]
             # K线周期读取：interval 为 canonical 键，兼容迁移 41 前的旧 timeframe 键
             timeframe = trading_config.get("interval") or trading_config.get("timeframe", "1h")
 
-            if not symbols:
-                msg = f"worker {worker_id} 未配置交易品种"
+            if not instrument_ids:
+                msg = f"worker {worker_id} 未配置交易标的"
                 raise ValueError(msg)
+            for instrument_id in instrument_ids:
+                if InstrumentId(instrument_id).venue != str(exchange).upper():
+                    raise ValueError(f"标的 {instrument_id} 的 venue 与 worker exchange {exchange} 不一致，拒绝启动")
+            # 同一交易所的 raw symbol 不得同时映射到两个统一身份（如现货/永续共用 raw）。
+            raw_instrument_map(instrument_ids)
 
             # 解析策略参数
             params = {}
@@ -677,11 +854,11 @@ class StrategyManager:
             # RL 策略不走 StrategyLoaderService（那里只加载规则 / LLM 策略源码）：
             # 模型与观测规格直接注册到统一内核 / LiveDriver 的 RL host
             if (getattr(strategy, "strategy_type", None) or "rule") == "rl":
-                if len(symbols) > 1:
+                if len(instrument_ids) > 1:
                     # 路线图第 1 项：RL 按标的执行；本轮维持只挂首标的（spec D4）
                     logger.warning(
-                        f"[StrategyManager] worker {worker_id} RL 策略多标的暂只挂首个品种: "
-                        f"symbols={symbols}, 首标的={symbols[0]}"
+                        f"[StrategyManager] worker {worker_id} RL 策略多标的暂只挂首个标的: "
+                        f"instrument_ids={instrument_ids}, 首标的={instrument_ids[0]}"
                     )
                 rl_mode = trading_config.get("trading_mode", trading_mode)
                 if rl_mode == "live":
@@ -690,9 +867,9 @@ class StrategyManager:
                     raise ValueError(msg)
                 market_type = trading_config.get("market_type", "spot")
                 if rl_mode == "testnet":
-                    self.start_rl_live(worker_id, params, timeframe, symbols, exchange, market_type)
+                    self.start_rl_live(worker_id, params, timeframe, instrument_ids, exchange, market_type)
                 elif rl_mode == "paper":
-                    self.start_rl_paper(worker_id, params, timeframe, symbols, exchange, market_type)
+                    self.start_rl_paper(worker_id, params, timeframe, instrument_ids, exchange, market_type)
                 else:
                     msg = (
                         f"worker {worker_id} 的 RL 策略 trading_mode={rl_mode} 不支持，"
@@ -727,19 +904,19 @@ class StrategyManager:
             # resolve/loader 均为函数内 import：strategy 包与 workers 包循环依赖（既有注释同款）
             from strategy.param_resolver import resolve_strategy_params
 
-            by_symbol = (worker.get_config_dict() or {}).get("strategy_params_by_symbol") or {}
+            by_instrument = (worker.get_config_dict() or {}).get("strategy_params_by_instrument") or {}
             strategy_instances: dict[str, Any] = {}
-            for sym in symbols:
-                sym_params = resolve_strategy_params(params, by_symbol, sym)
-                strategy_instances[sym] = StrategyLoaderService.load_strategy(
+            for instrument_id in instrument_ids:
+                instrument_params = resolve_strategy_params(params, by_instrument, instrument_id)
+                strategy_instances[instrument_id] = StrategyLoaderService.load_strategy(
                     # Strategy 模型的策略名字段是 name（无 strategy_name 属性）
                     strategy_name=strategy.name,
-                    strategy_params=sym_params,
-                    instrument_ids=[sym],
+                    strategy_params=instrument_params,
+                    instrument_ids=[instrument_id],
                     bar_types=[timeframe],
                     run_mode="live" if rule_mode == "testnet" else "paper",
                 )
-            strategy_instance = strategy_instances[symbols[0]]
+            strategy_instance = strategy_instances[instrument_ids[0]]
         except Exception as e:
             logger.error(f"[StrategyManager] 策略加载失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}")
             # 加载失败直接抛出，由 start_strategy 的异常处理统一上报 worker error 状态
@@ -756,11 +933,14 @@ class StrategyManager:
         # 批量）= 全部现价重锚。取价失败该标的落 pending，固化失败不阻断启动。
         if isinstance(ref_price, dict):
             # ref_prices dict 里缺键的标的视为缺失，走下方现价重锚
-            ref_prices = {s: ref_price.get(s) for s in symbols}
+            ref_prices = {instrument_id: ref_price.get(instrument_id) for instrument_id in instrument_ids}
         elif ref_price is not None and float(ref_price) > 0:
-            ref_prices = {symbols[0]: float(ref_price), **{s: None for s in symbols[1:]}}
+            ref_prices = {
+                instrument_ids[0]: float(ref_price),
+                **{instrument_id: None for instrument_id in instrument_ids[1:]},
+            }
         else:
-            ref_prices = {s: None for s in symbols}
+            ref_prices = {instrument_id: None for instrument_id in instrument_ids}
         # 缺失标的一律用启动实时价重锚（旧固化价不保留）；失败仍落 pending 占位
         try:
             await self._anchor_missing_refs_with_spot(
@@ -769,7 +949,7 @@ class StrategyManager:
         except Exception as exc:
             logger.warning(f"price plan spot anchor failed worker_id={worker_id} err={exc}")
         try:
-            self._persist_worker_price_plan(worker_id, strategy.name, params, ref_prices, by_symbol)
+            self._persist_worker_price_plan(worker_id, strategy.name, params, ref_prices, by_instrument)
         except Exception as exc:
             logger.warning(f"price plan persist failed worker_id={worker_id} err={exc}")
 
@@ -780,7 +960,7 @@ class StrategyManager:
                 params,
                 strategy_instances,
                 timeframe,
-                symbols,
+                instrument_ids,
                 exchange,
                 trading_config.get("market_type", "spot"),
             )
@@ -791,31 +971,93 @@ class StrategyManager:
         # 规则/LLM paper 演练统一挂 PaperDriver（testnet 公共行情 + 内置撮合，
         # 与回测 Kernel 同一份 Rust 引擎口径）
         driver, risk_enabled = self._assemble_rule_paper_driver(
-            worker_id, strategy_instances, params, timeframe, symbols
+            worker_id,
+            strategy_instances,
+            params,
+            timeframe,
+            instrument_ids,
+            exchange=exchange,
+            market_type=trading_config.get("market_type", "swap"),
         )
 
-        symbols_norm = [expand_symbol(s) for s in symbols]
+        raw_symbols = [to_raw_symbol(instrument_id) for instrument_id in instrument_ids]
+        gateway_enabled = _paper_gateway_enabled(params)
+        replay_tick_interval_s = _resolve_replay_tick_interval_s(params)
+        gateway_tick_interval_s = (
+            _resolve_positive_tick_interval_s(params, "book_gateway_tick_interval_ms") if gateway_enabled else None
+        )
         stop_event = threading.Event()
+        startup_result: dict[str, str] = {}
+        generation = uuid.uuid4().hex
         thread = threading.Thread(
             target=self._paper_thread_main,
             # 首轮拉 2 根：规则/LLM 无观测窗口预热需求（RL 传 window+2）
-            args=(worker_id, driver, timeframe, symbols_norm, 2, stop_event, risk_enabled),
+            args=(
+                worker_id,
+                driver,
+                timeframe,
+                raw_symbols,
+                2,
+                stop_event,
+                risk_enabled,
+                replay_tick_interval_s,
+                gateway_tick_interval_s,
+                gateway_enabled,
+                startup_result,
+            ),
+            kwargs={"instrument_ids": instrument_ids},
             daemon=True,
             name=f"paper-driver-{worker_id}",
         )
+        run = {
+            "generation": generation,
+            "driver": driver,
+            "stop_event": stop_event,
+            "thread": thread,
+        }
+        self._kernel_runs[worker_id] = run
         thread.start()
-        self._kernel_runs[worker_id] = {"driver": driver, "stop_event": stop_event, "thread": thread}
+        try:
+            await self._wait_for_paper_startup(worker_id, run, startup_result)
+        except Exception as exc:
+            # 当前仍持 start 生命周期锁，不可能有新 B 插入。先对本代落 error，
+            # 再按身份清理；不能先 pop 后用 get() is run 判断，否则本代也会被误判。
+            from .state import strategy_registry
+
+            if self._kernel_runs.get(worker_id) is run:
+                strategy_registry.update_status(worker_id, "error", error_message=str(exc))
+                if db is not None:
+                    crud.update_worker_status(db, worker_id, "error")
+                    db.commit()
+                self._kernel_runs.pop(worker_id, None)
+            raise
 
         logger.info(
-            f"[StrategyManager] paper driver 已装配: worker_id={worker_id}, "
-            f"symbols={symbols_norm}, interval={timeframe}"
+            f"[StrategyManager] paper driver 已启动: worker_id={worker_id}, "
+            f"instrument_ids={instrument_ids}, raw_symbols={raw_symbols}, interval={timeframe}, "
+            f"gateway_books={gateway_enabled}, bar_source={'REST' if gateway_enabled else 'feed_bar'}"
         )
 
-        # 统一收尾：注册表 / DB / worker_state 三处状态流转
-        await self._finalize_start(worker_id, runtime, db)
+        # 统一收尾：注册表 / DB / worker_state 三处状态流转；同代校验防止旧启动晚到。
+        if self._kernel_runs.get(worker_id) is not run:
+            raise _StalePaperStartError("paper 启动完成前运行实例已被新一代替换")
+        await self._finalize_start(worker_id, runtime, db, generation=generation)
 
         logger.info(f"[StrategyManager] 策略已启动: worker_id={worker_id}")
         return True
+
+    async def _wait_for_paper_startup(
+        self, worker_id: int, run: dict[str, Any], startup_result: dict[str, str]
+    ) -> None:
+        """等待驱动线程完成 connect/start；失败只清理同一代 run。"""
+        thread = run["thread"]
+        while "status" not in startup_result:
+            if not thread.is_alive():
+                break
+            await asyncio.sleep(0.05)
+        if startup_result.get("status") != "started":
+            # 不在此处 pop：调用方需要 run 身份完成同代 error 收口，然后再清理。
+            raise RuntimeError(startup_result.get("error") or "paper 驱动线程在启动完成前退出")
 
     def _assemble_rule_paper_driver(
         self,
@@ -823,7 +1065,9 @@ class StrategyManager:
         strategy_instances: dict[str, Any],
         params: dict[str, Any],
         timeframe: str,
-        symbols: list[str],
+        instrument_ids: list[str],
+        exchange: str = "binance",
+        market_type: str = "swap",
     ) -> tuple[Any, bool]:
         """装配规则/LLM 策略的 PaperDriver（不启动泵线程，可独立测试）。
 
@@ -841,43 +1085,107 @@ class StrategyManager:
         from axon_quant import worker as axon_worker
 
         from strategy.rust_adapter import RustStrategyAdapter
-        from vocab import expand_symbol
 
         if timeframe not in _PAPER_INTERVAL_SECONDS:
             msg = f"worker {worker_id} paper 模式不支持时间周期 {timeframe}，支持: {sorted(_PAPER_INTERVAL_SECONDS)}"
             raise ValueError(msg)
 
         initial_cash = float(params.get("initial_capital", 100_000.0))
-        symbols_norm = [expand_symbol(s) for s in symbols]
-        driver = axon_worker.PaperDriver(symbols_norm, initial_cash=initial_cash, interval=timeframe)
-        for sym in symbols:
-            # spec 2026-11-28 D2：逐标的独立实例（指标窗口/持仓状态隔离），共享同一账户
+        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
+        # paper 行情泵固定请求 Binance USDT-M fapi；若允许 spot ID，会把永续
+        # 行情喂给现货账务。因此这里明确只接受永续，而不是按 ID 切换错误的行情源。
+        futures_mode = all(value.split(".", 1)[0].upper().endswith("-PERP") for value in instrument_ids)
+        if not futures_mode:
+            raise ValueError(
+                "paper 当前仅支持 USDT-M 永续 instrument_id（如 BTCUSDT-PERP.BINANCE）；"
+                "历史 spot 配置须经身份迁移器按实际 fapi 行情语义转换"
+            )
+        exchange_name = str(exchange or "binance").strip().lower()
+        if exchange_name != "binance" or any(not value.upper().endswith(".BINANCE") for value in instrument_ids):
+            raise ValueError(
+                "paper 行情泵固定请求 Binance USDT-M fapi，仅支持 binance exchange "
+                "且 venue=BINANCE 的 instrument_id；其他 venue 不能共用该行情源"
+            )
+        enable_events = bool(params.get("enable_event_callbacks", False))
+        gateway_enabled = _paper_gateway_enabled(params)
+        replay_path_raw = params.get("book_replay_path")
+        recording_path_raw = params.get("book_recording_path")
+        driver_kwargs: dict[str, Any] = {}
+        if recording_path_raw:
+            # QuantCell 尚未开放录制文件的路径、轮转和清理策略，任何模式都不允许静默忽略该键。
+            raise ValueError("QuantCell paper 暂不开放 book_recording_path")
+        if gateway_enabled:
+            if not enable_events:
+                raise ValueError("配置 book_gateway_enabled 时必须同时开启 enable_event_callbacks")
+            if replay_path_raw:
+                raise ValueError("book_gateway_enabled 不能与 book_replay_path 同时配置")
+            if exchange.lower() != "binance":
+                raise ValueError("实时 gateway 簿当前仅支持 binance USDT-M 永续行情")
+            _normalize_paper_market_type(market_type)
+            from axon_quant.exchange import ExchangeConfig, ExchangeId
+
+            driver_kwargs["gateway_config"] = ExchangeConfig(
+                exchange_id=ExchangeId.Binance,
+                api_key="",
+                api_secret="",
+                rest_base_url="https://testnet.binancefuture.com",
+                ws_url="wss://fstream.binancefuture.com/ws",
+                testnet=True,
+                proxy=_resolve_exchange_proxy(exchange),
+            )
+            # REST 收市 K 线仍是唯一 on_bar 来源；gateway 只提供 trade/簿。
+            driver_kwargs["rest_bar_source"] = True
+        if replay_path_raw:
+            if not enable_events:
+                raise ValueError("配置 book_replay_path 时必须同时开启 enable_event_callbacks")
+            rows_per_tick = int(params.get("book_replay_rows_per_tick", 1))
+            if rows_per_tick < 0:
+                raise ValueError("book_replay_rows_per_tick 必须是非负整数")
+            driver_kwargs["book_replay_path"] = str(_resolve_book_replay_path(replay_path_raw))
+            driver_kwargs["book_replay_rows_per_tick"] = rows_per_tick
+        driver = axon_worker.PaperDriver(
+            instrument_ids,
+            initial_cash=initial_cash,
+            futures=futures_mode,
+            interval=timeframe,
+            raw_symbols=raw_symbols,
+            **driver_kwargs,
+        )
+        for instrument_id in instrument_ids:
+            # 逐标的独立实例（指标窗口/持仓状态隔离），共享同一账户。
             driver.add_strategy(
-                RustStrategyAdapter(strategy_instances[sym], initial_cash=initial_cash, symbol=sym),
-                symbol=expand_symbol(sym),
+                RustStrategyAdapter(
+                    strategy_instances[instrument_id],
+                    initial_cash=initial_cash,
+                    instrument_id=instrument_id,
+                ),
+                instrument_id=instrument_id,
+                enable_events=enable_events,
             )
         # B3：pre-trade 风控装配（opt-in，未配置行为不变）
         risk_enabled = apply_risk_config(driver, params, worker_id, initial_cash)
         return driver, risk_enabled
 
-    async def _finalize_start(self, worker_id: int, runtime, db=None) -> None:
+    async def _finalize_start(self, worker_id: int, runtime, db=None, generation: str | None = None) -> None:
         """启动成功后的统一收尾：注册表 / DB / worker_state 三处状态流转。
 
         规则策略与 RL 实盘两条启动路径共用，避免各写一份后漂移。
+        传 generation 时只允许该代 paper run 写入 running。
         """
         from .state import strategy_registry
 
+        if generation is not None:
+            run = self._kernel_runs.get(worker_id)
+            if run is None or run.get("generation") != generation or run.get("stop_requested"):
+                raise _StalePaperStartError(f"worker {worker_id} 的过期/已停止启动不得覆盖最终状态")
+
         strategy_registry.update_status(worker_id, "running")
-
         runtime.set_pid(os.getpid())
-
         if runtime.started_at is None:
             runtime.started_at = datetime.now(UTC).isoformat()
-
         if db is not None:
             crud.update_worker_status(db, worker_id, "running", pid=os.getpid())
             db.commit()
-
         await worker_state_manager.transition(worker_id, "running")
 
     def _load_rl_spec(self, worker_id: int, params: dict[str, Any]) -> dict[str, Any]:
@@ -978,7 +1286,7 @@ class StrategyManager:
         worker_id: int,
         params: dict[str, Any],
         timeframe: str,
-        symbols: list[str],
+        instrument_ids: list[str],
     ):
         """校验 RL 模型并把推理回调注册到统一内核的 RL host（回测用）。
 
@@ -989,7 +1297,7 @@ class StrategyManager:
             worker_id: Worker ID（用于缓存 kernel 与日志）
             params: 策略参数，需含 `model_path`；可选 `spec_version` / `initial_capital`
             timeframe: K 线周期（内核据此推导收市时刻）
-            symbols: 交易品种列表，RL host 只挂第一个
+            instrument_ids: 统一标的 ID 列表，RL host 只挂第一个
 
         Returns:
             已装配 RL host 的 `worker.Kernel`
@@ -997,11 +1305,9 @@ class StrategyManager:
         # 延迟导入：原生扩展与 RL 服务都是可选重依赖
         from axon_quant import worker as axon_worker
 
-        from vocab import expand_symbol
-
         spec = self._load_rl_spec(worker_id, params)
 
-        symbol = symbols[0]
+        instrument_id = instrument_ids[0]
         kernel = axon_worker.Kernel(
             initial_cash=float(params.get("initial_capital", 100_000.0)),
             interval=timeframe,
@@ -1015,14 +1321,14 @@ class StrategyManager:
             spec["window_size"],
             spec["features"],
             spec["action_space"],
-            expand_symbol(symbol),
+            instrument_id,
             stats=spec["stats"],
         )
         self._rl_kernels[worker_id] = kernel
 
         logger.info(
             f"[StrategyManager] RL host 已注册: worker_id={worker_id}, "
-            f"model_id={spec['model_id']}, spec_version={spec['spec_version']}, symbol={symbol}"
+            f"model_id={spec['model_id']}, spec_version={spec['spec_version']}, instrument_id={instrument_id}"
         )
         return kernel
 
@@ -1031,7 +1337,7 @@ class StrategyManager:
         worker_id: int,
         params: dict[str, Any],
         timeframe: str,
-        symbols: list[str],
+        instrument_ids: list[str],
         exchange: str,
         market_type: str,
     ) -> dict[str, Any]:
@@ -1048,7 +1354,7 @@ class StrategyManager:
             params: 策略参数，需含 `model_path`；可选 `credentials_account`
                 （缺省回退系统配置的测试网 Key）/ `spec_version` / `initial_capital`
             timeframe: K 线周期（驱动 bar 闭合节奏）
-            symbols: 交易品种列表，RL host 只挂第一个
+            instrument_ids: 统一标的 ID 列表，RL host 只挂第一个
             exchange: 交易所标识（v1 仅 binance）
             market_type: 市场类型（v1 仅 swap/futures）
 
@@ -1057,8 +1363,6 @@ class StrategyManager:
         """
         from axon_quant import worker as axon_worker
         from axon_quant.exchange import ExchangeConfig, ExchangeId
-
-        from vocab import expand_symbol
 
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} RL 实盘暂只支持 binance，当前配置: {exchange}"
@@ -1088,12 +1392,15 @@ class StrategyManager:
 
         # spec 需在 driver 构造前就位：fee_rate 取自训练产物 meta
         spec = self._load_rl_spec(worker_id, params)
+        first_instrument_id = instrument_ids[0]
+        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
 
         driver = axon_worker.LiveDriver(
             config,
-            [expand_symbol(s) for s in symbols],
+            instrument_ids,
             initial_cash=float(params.get("initial_capital", 100_000.0)),
             interval=timeframe,
+            raw_symbols=raw_symbols,
             # 费率与训练环境同源：取训练产物 meta 记录的成本（缺字段回落常量）
             fee_rate=spec["fee_rate"],
             # adopt 持仓接管（与引擎默认一致）：fresh start 遇交易所残留持仓时
@@ -1108,7 +1415,7 @@ class StrategyManager:
             spec["window_size"],
             spec["features"],
             spec["action_space"],
-            expand_symbol(symbols[0]),
+            first_instrument_id,
             stats=spec["stats"],
         )
         # B3：pre-trade 风控装配（opt-in，未配置行为不变）
@@ -1124,7 +1431,7 @@ class StrategyManager:
                 journal_path,
                 stop_event,
                 # live 成交落库：构造失败返回 None，线程内跳过轮询，不阻断启动
-                self._build_live_trade_sync(worker_id, api_key, api_secret, symbols),
+                self._build_live_trade_sync(worker_id, api_key, api_secret, instrument_ids),
                 risk_enabled,
             ),
             daemon=True,
@@ -1141,7 +1448,7 @@ class StrategyManager:
 
         logger.info(
             f"[StrategyManager] RL LiveDriver 已装配: worker_id={worker_id}, "
-            f"symbols={symbols}, interval={timeframe}, journal={journal_path}"
+            f"instrument_ids={instrument_ids}, interval={timeframe}, journal={journal_path}"
         )
         return live
 
@@ -1151,7 +1458,7 @@ class StrategyManager:
         params: dict[str, Any],
         strategy_instances: dict[str, Any],
         timeframe: str,
-        symbols: list[str],
+        instrument_ids: list[str],
         exchange: str,
         market_type: str,
     ) -> dict[str, Any]:
@@ -1170,9 +1477,9 @@ class StrategyManager:
             worker_id: Worker ID（用于运行态缓存与 journal 定位）
             params: 策略参数；可选 `credentials_account`（缺省回退系统配置的测试网 Key）
                 与 `initial_capital`
-            strategy_instances: {symbol: 已加载策略实例}，逐标的经 RustStrategyAdapter 包装挂载
+            strategy_instances: {instrument_id: 已加载策略实例}，逐标的经 RustStrategyAdapter 包装挂载
             timeframe: K 线周期（驱动 bar 闭合节奏）
-            symbols: 交易品种列表，逐标的挂载（D2 共享账户多实例）
+            instrument_ids: 统一标的 ID 列表，逐标的挂载（共享账户多实例）
             exchange: 交易所标识（v1 仅 binance）
             market_type: 市场类型（v1 仅 swap/futures）
 
@@ -1183,7 +1490,6 @@ class StrategyManager:
         from axon_quant.exchange import ExchangeConfig, ExchangeId
 
         from strategy.rust_adapter import RustStrategyAdapter
-        from vocab import expand_symbol
 
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} 实盘暂只支持 binance，当前配置: {exchange}"
@@ -1211,20 +1517,26 @@ class StrategyManager:
         )
 
         initial_cash = float(params.get("initial_capital", 100_000.0))
+        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
         driver = axon_worker.LiveDriver(
             config,
-            [expand_symbol(s) for s in symbols],
+            instrument_ids,
             initial_cash=initial_cash,
             interval=timeframe,
+            raw_symbols=raw_symbols,
             # adopt 持仓接管（与引擎默认一致）：fresh start 遇交易所残留持仓时
             # 抄进影子账本带仓起跑；前端本期无此表单，需要 reject 时手改 worker params
             existing_positions=params.get("existing_positions", "adopt"),
         )
-        for sym in symbols:
-            # spec 2026-11-28 D2：逐标的独立实例（与 paper 同口径），共享账户/风控
+        for instrument_id in instrument_ids:
+            # 逐标的独立实例（与 paper 同口径），共享账户/风控。
             driver.add_strategy(
-                RustStrategyAdapter(strategy_instances[sym], initial_cash=initial_cash, symbol=sym),
-                symbol=expand_symbol(sym),
+                RustStrategyAdapter(
+                    strategy_instances[instrument_id],
+                    initial_cash=initial_cash,
+                    instrument_id=instrument_id,
+                ),
+                instrument_id=instrument_id,
             )
         # B3：pre-trade 风控装配（opt-in，未配置行为不变）
         risk_enabled = apply_risk_config(driver, params, worker_id, initial_cash)
@@ -1239,7 +1551,7 @@ class StrategyManager:
                 journal_path,
                 stop_event,
                 # live 成交落库：构造失败返回 None，线程内跳过轮询，不阻断启动
-                self._build_live_trade_sync(worker_id, api_key, api_secret, symbols),
+                self._build_live_trade_sync(worker_id, api_key, api_secret, instrument_ids),
                 risk_enabled,
             ),
             daemon=True,
@@ -1251,7 +1563,7 @@ class StrategyManager:
 
         logger.info(
             f"[StrategyManager] LiveDriver 已装配（规则/LLM）: worker_id={worker_id}, "
-            f"symbols={symbols}, interval={timeframe}, journal={journal_path}"
+            f"instrument_ids={instrument_ids}, interval={timeframe}, journal={journal_path}"
         )
         return live
 
@@ -1275,22 +1587,17 @@ class StrategyManager:
             raise ValueError(msg)
 
     @staticmethod
-    def _build_live_trade_sync(worker_id: int, api_key: str, api_secret: str, symbols: list[str]) -> Any | None:
-        """构造 live 成交落库同步器（B2：live 成交不落 DB 的修复）。
+    def _build_live_trade_sync(worker_id: int, api_key: str, api_secret: str, instrument_ids: list[str]) -> Any | None:
+        """构造 live 成交落库同步器；统一身份与 raw 交易所代码分开保存。
 
-        复用 start_*_live 已取得的凭证；symbol 归一化与 LiveDriver 同源。
         构造失败只记日志并返回 None（观测性组件，不阻断实盘启动）。
         """
-        # 与 start_*_live 一致的函数内 import：rust_adapter 依赖 axon_quant，
-        # 延迟到调用时加载，避免加重模块链
-        from vocab import expand_symbol
-
         try:
             return LiveTradeSync(
                 worker_id=worker_id,
                 api_key=api_key,
                 api_secret=api_secret,
-                symbol=expand_symbol(symbols[0]),
+                instrument_ids=instrument_ids,
             )
         except Exception as e:
             logger.warning(
@@ -1511,7 +1818,7 @@ class StrategyManager:
         if exec_lock_on:
             # 「启动成功后 acquire」占位：失败不阻断，循环首拍再争（状态沿写 history）
             try:
-                execution_lock.acquire(trade_sync.symbol, trade_sync.account_id, worker_id)
+                execution_lock.acquire(trade_sync.instrument_id, trade_sync.account_id, worker_id)
             except Exception as e:
                 wlog.warning(f"[StrategyManager] 执行锁启动占位失败: worker_id={worker_id}, error={e}")
         lease_ok = not exec_lock_on
@@ -1543,7 +1850,7 @@ class StrategyManager:
             if exec_lock_on and time.monotonic() - last_lease_check >= LIVE_TRADE_SYNC_INTERVAL_S:
                 last_lease_check = time.monotonic()
                 try:
-                    lease_ok = execution_lock.acquire(trade_sync.symbol, trade_sync.account_id, worker_id)
+                    lease_ok = execution_lock.acquire(trade_sync.instrument_id, trade_sync.account_id, worker_id)
                 except Exception as e:
                     lease_ok = False
                     wlog.error(f"[StrategyManager] 执行锁检查异常（按失锁处理）: worker_id={worker_id}, error={e}")
@@ -1558,7 +1865,7 @@ class StrategyManager:
                     lease_contended = True
                     wlog.warning(
                         f"[StrategyManager] 执行锁被其它 worker 持有，暂停交易: worker_id={worker_id}, "
-                        f"lease={trade_sync.symbol}"
+                        f"lease={trade_sync.instrument_id}"
                     )
                     try:
                         with get_db_session() as db:
@@ -1567,7 +1874,7 @@ class StrategyManager:
                                     worker_id=worker_id,
                                     old_status="running",
                                     new_status="running",
-                                    reason=f"lease_contended: {trade_sync.symbol} 执行锁被其它 worker 持有",
+                                    reason=f"lease_contended: {trade_sync.instrument_id} 执行锁被其它 worker 持有",
                                 )
                             )
                             db.commit()
@@ -1672,7 +1979,7 @@ class StrategyManager:
                 last_reconcile = now_s
                 try:
                     for item in run_periodic_reconcile(
-                        worker_id, driver, trade_sync.adapter, trade_sync.symbol, journal.parent
+                        worker_id, driver, trade_sync.adapter, trade_sync.instrument_id, journal.parent
                     ):
                         if not item["ok"]:
                             wlog.warning(
@@ -1698,7 +2005,7 @@ class StrategyManager:
                 try:
                     since_ms = int((time.time() - _FUNDING_WINDOW_S) * 1000)
                     for item in run_funding_close_reconcile(
-                        worker_id, driver, trade_sync.adapter, trade_sync.symbol, since_ms
+                        worker_id, driver, trade_sync.adapter, trade_sync.instrument_id, since_ms
                     ):
                         if not item["ok"]:
                             wlog.warning(
@@ -1716,7 +2023,7 @@ class StrategyManager:
         # 这里，残留锁靠 TTL 过期换主自愈。release 幂等且非持锁方无副作用
         if exec_lock_on and trade_sync is not None:
             try:
-                execution_lock.release(trade_sync.symbol, trade_sync.account_id, worker_id)
+                execution_lock.release(trade_sync.instrument_id, trade_sync.account_id, worker_id)
                 wlog.info(f"[StrategyManager] 执行锁已释放: worker_id={worker_id}")
             except Exception as e:
                 wlog.warning(f"[StrategyManager] 执行锁释放失败（等 TTL 自愈）: worker_id={worker_id}, error={e}")
@@ -1726,7 +2033,7 @@ class StrategyManager:
         worker_id: int,
         params: dict[str, Any],
         timeframe: str,
-        symbols: list[str],
+        instrument_ids: list[str],
         exchange: str,
         market_type: str,
     ) -> dict[str, Any]:
@@ -1740,7 +2047,7 @@ class StrategyManager:
             worker_id: Worker ID（用于运行态缓存与日志）
             params: 策略参数，需含 `model_path`；可选 `spec_version` / `initial_capital`
             timeframe: K 线周期（决定轮询节拍与 REST interval 参数）
-            symbols: 交易品种列表，RL host 只挂第一个
+            instrument_ids: 统一标的 ID 列表，RL host 只挂第一个
             exchange: 交易所标识（v1 仅 binance）
             market_type: 市场类型（v1 仅 swap/futures）
 
@@ -1748,8 +2055,6 @@ class StrategyManager:
             运行态 dict：{driver, stop_event, thread}（paper 无 journal，不做崩溃恢复）
         """
         from axon_quant import worker as axon_worker
-
-        from vocab import expand_symbol
 
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} RL paper 暂只支持 binance，当前配置: {exchange}"
@@ -1765,22 +2070,24 @@ class StrategyManager:
             raise ValueError(msg)
 
         spec = self._load_rl_spec(worker_id, params)
+        first_instrument_id = instrument_ids[0]
+        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
 
-        # 决策流插桩（零内核改动）：内核逐 bar 调 predict 后按 cascade 同一 JSONL
-        # schema 追一条录制，Worker 决策页的数据源与规则策略一致。
+        # 决策流记录使用完整身份；raw symbol 只用于交易所行情边界。
         predict = wrap_rl_predict(
             spec["predict"],
             path=worker_replay_path(worker_id),
             model_id=spec["model_id"],
-            symbol=expand_symbol(symbols[0]),
+            instrument_id=first_instrument_id,
         )
 
         driver = axon_worker.PaperDriver(
-            [expand_symbol(s) for s in symbols],
+            instrument_ids,
             initial_cash=float(params.get("initial_capital", 100_000.0)),
             # 费率与训练环境同源：取训练产物 meta 记录的成本（缺字段回落常量）
             fee_rate=spec["fee_rate"],
             interval=timeframe,
+            raw_symbols=raw_symbols,
         )
         driver.add_rl_strategy(
             predict,
@@ -1789,7 +2096,7 @@ class StrategyManager:
             spec["window_size"],
             spec["features"],
             spec["action_space"],
-            expand_symbol(symbols[0]),
+            first_instrument_id,
             stats=spec["stats"],
         )
         # B3：pre-trade 风控装配（opt-in，未配置行为不变）
@@ -1802,12 +2109,13 @@ class StrategyManager:
                 worker_id,
                 driver,
                 timeframe,
-                [expand_symbol(s) for s in symbols],
+                raw_symbols,
                 # 首轮拉取条数：补满 RL 观测窗口再留 2 根余量，由通用泵原样使用
                 spec["window_size"] + 2,
                 stop_event,
                 risk_enabled,
             ),
+            kwargs={"instrument_ids": instrument_ids},
             daemon=True,
             name=f"rl-paper-{worker_id}",
         )
@@ -1816,7 +2124,8 @@ class StrategyManager:
         self._kernel_runs[worker_id] = paper
 
         logger.info(
-            f"[StrategyManager] RL PaperDriver 已装配: worker_id={worker_id}, symbols={symbols}, interval={timeframe}"
+            "[StrategyManager] RL PaperDriver 已装配: "
+            f"worker_id={worker_id}, instrument_ids={instrument_ids}, interval={timeframe}"
         )
         return paper
 
@@ -1825,10 +2134,15 @@ class StrategyManager:
         worker_id: int,
         driver: Any,
         timeframe: str,
-        symbols: list[str],
+        raw_symbols: list[str],
         first_limit: int,
         stop_event: threading.Event,
         risk_enabled: bool = False,
+        replay_tick_interval_s: float | None = None,
+        gateway_tick_interval_s: float | None = None,
+        gateway_enabled: bool = False,
+        startup_result: dict[str, str] | None = None,
+        instrument_ids: list[str] | None = None,
     ) -> None:
         """paper 行情泵驱动线程（RL/规则/LLM driver 共用）：start → 睡到收市点 → 拉收市 K 线喂 driver。
 
@@ -1848,14 +2162,27 @@ class StrategyManager:
         wlog = logger.bind(worker_id=worker_id)
         step_s = _PAPER_INTERVAL_SECONDS.get(timeframe, 60)
         try:
+            # 公共 WS 连接可能等待数十秒，必须放在驱动线程，不能阻塞 FastAPI 事件循环。
+            if gateway_enabled:
+                driver.connect()
             driver.start()
         except Exception as e:
             wlog.error(
                 f"[StrategyManager] paper 泵启动失败: worker_id={worker_id}, error={e}\n{traceback.format_exc()}"
             )
-            self._mark_rl_live_error(worker_id, f"paper 泵启动失败: {e}")
+            if startup_result is not None:
+                startup_result.update(status="failed", error=f"paper 泵启动失败: {e}")
+            else:
+                # RL paper 等旧调用没有同步启动等待，仍由线程内收口。
+                self._mark_rl_live_error(worker_id, f"paper 泵启动失败: {e}")
+            try:
+                driver.shutdown()
+            except Exception:
+                pass
             return
 
+        if startup_result is not None:
+            startup_result["status"] = "started"
         wlog.info(f"[StrategyManager] paper 泵循环启动: worker_id={worker_id}, interval={timeframe}")
         limit = first_limit
         seen_open_ms: dict[str, int] = {}
@@ -1868,7 +2195,9 @@ class StrategyManager:
         # 构造失败降级 None：paper 泵继续跑（演练循环不受落库通道故障拖累），
         # sync_once 调用处对 None 短路——修前这里构造抛异常会连带线程死亡
         try:
-            trade_sync: PaperTradeSync | None = PaperTradeSync(worker_id)
+            if not instrument_ids:
+                raise ValueError("缺少 instrument_ids，无法映射 paper 成交身份")
+            trade_sync: PaperTradeSync | None = PaperTradeSync(worker_id, instrument_ids)
         except Exception as e:
             trade_sync = None
             wlog.error(
@@ -1877,7 +2206,17 @@ class StrategyManager:
         while not stop_event.is_set():
             _round_t0 = time.perf_counter()
             try:
-                self._paper_pump_round(worker_id, driver, symbols, timeframe, seen_open_ms, limit, pnl_feeder, wlog)
+                self._paper_pump_round(
+                    worker_id,
+                    driver,
+                    raw_symbols,
+                    instrument_ids or [],
+                    timeframe,
+                    seen_open_ms,
+                    limit,
+                    pnl_feeder,
+                    wlog,
+                )
                 limit = 2
                 last_risk_reject = None
                 # 成功泵轮心跳（P1 监控）：Prometheus 侧据「长期不涨」判 worker 卡死
@@ -1929,8 +2268,23 @@ class StrategyManager:
                 except Exception:
                     pass
                 wlog.warning(f"[StrategyManager] paper 成交落库失败: worker_id={worker_id}, error={e}")
-            # wait 而非 sleep：stop 可即时唤醒；+0.5s 缓冲等交易所端收市 K 线就绪
-            stop_event.wait(step_s - (time.time() % step_s) + 0.5)
+            live_tick_interval_s = (
+                gateway_tick_interval_s if gateway_tick_interval_s is not None else replay_tick_interval_s
+            )
+            if live_tick_interval_s is None:
+                # wait 而非 sleep：stop 可即时唤醒；+0.5s 缓冲等交易所端收市 K 线就绪
+                stop_event.wait(step_s - (time.time() % step_s) + 0.5)
+            else:
+                # 实时 gateway 推进 WS 消息/簿，回放推进 JSONL 行。等待下一根 K 线
+                # 期间高频 tick；REST 拉取、成交落库和 snapshot 保持原收市节拍。
+                now = time.time()
+                next_bar_at = now + step_s - (now % step_s) + 0.5
+                while not stop_event.is_set() and time.time() < next_bar_at:
+                    try:
+                        driver.tick()
+                    except Exception as e:
+                        wlog.warning(f"[StrategyManager] paper 行情 tick 失败: worker_id={worker_id}, error={e}")
+                    stop_event.wait(live_tick_interval_s)
 
         wlog.info(f"[StrategyManager] paper 泵循环退出: worker_id={worker_id}")
 
@@ -1938,7 +2292,8 @@ class StrategyManager:
         self,
         worker_id: int,
         driver: Any,
-        symbols: list[str],
+        raw_symbols: list[str],
+        instrument_ids: list[str],
         timeframe: str,
         seen_open_ms: dict[str, int],
         limit: int,
@@ -1958,8 +2313,9 @@ class StrategyManager:
         log = wlog or logger
         step_ms = _PAPER_INTERVAL_SECONDS[timeframe] * 1000
         now_ms = int(time.time() * 1000)
-        for symbol in symbols:
-            api_symbol = symbol.replace("/", "")  # BTC/USDT → BTCUSDT
+        if len(raw_symbols) != len(instrument_ids):
+            raise ValueError("raw_symbols 与 instrument_ids 数量不一致，无法映射 paper 行情")
+        for api_symbol, instrument_id in zip(raw_symbols, instrument_ids, strict=True):
             for row in self._paper_fetch_klines(api_symbol, timeframe, limit):
                 kline = as_kline(row)  # monkeypatch 注入的原始行与 client 输出统一转 typed
                 open_ms = kline["open_time"]
@@ -1970,7 +2326,7 @@ class StrategyManager:
                 seen_open_ms[api_symbol] = open_ms
                 # feed_bar 吃开市时刻纳秒，事件时间戳由引擎按 interval 推成收市时刻
                 driver.feed_bar(
-                    symbol,
+                    instrument_id,
                     open_ms * 1_000_000,
                     kline["open"],
                     kline["high"],
@@ -2048,6 +2404,22 @@ class StrategyManager:
                 )
         except Exception as e:
             logger.error(f"[StrategyManager] 第三层状态同步失败: worker_id={worker_id}, error={e}")
+        self._persist_worker_error_db(worker_id, message)
+
+    async def _mark_stop_timeout_error(self, worker_id: int, message: str) -> None:
+        """停止超时的 async 收口：调用方已在事件循环，必须直接 await 状态机。"""
+        from .state import strategy_registry
+
+        strategy_registry.update_status(worker_id, "error", error_message=message)
+        append_worker_error_log(worker_id, f"运行失败: {message}")
+        try:
+            await worker_state_manager.transition(worker_id, "error", error_message=message)
+        except Exception as e:
+            logger.error(f"[StrategyManager] 停止超时状态同步失败: worker_id={worker_id}, error={e}")
+        self._persist_worker_error_db(worker_id, message)
+
+    @staticmethod
+    def _persist_worker_error_db(worker_id: int, message: str) -> None:
         try:
             with get_db_session() as db:
                 crud.update_worker_status(db, worker_id, "error")
@@ -2121,6 +2493,16 @@ class StrategyManager:
             index += 1
         return candidate
 
+    def is_stop_settled(self, worker_id: int) -> bool:
+        """restart 门禁：stop 已结束、无残留 run，且生命周期锁已释放。"""
+        with self._locks_guard:
+            if worker_id in self._stopping_workers:
+                return False
+            lock = self._start_locks.get(worker_id)
+        if lock is not None and lock.locked():
+            return False
+        return worker_id not in self._kernel_runs
+
     async def stop_strategy(self, worker_id: int) -> bool:
         """停止策略
 
@@ -2133,61 +2515,76 @@ class StrategyManager:
         from .state import strategy_registry
 
         runtime = strategy_registry.get(worker_id)
-        if runtime is None:
-            raise WorkerNotFoundException(worker_id)
 
-        if runtime.status == "stopped":
-            logger.info(f"[StrategyManager] Worker {worker_id} 已经处于 stopped 状态")
-            return True
-
-        await worker_state_manager.transition(worker_id, "stopping")
-
-        # driver 运行态（规则/LLM paper、RL paper、RL live 共用）：先通知停驱动线程
-        # 并等待退出，再收口 driver（线程退出前 driver 仍被循环使用，必须先 join）
-        run = self._kernel_runs.get(worker_id, None)
-        if run is not None:
-            run["stop_event"].set()
-            run["thread"].join(timeout=_DRIVER_STOP_JOIN_TIMEOUT_S)
-            if run["thread"].is_alive():
-                # P0-4 停止链竞态：join 超时说明线程仍卡在 tick 内（网络阻塞/死锁），
-                # 此时收口 driver 与活线程并发使用会踩 use-after-shutdown——跳过收口，
-                # 状态显式落 error 而非继续谎报 stopped；运行条目保留，下次 stop 重试
-                # join（届时线程大概率已退出，可安全收口）。线程永不退出的最坏代价是
-                # 残留一条运行条目，随进程退出回收
-                logger.error(
-                    f"[StrategyManager] driver 线程未能在 {_DRIVER_STOP_JOIN_TIMEOUT_S:.0f}s 内停止，"
-                    f"拒绝收口 driver，状态落 error: worker_id={worker_id}"
-                )
-                self._mark_rl_live_error(
-                    worker_id,
-                    f"停止超时：driver 线程未能在 {_DRIVER_STOP_JOIN_TIMEOUT_S:.0f}s 内退出，已拒绝收口 driver",
-                )
-                return False
-            self._kernel_runs.pop(worker_id, None)
-            try:
-                run["driver"].shutdown()
-            except Exception as e:
-                logger.error(f"[StrategyManager] driver 关闭失败: worker_id={worker_id}, error={e}")
-
-        # RL 回测 kernel 不持有线程，丢掉引用即可
-        self._rl_kernels.pop(worker_id, None)
-
-        runtime.stopped_at = datetime.now(UTC).isoformat()
-        strategy_registry.update_status(worker_id, "stopped")
-
+        # 等启动的完整错误/running 收口结束；获取过程可取消，不会泄漏锁。
+        lock = await self._acquire_lifecycle_lock(worker_id, wait=True)
+        with self._locks_guard:
+            self._stopping_workers.add(worker_id)
         try:
-            with get_db_session() as db:
-                crud.update_worker_status(db, worker_id, "stopped")
-                db.commit()
-        except Exception as e:
-            logger.error(f"[StrategyManager] 更新数据库状态失败: worker_id={worker_id}, error={e}")
+            # stopped 幂等判断必须在锁内：启动装配期间 registry 可能仍是 stopped，
+            # 在锁外提前返回会让 stop 成功而启动继续。
+            if (
+                runtime is not None
+                and runtime.status == "stopped"
+                and worker_id not in self._kernel_runs
+                and worker_id not in self._starting_workers
+            ):
+                logger.info(f"[StrategyManager] Worker {worker_id} 已经处于 stopped 状态")
+                return True
 
-        await worker_state_manager.transition(worker_id, "stopped")
+            if runtime is None:
+                state = await worker_state_manager.get_state(worker_id)
+                if state is None and worker_id not in self._kernel_runs:
+                    raise WorkerNotFoundException(worker_id)
 
-        # 先经 per-worker 通道通告停止（前端日志面板），再卸 sink；此后不再有该 worker 的运行期日志
-        logger.bind(worker_id=worker_id).info(f"[StrategyManager] 策略已停止: worker_id={worker_id}")
-        stop_worker_log_sink(worker_id)
-        return True
+            await worker_state_manager.transition(worker_id, "stopping")
+
+            # driver 运行态：固定本次 run 身份。锁持有到 shutdown 和最终状态写完，
+            # 期间任何新 start 都被拒绝，旧 stop 不可能碰到下一代 run。
+            run = self._kernel_runs.get(worker_id)
+            if run is not None:
+                run["stop_requested"] = True
+                run["stop_event"].set()
+                # 同步 join/shutdown 不可被协程取消打断；API 链路本就在工作线程的
+                # 独立 event loop 中执行。若改用 to_thread，取消可能提前释放锁，
+                # 让新 start 与仍在运行的旧 shutdown 重叠。
+                run["thread"].join(timeout=_DRIVER_STOP_JOIN_TIMEOUT_S)
+                if run["thread"].is_alive():
+                    logger.error(
+                        f"[StrategyManager] driver 线程未能在 {_DRIVER_STOP_JOIN_TIMEOUT_S:.0f}s 内停止，"
+                        f"拒绝收口 driver，状态落 error: worker_id={worker_id}"
+                    )
+                    message = (
+                        f"停止超时：driver 线程未能在 {_DRIVER_STOP_JOIN_TIMEOUT_S:.0f}s 内退出，已拒绝收口 driver"
+                    )
+                    await self._mark_stop_timeout_error(worker_id, message)
+                    return False
+                if self._kernel_runs.get(worker_id) is run:
+                    self._kernel_runs.pop(worker_id, None)
+                try:
+                    run["driver"].shutdown()
+                except Exception as e:
+                    logger.error(f"[StrategyManager] driver 关闭失败: worker_id={worker_id}, error={e}")
+
+            self._rl_kernels.pop(worker_id, None)
+            if runtime is not None:
+                runtime.stopped_at = datetime.now(UTC).isoformat()
+                strategy_registry.update_status(worker_id, "stopped")
+            try:
+                with get_db_session() as db:
+                    crud.update_worker_status(db, worker_id, "stopped")
+                    db.commit()
+            except Exception as e:
+                logger.error(f"[StrategyManager] 更新数据库状态失败: worker_id={worker_id}, error={e}")
+            await worker_state_manager.transition(worker_id, "stopped")
+
+            logger.bind(worker_id=worker_id).info(f"[StrategyManager] 策略已停止: worker_id={worker_id}")
+            stop_worker_log_sink(worker_id)
+            return True
+        finally:
+            with self._locks_guard:
+                self._stopping_workers.discard(worker_id)
+            lock.release()
 
     async def delete_strategy(self, worker_id: int) -> bool:
         """删除策略
@@ -2326,7 +2723,7 @@ class StrategyManager:
     def register_strategy(
         self,
         strategy: Any,
-        symbols: list[str],
+        instrument_ids: list[str],
         strategy_name: str = "",
         params: dict[str, Any] | None = None,
         mode: str = "paper",
@@ -2342,13 +2739,13 @@ class StrategyManager:
             strategy_id=0,
             name=strategy_name or strategy.__class__.__name__,
             strategy=strategy,
-            symbols=list(symbols),
+            instrument_ids=list(instrument_ids),
             params=params or {},
             mode=mode,
         )
         strategy_registry.register(runtime)
 
-        logger.info(f"[StrategyManager] 策略已注册: {temp_id} {symbols}")
+        logger.info(f"[StrategyManager] 策略已注册: {temp_id} {instrument_ids}")
         return str(temp_id)
 
     def shutdown(self) -> None:
