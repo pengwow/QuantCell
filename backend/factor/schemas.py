@@ -56,6 +56,10 @@ EDITABLE_FACTOR_CATEGORIES = (
     "volume_price",
     "technical",
     "fundamental",
+    # 2026-12 因子增补批次新增类别：情绪 / 宏观 / 另类（当前多为占位因子，待接外部数据源）
+    "sentiment",
+    "macro",
+    "alternative",
     # LLM 挖掘/研究采纳的代码因子默认归此类；不加入则详情页下拉无法选回原值
     "llm_code",
 )

@@ -1009,7 +1009,7 @@ class FactorService:
         cost_bps: 单边交易成本（基点，1bp=0.0001），用于分位组合费后净值。
         """
         if factor_name in UNSUPPORTED_FACTORS:
-            raise FactorError(f"因子 {factor_name} 依赖财务数据，当前数据源不支持")
+            raise FactorError(f"因子 {factor_name} 依赖行情外数据源（财务/情绪/宏观/另类），当前数据源不支持")
         if not self._factor_exists(factor_name):
             raise FactorNotFoundError(f"因子不存在: {factor_name}")
 
