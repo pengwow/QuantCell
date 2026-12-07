@@ -4235,5 +4235,11 @@
   "dm_batch_hint": "共 {{n}} 个候选标的；右侧为该组成员。",
   "dm_batch_source": "可选标的",
   "dm_batch_target": "组内标的",
-  "dm_color_gold": "金色"
+  "dm_color_gold": "金色",
+  "dm_storage_report_title": "存储报告",
+  "dm_storage_report_hint": "按数据类型统计本地归档 parquet 占用；只统计已接入的资产类别。",
+  "dm_storage_total": "合计",
+  "dm_storage_report_empty": "本地还没有归档 parquet：先采集一批数据。",
+  "dm_storage_report_footnote": "数据来源 GET /data/archive/watermark 的 storage 段；股票 / 期货归档接入前不出现在报告里。",
+  "dm_storage_report_failed": "存储报告加载失败"
 }

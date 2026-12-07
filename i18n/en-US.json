@@ -4235,5 +4235,11 @@
   "dm_batch_hint": "{{n}} candidate instruments; the right list is the group membership.",
   "dm_batch_source": "Available",
   "dm_batch_target": "In group",
-  "dm_color_gold": "Gold"
+  "dm_color_gold": "Gold",
+  "dm_storage_report_title": "Storage report",
+  "dm_storage_report_hint": "Local parquet usage by data kind; only asset classes that are wired in are counted.",
+  "dm_storage_total": "Total",
+  "dm_storage_report_empty": "No local parquet yet — collect some data first.",
+  "dm_storage_report_footnote": "Source: the storage section of GET /data/archive/watermark. Stock and futures archives are not listed until they land.",
+  "dm_storage_report_failed": "Failed to load the storage report"
 }

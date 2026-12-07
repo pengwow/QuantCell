@@ -8,7 +8,8 @@ import { QUANT_COLORS } from '@/utils/colors';
 import { useState, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams, useLocation } from 'react-router-dom';
-import { Card, Tabs, App } from 'antd';
+import { Card, Tabs, App, Button } from 'antd';
+import { DatabaseOutlined } from '@ant-design/icons';
 
 import PageContainer from '@/components/PageContainer';
 import { dataApi } from '@/api/dataApi';
@@ -28,6 +29,7 @@ import SymbolsPane from './panes/SymbolsPane';
 import { ASSET_CLASS_BY_KEY, parseAssetClass, type AssetClass, type AssetTab } from './assetCatalog';
 import AssetTabPlaceholder from './AssetTabPlaceholder';
 import AssetWatermarkStrip from './AssetWatermarkStrip';
+import StorageReportModal from './StorageReportModal';
 import { SYSTEM_CONFIG } from './dataConfig';
 import type { FavoriteGroup, SortField, SortOrder, SymbolData } from './dataTypes';
 
@@ -41,6 +43,7 @@ const DataManagementPage = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const location = useLocation();
   const { message } = App.useApp();
+  const [storageReportOpen, setStorageReportOpen] = useState(false);
 
   // 从路由状态恢复分页/筛选/视图等页面状态
   // note: viewType / pageSize 不在此恢复——二者已全局化，跟随系统配置（展示类型/每页条数）
@@ -272,6 +275,11 @@ const DataManagementPage = () => {
           ? t('dm_subtitle', { types: Object.keys(DATA_KIND_LABEL).length, symbols: symbols.length })
           : t('dm_asset_subtitle', { asset: t(ASSET_CLASS_BY_KEY[assetClass].labelKey) })
       }
+      actions={
+        <Button icon={<DatabaseOutlined />} onClick={() => setStorageReportOpen(true)}>
+          {t('dm_storage_report_title')}
+        </Button>
+      }
     >
       {/* 资产类别是一级维度：加密走现有四页签；股票 / 期货先给「接入中」占位，P2 再接真实数据 */}
       <AssetClassBar value={assetClass} onChange={handleAssetChange} />
@@ -360,6 +368,8 @@ const DataManagementPage = () => {
           </Card>
         </>
       )}
+
+      <StorageReportModal open={storageReportOpen} onClose={() => setStorageReportOpen(false)} />
     </PageContainer>
   );
 };
