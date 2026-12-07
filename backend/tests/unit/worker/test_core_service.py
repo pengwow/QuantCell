@@ -127,7 +127,7 @@ class TestCoreServiceInProcessIntegration:
             patch.object(service, "_validate_and_fill_strategy") as mock_validate,
             patch("worker.core_service.crud.create_worker", return_value=fake_worker) as mock_create,
         ):
-            service.create_worker({"name": "w1", "trading_config": {"exchange": "binance"}, "params": {"levels": 8}})
+            service.create_worker({"name": "w1", "trading_config": {"asset_class": "crypto", "venue": "BINANCE", "instrument_class": "spot"}, "params": {"levels": 8}})
 
         created = mock_create.call_args.args[1]
         assert created.config["strategy_params"] == {"levels": 8}
@@ -147,7 +147,7 @@ class TestCoreServiceInProcessIntegration:
             service.create_worker(
                 {
                     "name": "w1",
-                    "trading_config": {"exchange": "binance"},
+                    "trading_config": {"asset_class": "crypto", "venue": "BINANCE", "instrument_class": "spot"},
                     "params": {"levels": 8},
                     "params_by_instrument": {
                         "BTCUSDT.BINANCE": {"lower": 100.0},
@@ -173,7 +173,7 @@ class TestValidateAndFillStrategy:
             name="w1",
             strategy_id=strategy_id,
             strategy_name=strategy_name,
-            trading_config={"exchange": "binance"},
+            trading_config={"asset_class": "crypto", "venue": "BINANCE", "instrument_class": "spot"},
         )
 
     def test_rejects_invalid_strategy_id(self):
@@ -674,8 +674,9 @@ def test_create_rejects_param_override_outside_worker_instruments():
             {
                 "name": "override-check",
                 "trading_config": {
-                    "exchange": "binance",
-                    "market_type": "spot",
+                    "asset_class": "crypto",
+                    "venue": "BINANCE",
+                    "instrument_class": "spot",
                     "instruments_config": {
                         "type": "instruments",
                         "instrument_ids": ["BTCUSDT.BINANCE"],

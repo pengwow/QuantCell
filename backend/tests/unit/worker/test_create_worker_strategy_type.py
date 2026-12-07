@@ -15,10 +15,11 @@ def _worker_payload(**overrides):
     payload = {
         "name": "strategy-type-test",
         "trading_config": {
-            "exchange": "binance",
-            "instruments_config": {"type": "instruments", "instrument_ids": ["BTCUSDT.BINANCE"]},
+            "asset_class": "crypto",
+            "venue": "BINANCE",
+            "instrument_class": "swap",
+            "instruments_config": {"type": "instruments", "instrument_ids": ["BTCUSDT-PERP.BINANCE"]},
             "interval": "1h",
-            "market_type": "futures",
             "trading_mode": "paper",
         },
     }
