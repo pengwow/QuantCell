@@ -37,7 +37,7 @@
 | W22a | 观察列表「运行时长」列 | running 行显示自 `started_at` 起的时长（`14h 22m` 形制，不刷新页面也会随下次 30s 重拉更新）；`stopped` 且有 `stopped_at` 的行显示历史定值（不随停留时间增长）；`paused`/`error` 且无 `stopped_at` 的行显示 `—`（不拿当前时间冒充暂停时长）；无 `started_at` 的行显示 `—` | L1 |
 | W22 | 列表页状态筛选选「已暂停」 | 下拉新增「已暂停」项；选中后只显示 `status=paused` 的 worker（无匹配时为空态「暂无Worker」） | L1 |
 | W23 | 观察列表页头左侧 | **无返回箭头**（2026-11-25 删除，与其他一级页同构：标题行 + 副标行，左侧无前缀钮，页头高度与 `/home` 等一致）；返回出口 = 侧边栏导航 / 首页快捷卡 | L1 |
-| W24 | 点列表任一行（名称 / 累计盈亏 / 运行时长单元格） | 该行下方就地展开 `.qc-exp-panel`：首行为名称 + `#id` + 状态 chip，右侧为「累计盈亏」真值（0 不染色）；网格含「类型 · 交易模式」「策略名称」（`strategy_info.name` 有才显示）、「交易所」「周期」「运行时长」「启动时间」（有 `started_at` 才显示）、「停止时间」（有 `stopped_at` 才显示）；「资金配置」摘要只在 `worker.config` 真实存在 `initial_capital` / `leverage` / `max_position_size` 或 `trading_config.market_type` 时出现（缺的不渲染，不造手续费字段）；同一时刻只展开一行；**初次加载不自动展开**；筛选/搜索/翻页变化后自动收起 | L1 |
+| W24 | 点列表任一行（名称 / 累计盈亏 / 运行时长单元格） | 该行下方就地展开 `.qc-exp-panel`：首行为名称 + `#id` + 状态 chip，右侧为「累计盈亏」真值（0 不染色）；网格含「类型 · 交易模式」「策略名称」（`strategy_info.name` 有才显示）、「交易所（VENUE）」「交易品种」「周期」「运行时长」「启动时间」（有 `started_at` 才显示）、「停止时间」（有 `stopped_at` 才显示）；「资金配置」摘要只在 `worker.config` 真实存在 `initial_capital` / `leverage` / `max_position_size` 或 `trading_config.instrument_class` 时出现（缺的不渲染，不造手续费字段）；同一时刻只展开一行；**初次加载不自动展开**；筛选/搜索/翻页变化后自动收起 | L1 |
 | W24a | 展开任一行面板（同 W24 操作），并与该 worker 详情页总览对照 | kv 网格下方出现「累计盈亏 · 30d」图卡：头行左『累计盈亏 · 30d』、右 mono 末点值（涨绿/跌红/平中性，0 不染色）；指标条 4 项（收益率带符号涨跌色、胜率 ≥50% 绿、最大回撤/交易次数中性）与详情页总览 KPI **同接口同口径**（`GET /workers/<id>/stats/overview?window=30d`，200）；SVG 折线带渐变面积 + 虚线网格 + 末点圆标 + 下缘 8 档日期刻度，画法对齐回测中心行内权益曲线；鼠标沿曲线滑动出现竖参考线 + 高亮点 + 浮动提示（日期/累计盈亏/每日盈亏/交易次数），移出消失，靠右半区时提示翻到锚点左侧不裁切；无成交 worker 画中性水平线（不隐藏卡片、不画假波动）；接口失败且无缓存时显示「加载失败」弱文本不阻断展开；60s 内反复展开/收起**不再重复发请求**（模块级缓存），缓存过期命中先渲染旧数据后台静默刷新；列表/卡片两种视图的面板内图卡一致（不受 W30 末卡参数坑影响，经 `expandedId` 反查） | L1 |
 | W25 | 勾选行政复选框，再点表头全选复选框 | 行只被选中、批量栏出现，**不展开面板**（勾选列自带 stopPropagation）；全选也不展开任何行 | L1 |
 | W26 | 点操作列眼睛图标（悬浮提示「查看详情」） | 跳转 `/strategy-worker/<id>` 详情页（2026-12-03 起：文字「详情」按钮已删除，眼睛即详情入口；就地展开只保留行点击 / 行首三角 / Esc 与面板内按钮，操作列不再承担展开） | L2 |
@@ -60,6 +60,8 @@
 | W39 | 有 price_plan 能力策略（马丁/网格类）的 worker 详情页 | 「价格计划」tab 仍在（显隐之外行为不变）；参考价格取**自动固化**兜底：启动时未手填参考价的标的按启动那一刻现价固化，个别标的取价失败该标的固化落 pending（详情页该标的 chip 带「（未固化）」） | L1 |
 | W40 | 点某运行中 worker 的「重启」（下拉菜单 / 卡片按钮 / 展开面板按钮） | 转圈只出现在**该 worker 自己的重启按钮**上（行级 `submittingWorkerIds`），整页无加载遮罩——其余行的「详情/展开/重启」在整个重启期间均可正常点击；W29 同步回归：展开面板内启停/重启钮也是行级 loading；重启后约 3 秒静默刷新一次，该行状态 tag 按 stopping→starting→(running/error) 流转，其余行数据仅正常例行更新 | L2 |
 | W41 | 多 worker 共享 testnet 账户的数据隔离（P0-03，2026-11-29）：至少两个同账户 live/testnet worker 各产生过成交，逐个打开详情页「交易」tab | 每个页签只显示该 worker 自己的数据——①「历史成交」= 仅本 worker 引擎成交（写入侧 `LiveTradeSync.sync_once` 按影子账本 `fill_ids` 锚点过滤，共享账户里他人/无法归属的成交不落库，日志可见「归属他人/无法归属跳过」计数）；②「仓位」= 仅本 worker 影子账本净值，账户级仓位（Rust 签名直连 get_positions）里其他 worker 的仓位不得出现（如他人 1.217 ETH 而影子账本 0）；③ 对照口径：账户级 myTrades 总笔数 > 各 worker 页面成交之和（差额=未归属笔数，不再被张冠李戴） | L2 |
+| W42 | 创建 / 编辑 Worker 的市场字段 | 资产类别 / 交易所 / 交易品种来自共享 `MarketSelectionFields`（下拉形态），只列 `worker` feature 的 ready 组合；默认填入加密 · BINANCE · 永续，venue 过滤为当前启用的交易所；改资产类别/交易所/交易品种会清空已选标的与参数覆盖；未选好市场或组合不 ready 时提交被阻止 | L1 |
+| W43 | 编辑一个迁移脚本标为 `migration_status=unresolved` 的 Worker | 弹窗顶部出现「该 Worker 的市场配置需重新选择」警告；三个市场字段为空且不自动回填默认值，保存按钮禁用；用户显式选择 ready 组合后警告消失、可保存；未重选时直接调 PUT/启动接口返回 422，不静默补默认值 | L2 |
 
 ## 策略事件回调与受控簿回放（无独立页面）
 
@@ -147,6 +149,23 @@ connect 秒级快速重试（3 次，5s/10s 退避）→ 上层慢退避重跑�
 - [ ] 监护线程兜底：驱动线程意外死亡且未走任何收口路径时（测试可注入），后端日志出现「监护扫描发现驱动线程已死但状态仍 running，兜底落 error」，worker 不再永远显示 running
 - [ ] 指标观测：`observability.metrics_enabled` 开启后 `GET /api/v1/metrics` 出现 `qc_worker_self_heal_total`（自愈次数）、`qc_worker_pump_exceptions_total{phase=connect|run}`（异常计数）、`qc_worker_pump_last_success_timestamp_seconds`（心跳，长期不涨=疑似卡死）、`qc_process_memory_bytes` / `qc_process_cpu_percent`（监护线程 10s 采样）
 
+## 存量 Worker 配置迁移（2026-12-07）
+
+`trading_config` 已切到 `asset_class + venue + instrument_class + trading_mode`，旧 `exchange / market_type` 会被 API `extra="forbid"` 拒绝。上线新后端前必须停掉 Worker 驱动线程并备份 SQLite：
+
+```bash
+cd backend
+cp data/quantcell_sqlite.db data/quantcell_sqlite.db.bak-$(date +%Y%m%d%H%M%S)
+DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m collector.scripts.migrate_worker_configs --dry-run
+DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m collector.scripts.migrate_worker_configs --apply
+DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m collector.scripts.migrate_worker_configs --apply  # 应输出 changed=0
+```
+
+- dry-run 只报告 `scanned/changed/unchanged/unresolved/errors`，不写库。
+- `paper` 且全部为 `-PERP` 的旧配置迁为 `asset_class=crypto, venue=<旧 exchange 大写>, instrument_class=swap`；纯 spot 迁为 spot；`margin`、未知 Venue、股票/期货一律不猜，保留旧字段并写 `migration_status=unresolved`、`migration_error`。
+- unresolved 的 Worker 在编辑页会清空三个市场字段并禁用保存，用户显式选择 ready 组合后才能保存/启动；脚本重复执行仍报告同一条 unresolved，不会自行变绿。
+- 迁移后抽查一条 Worker 的创建/编辑/启动，以及回测、research、Ensemble 各一次。
+
 ## 历史雷区
 
 - **目标调仓/显式 Submit 的即时成交不会重新进入 `Event::Fill` 队列**：它们由 `BacktestSink` 直接撮合，只写 `fills_detail`；只监听内核事件队列会漏掉 `on_fill`。现由内核账务成交游标增量补发，游标先推进再回调，重演期只推进不通知，EOD 强平也不补发策略回调。改这条链路时必须同时验证目标调仓、显式 Submit 和重复 `tick()` 的 fill ID 去重；`FillRecord.taker_side` 是实际提交方向，不要拿交易所逐笔主动方方向替换。
@@ -159,6 +178,7 @@ connect 秒级快速重试（3 次，5s/10s 退避）→ 上层慢退避重跑�
 - **创建/编辑 Worker 弹窗「策略参数」已移到「交易配置」之后（2026-11-28）**：按标的「覆盖参数」依赖已选标的，原「策略参数在前、交易配置在后」的顺序对用户是倒的；两弹窗现统一为 交易配置 → 策略参数 → 资金配置（→ 价格计划自检/风控）。验证时按此顺序断言分区位置
 - **Worker 多标的已从「只跑首标的」改为「逐标的独立实例」（2026-11-28 行为修正）**：此前 `_assemble_rule_paper_driver` / `start_crypto_live` 只把策略挂到 `symbols[0]`（其余标的只拉行情不出决策）；现按标的一一 `add_strategy`（指标窗口/持仓状态隔离，共享账户与统一风控，资金/风控参数取公共值）。验证多标的行为时别再用旧口径（「只首标的成交」）当预期。RL 策略例外：仍只挂首标的（启动日志 warning + 前端提示），按标的执行在路线图
 - **按标的参数覆盖的存储与合并（2026-12-05 身份迁移）**：`worker.config.strategy_params_by_instrument` 的键是完整 `instrument_id`（`BTCUSDT.BINANCE`，永续为 `BTCUSDT-PERP.BINANCE`）；合并序 = 策略默认值 < 公共 `strategy_params` < 标的覆盖，`None/''` 视同未覆盖；唯一合并出口 `strategy/param_resolver.py`（预览、启动加载、价格计划固化、回测共用），**不要在前端或别处再写一套合并逻辑**。旧 `strategy_params_by_symbol` / `params_by_symbol` 不再作为新请求字段，历史配置由显式迁移器处理，缺 venue 时不会默认 BINANCE
+- **Worker 市场契约已切三元组（2026-12-07）**：`trading_config` 只接受 `asset_class / venue / instrument_class / trading_mode`，旧 `exchange / market_type` 因 `extra="forbid"` 直接 422；前端创建/编辑/详情/启动确认都读新字段。历史配置必须跑 `collector/scripts/migrate_worker_configs.py`（先 dry-run、备份 DB），`margin`/未知 Venue/股票/期货写成 `migration_status=unresolved`，编辑页强制用户重选，不能自动猜 BINANCE 或永续。
 - **paper 只接受永续完整 ID（2026-12-06 修）**：paper 行情泵固定请求 Binance USDT-M fapi，不能用 `futures=False` 把永续行情喂给现货账务。装配时任何非 `-PERP` ID 都在构造驱动前明确拒绝（spot 与 perp 混合也拒绝）。历史 paper 配置的 `market_type=spot` 只是旧表单默认值，JSON/Alembic 迁移按既有 fapi 语义把旧 raw 转成 `BTCUSDT-PERP.BINANCE`；live spot 不做此转换。验证历史 paper 迁移、perp 启动、普通/混合 spot 拒绝。
 - **`update_worker` 的 config 曾整体替换清掉参数（2026-11-28 修）**：编辑弹窗只提交部分 config 键（initial_capital 等），整体替换会把创建时写入的 `strategy_params` / `strategy_params_by_instrument` 清空。现 config 字段改为「读现有 + update」合并写（与 update_worker_config 同口径）；改这块时别退回整体替换
 - **`PUT /workers/{id}/strategy/parameters` 曾写快照表导致编辑参数不生效（2026-11-28 修）**：旧实现写 `worker_parameters` 表，而启动链路只读 `config.strategy_params`——编辑保存的参数永远不生效。现写入 config.strategy_params（启动事实源），旧表仅作只读 fallback；新增 `GET/PUT /workers/{id}/strategy/param-overrides` 管按标的覆盖（PUT 整体替换、键服务端规范化）

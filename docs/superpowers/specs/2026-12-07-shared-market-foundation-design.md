@@ -1,6 +1,6 @@
 # 共享市场基础与 Instrument 选择设计（阶段 1）
 
-> **Status**: Draft（待用户评审）  
+> **Status**: Implemented（阶段 1 已落地）  
 > **Created**: 2026-12-07  
 > **Related**: `docs/superpowers/specs/2026-12-07-backtest-multi-asset-design.md`、`docs/architecture/multi-market-instruments.md`、`docs/superpowers/specs/2026-12-07-market-module-reorg-design.md`
 
@@ -464,6 +464,8 @@ interface MarketSelectionFieldsProps {
   /** 页面已有的部署级交易所开关；返回 false 的 Venue 不进入可选列表 */
   venueFilter?: (venue: string) => boolean;
   disabled?: boolean;
+  /** 默认 true；false 时不自动补资产类别（Worker unresolved 要求用户显式重选） */
+  autoFill?: boolean;
   onSelectionChange?: (
     selection: Partial<MarketSelection>,
     reason: 'user' | 'catalog',

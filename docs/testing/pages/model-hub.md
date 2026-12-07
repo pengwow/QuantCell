@@ -36,6 +36,7 @@
 | M17 | 点页头「重训台账」 | 打开只读 Modal，三段「重训候选 / 待审晋升 / 晋升记录」，字段 family / model_id / reason / evidence / status / created_at 均取自同一 `GET /api/v1/rl/lifecycle/state`；空段显示「暂无记录」；加载失败显示错误提示且**不渲染空表**（不出现零行表头）；弹窗内无任何审批/写操作按钮 | L2 |
 | M18 | 点页头 primary「新建训练」 | 切到训练工作台页签（URL 变 `/model-hub?tab=train`），训练配置表单就绪；发起后为 async 任务形态（202 + task_id + 轮询快照，见 M8），**不再**是同步直跑 | L1 |
 | M19 | 表格视图点某数据行（避开操作列图标） | 该行下方就地展开轻摘要面板（`.qc-exp-panel`：模型 ID / 文件名 / 算法 / 版本 / 状态 / OOS Sharpe / 创建时间 / 大小 / 路径；缺字段的格子整格省略，指标缺失显示 `—` 而非 0）；行首三角由 ▸ 转 ▾ 且升为主色；同一行再点收起。页面初次加载时**不**自动展开任何行 | L1 |
+| M20 | 集成列表点某集成的「回测」 | 弹窗市场区为共享 `MarketSelectionFields`（资产类别 / 交易所 / 交易品种）与单选 `InstrumentSelect`，只列 `ensemble` feature 的 ready 组合；股票/期货不可选并显示 reason；切换市场会清空已选 `instrument_id`；提交只发 `instrument_id + candle_type + interval + initial_capital`，`candle_type` 由交易品种映射（swap→`future`） | L1 |
 | M20 | 展开一行后再点另一行；再改筛选/翻页 | 一次只保留一行展开（前一行收起、三角回 ▸，互斥）；任意状态 chip / 算法下拉 / 搜索词 / 页码 / 每页条数变化后展开自动收起 | L2 |
 | M21 | 在展开面板内点「打开完整详情」 | 右侧 Drawer 打开（与操作列「详情」图标钮同一逻辑）：已注册行标题含文件名且 `GET /api/v1/models/{id}/detail` 200；未注册/文件缺失行落到「文件信息」分支不发该请求；Drawer 内一切照旧 | L2 |
 | M22 | 键盘：行获焦点后按 Enter / Space，再按 Esc | Enter/Space 切换该行展开态（仍单行互斥），Esc 收起当前展开行；点操作列图标按钮（详情/晋升/删除）不会误触发行展开 | L2 |

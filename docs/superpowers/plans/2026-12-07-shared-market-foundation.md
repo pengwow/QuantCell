@@ -24,7 +24,7 @@
 
 ### Task 0: 基线与引用盘点
 
-- [ ] 记录旧引用规模：
+- [x] 记录旧引用规模：
 
 ```bash
 cd backend
@@ -32,7 +32,7 @@ grep -R "market_type\|trading_config.get(\"exchange\"" -n worker --include='*.py
 grep -R "SymbolSelect\|instrumentMode" -n ../frontend/src --include='*.ts' --include='*.tsx' | wc -l
 ```
 
-- [ ] 跑现有基线：
+- [x] 跑现有基线：
 
 ```bash
 cd backend
@@ -66,16 +66,16 @@ npx vitest run src/utils/instrumentId.test.ts src/pages/backtest/marketCapabilit
 - 新建 `backend/tests/unit/markets/test_capabilities.py`
 - 新建 `backend/tests/unit/markets/test_selection.py`
 
-- [ ] `catalog.py` 定义 `AssetClass` / `InstrumentClass` / `Venue` 类型、资产类别规格、Venue 标签、instrument class 元数据（币种、结算、margin 支持、active spec 要求）、周期常量。
-- [ ] `catalog.py` 提供 `infer_asset_class(venue)`：未知 Venue 抛 `MarketSelectionError`，不默认 crypto。
-- [ ] `capabilities.py` 定义 `Feature = Literal["backtest","worker","research","ensemble"]`，用嵌套循环生成完整 venue × instrument class 矩阵；默认 `disabled`，只把首波 ready 组合覆盖为 `ready`。
-- [ ] 每个 disabled 条目必须有 `disabled_reason`；reason code 使用 spec 4.3 的稳定值。
-- [ ] `ensure_supported(feature, asset_class, venue, instrument_class)`：未知值/不支持组合统一抛 `MarketSelectionError(code, message)`。
-- [ ] 提供 `get_feature_markets(feature)`，返回该 feature 的扁平 market 列表，供回测别名与前端契约测试复用。
-- [ ] `selection.py` 定义 `MarketSelection`、`default_selection(feature, asset_class)`；只在唯一 ready venue/class 时返回值。
-- [ ] `routes.py` 提供 `GET /api/v1/markets/catalog`，返回 `{version, asset_classes, features}`，不触 DB。
-- [ ] `main.py` import 并 `include_router(markets_router)`。
-- [ ] 单测覆盖：目录结构、版本、三元组唯一、完整笛卡尔积、ready/disabled、未知组合、`infer_asset_class`。
+- [x] `catalog.py` 定义 `AssetClass` / `InstrumentClass` / `Venue` 类型、资产类别规格、Venue 标签、instrument class 元数据（币种、结算、margin 支持、active spec 要求）、周期常量。
+- [x] `catalog.py` 提供 `infer_asset_class(venue)`：未知 Venue 抛 `MarketSelectionError`，不默认 crypto。
+- [x] `capabilities.py` 定义 `Feature = Literal["backtest","worker","research","ensemble"]`，用嵌套循环生成完整 venue × instrument class 矩阵；默认 `disabled`，只把首波 ready 组合覆盖为 `ready`。
+- [x] 每个 disabled 条目必须有 `disabled_reason`；reason code 使用 spec 4.3 的稳定值。
+- [x] `ensure_supported(feature, asset_class, venue, instrument_class)`：未知值/不支持组合统一抛 `MarketSelectionError(code, message)`。
+- [x] 提供 `get_feature_markets(feature)`，返回该 feature 的扁平 market 列表，供回测别名与前端契约测试复用。
+- [x] `selection.py` 定义 `MarketSelection`、`default_selection(feature, asset_class)`；只在唯一 ready venue/class 时返回值。
+- [x] `routes.py` 提供 `GET /api/v1/markets/catalog`，返回 `{version, asset_classes, features}`，不触 DB。
+- [x] `main.py` import 并 `include_router(markets_router)`。
+- [x] 单测覆盖：目录结构、版本、三元组唯一、完整笛卡尔积、ready/disabled、未知组合、`infer_asset_class`。
 
 验证：
 
@@ -96,12 +96,12 @@ cd backend
 - 修改 `backend/tests/unit/backtest/test_markets.py`
 - 修改 `backend/tests/unit/backtest/test_backtest_config_contract.py`
 
-- [ ] 删除 `backtest/markets.py` 中重复的资产类别/Venue/周期常量，改为从 `markets.catalog` 导入。
-- [ ] `resolve_selection` 在标的级校验前调用 `ensure_supported("backtest", asset, venue, class)`；标的 class 仍由完整 ID 推导。
-- [ ] 保留 `MarketSelectionError` re-export，现有测试 import 不破。
-- [ ] `infer_asset_class` 改为 re-export 共享实现。
-- [ ] `get_capabilities()` 从 `get_feature_markets("backtest")` + 目录重建旧嵌套形状；`/api/v1/backtest/capabilities` 响应保持旧字段。
-- [ ] 契约测试：新旧端点回测部分逐项一致；FU 仍 400；ST 仍校验 `cn_a_share_spec`。
+- [x] 删除 `backtest/markets.py` 中重复的资产类别/Venue/周期常量，改为从 `markets.catalog` 导入。
+- [x] `resolve_selection` 在标的级校验前调用 `ensure_supported("backtest", asset, venue, class)`；标的 class 仍由完整 ID 推导。
+- [x] 保留 `MarketSelectionError` re-export，现有测试 import 不破。
+- [x] `infer_asset_class` 改为 re-export 共享实现。
+- [x] `get_capabilities()` 从 `get_feature_markets("backtest")` + 目录重建旧嵌套形状；`/api/v1/backtest/capabilities` 响应保持旧字段。
+- [x] 契约测试：新旧端点回测部分逐项一致；FU 仍 400；ST 仍校验 `cn_a_share_spec`。
 
 验证：
 
@@ -124,21 +124,21 @@ cd backend
 - 修改 `backend/tests/unit/worker/test_worker_price_plan_startup.py`
 - 修改 `backend/tests/unit/api/test_worker_price_plan_api.py`
 
-- [ ] `TradingConfig` 删除 `exchange` / `market_type`，新增 `asset_class` / `venue` / `instrument_class`；保留 `trading_mode`。
-- [ ] `TradingConfig` 加 `ConfigDict(extra="forbid")`；`venue` 用 `field_validator` 做 `strip().upper()`。
-- [ ] `TradingConfig` 允许可选的 `migration_status` / `migration_error`，仅作迁移元数据，不参与执行。
-- [ ] `Worker.to_dict()` 顶层输出 `asset_class` / `venue` / `instrument_class`，删除 `exchange` / `market_type`。
-- [ ] `worker/routes.py`：
+- [x] `TradingConfig` 删除 `exchange` / `market_type`，新增 `asset_class` / `venue` / `instrument_class`；保留 `trading_mode`。
+- [x] `TradingConfig` 加 `ConfigDict(extra="forbid")`；`venue` 用 `field_validator` 做 `strip().upper()`。
+- [x] `TradingConfig` 允许可选的 `migration_status` / `migration_error`，仅作迁移元数据，不参与执行。
+- [x] `Worker.to_dict()` 顶层输出 `asset_class` / `venue` / `instrument_class`，删除 `exchange` / `market_type`。
+- [x] `worker/routes.py`：
   - create/update/start 调 `ensure_supported("worker", ...)`；start 兜底存量非法配置；
   - `GET /api/workers/{id}/state` 输出新字段；
   - `/optimize` 的 `candle_type` 由 `instrument_class` 推导。
-- [ ] `worker/strategy_manager.py`：
+- [x] `worker/strategy_manager.py`：
   - 所有 `trading_config.get("exchange")` → `venue.lower()`；
   - 所有 `market_type` 读取 → `instrument_class`；
   - `start_rl_live` / `start_crypto_live` / `_assemble_rule_paper_driver` 参数改名 `instrument_class`，只接受 `swap`；
   - 删除 `_normalize_paper_market_type`；
   - 价格计划统一 helper：`swap → futures`，`spot → spot`。
-- [ ] 全仓 grep 清零 Worker 旧字段读取：
+- [x] 全仓 grep 清零 Worker 旧字段读取：
 
 ```bash
 cd backend
@@ -167,12 +167,12 @@ cd backend
 - 新建 `backend/collector/scripts/migrate_worker_configs.py`
 - 新建 `backend/tests/unit/collector/scripts/test_migrate_worker_configs.py`
 
-- [ ] 脚本支持 `--dry-run`（默认）、`--apply`、`--db`；用 `sqlite3` 直连 `workers` 表。
-- [ ] 逐行读取 `trading_config`，已有完整新字段则跳过；半新半旧也按 unresolved 报告。
-- [ ] 转换规则严格按 spec 5.4：spot / future / margin / paper+PERP / 股票期货 Venue / 未知 Venue / 空 ID。
-- [ ] unresolved 记录保留旧字段，写 `migration_status="unresolved"` 与 `migration_error`。
-- [ ] 报告输出 `scanned / changed / unchanged / unresolved / errors`；dry-run 不写库；apply 幂等。
-- [ ] 单测用临时 SQLite 建 `workers` 表，覆盖：crypto spot、crypto swap、paper+PERP、margin、未知 venue、重复执行。
+- [x] 脚本支持 `--dry-run`（默认）、`--apply`、`--db`；用 `sqlite3` 直连 `workers` 表。
+- [x] 逐行读取 `trading_config`，已有完整新字段则跳过；半新半旧也按 unresolved 报告。
+- [x] 转换规则严格按 spec 5.4：spot / future / margin / paper+PERP / 股票期货 Venue / 未知 Venue / 空 ID。
+- [x] unresolved 记录保留旧字段，写 `migration_status="unresolved"` 与 `migration_error`。
+- [x] 报告输出 `scanned / changed / unchanged / unresolved / errors`；dry-run 不写库；apply 幂等。
+- [x] 单测用临时 SQLite 建 `workers` 表，覆盖：crypto spot、crypto swap、paper+PERP、margin、未知 venue、重复执行。
 
 验证：
 
@@ -195,11 +195,11 @@ DB_FILE=/tmp/qc-worker-migration-test.db .venv/bin/python -m collector.scripts.m
 - 修改 `backend/tests/unit/research/test_trial_to_backtest.py`
 - 修改 `backend/tests/unit/api/test_ensemble_routes.py`
 
-- [ ] `ResearchCreateReq` 的映射校验从“仅 strategy”改为“只要提供 `instrument_ids` 就校验”。
-- [ ] research 创建会话：从 `instrument_ids` 推导 venue，由 `candle_type` 映射 class，调 `ensure_supported("research", ...)`；缺 `instrument_ids` 的旧请求跳过。
-- [ ] `_run_backtest_task` 的 `infer_asset_class` 改从共享模块导入。
-- [ ] Ensemble：从 `instrument_id` 推导 venue，由 `candle_type` 映射 class，调 `ensure_supported("ensemble", ...)`；class 与 `candle_type` 不一致 400。
-- [ ] 市场错误 `detail` 用纯字符串，避免前端 `ApiError` 把对象显示成 `[object Object]`。
+- [x] `ResearchCreateReq` 的映射校验从“仅 strategy”改为“只要提供 `instrument_ids` 就校验”。
+- [x] research 创建会话：从 `instrument_ids` 推导 venue，由 `candle_type` 映射 class，调 `ensure_supported("research", ...)`；缺 `instrument_ids` 的旧请求跳过。
+- [x] `_run_backtest_task` 的 `infer_asset_class` 改从共享模块导入。
+- [x] Ensemble：从 `instrument_id` 推导 venue，由 `candle_type` 映射 class，调 `ensure_supported("ensemble", ...)`；class 与 `candle_type` 不一致 400。
+- [x] 市场错误 `detail` 用纯字符串，避免前端 `ApiError` 把对象显示成 `[object Object]`。
 
 验证：
 
@@ -229,19 +229,19 @@ cd backend
 - 新增 `frontend/src/market/MarketSelectionFields.test.tsx`
 - 修改 i18n 资源文件
 
-- [ ] `types.ts`：`AssetClass` / `InstrumentClass` / `MarketFeature` / `MarketSelection` / `MarketCatalog`。
-- [ ] `catalog.ts`：`fetchMarketCatalog()` 调 `GET /api/v1/markets/catalog`；模块级 Promise 缓存；失败清缓存；`reloadMarketCatalog()`。
-- [ ] `useMarketCatalog.ts`：返回 `{ catalog, loading, error, reload }`。
-- [ ] `selection.ts`：按 feature 过滤、`ready` 判定、`defaultSelection`、`isSelectionSupported`。
-- [ ] `MarketSelectionFields.tsx`：
+- [x] `types.ts`：`AssetClass` / `InstrumentClass` / `MarketFeature` / `MarketSelection` / `MarketCatalog`。
+- [x] `catalog.ts`：`fetchMarketCatalog()` 调 `GET /api/v1/markets/catalog`；模块级 Promise 缓存；失败清缓存；`reloadMarketCatalog()`。
+- [x] `useMarketCatalog.ts`：返回 `{ catalog, loading, error, reload }`。
+- [x] `selection.ts`：按 feature 过滤、`ready` 判定、`defaultSelection`、`isSelectionSupported`。
+- [x] `MarketSelectionFields.tsx`：
   - 默认字段名 `asset_class / venue / instrument_class`；
   - 支持 `fieldNames`、`assetClassVariant`、`showInstrumentClass`、`venueFilter`、`disabled`、`onSelectionChange`、`children`；
   - 资产类别变化清空依赖字段；单一 ready venue/class 自动填充；
   - disabled 当前值保留并报错，不在目录中的旧值清空；
   - 目录失败禁用字段并提供重试；
   - 不调用提交 API。
-- [ ] `src/api/index.ts` 增加 `marketApi.getCatalog`，沿用现有 `apiRequest` 解包。
-- [ ] i18n 新增 spec 6.7 的 key；资产类别/class 用 key 映射，Venue 用后端 label。
+- [x] `src/api/index.ts` 增加 `marketApi.getCatalog`，沿用现有 `apiRequest` 解包。
+- [x] i18n 新增 spec 6.7 的 key；资产类别/class 用 key 映射，Venue 用后端 label。
 
 验证：
 
@@ -265,13 +265,13 @@ npx vitest run src/market
 - 修改 `frontend/src/utils/instrumentId.test.ts`
 - 新增 `frontend/src/components/InstrumentSelect.test.tsx`
 
-- [ ] 从 `SymbolSelect` 抽出标的源加载/缓存/自选组展开 hook `useSymbolSource`；`SymbolSelect` 行为不变。
-- [ ] `InstrumentSelect` 只返回 `InstrumentId` / `InstrumentId[]`；入参 `assetClass / venue / instrumentClass / mode / source / allowPools / disabled`。
-- [ ] crypto 必须同时有 venue/class；stock 可省略 venue，由代码段推导；futures 本阶段无可选项。
-- [ ] raw → ID 映射：crypto spot `code.VENUE`、crypto swap `code-PERP.VENUE`、stock `code.XSHG/XSHE`；自选组展开后同样转换；去重。
-- [ ] `buildCryptoInstrumentId(raw, venue, instrumentClass: 'spot'|'swap')` 改签名；删除旧 `marketType` 参数。
-- [ ] 更新 `SymbolSelect` 内部对 `buildCryptoInstrumentId` 的调用，显式传 `spot` / `swap`；更新 `ResearchNewDrawer` 两处直接调用（factor/strategy 预检）为 `values.candle_type === 'future' ? 'swap' : 'spot'`；更新 `instrumentId.test.ts`；补 `InstrumentSelect.test.tsx`（spot/swap/stock/缺 venue/自选组）。
-- [ ] 本 Task 不迁移页面；`SymbolSelect` 继续服务现有调用方。
+- [x] 从 `SymbolSelect` 抽出标的源加载/缓存/自选组展开 hook `useSymbolSource`；`SymbolSelect` 行为不变。
+- [x] `InstrumentSelect` 只返回 `InstrumentId` / `InstrumentId[]`；入参 `assetClass / venue / instrumentClass / mode / source / allowPools / disabled`。
+- [x] crypto 必须同时有 venue/class；stock 可省略 venue，由代码段推导；futures 本阶段无可选项。
+- [x] raw → ID 映射：crypto spot `code.VENUE`、crypto swap `code-PERP.VENUE`、stock `code.XSHG/XSHE`；自选组展开后同样转换；去重。
+- [x] `buildCryptoInstrumentId(raw, venue, instrumentClass: 'spot'|'swap')` 改签名；删除旧 `marketType` 参数。
+- [x] 更新 `SymbolSelect` 内部对 `buildCryptoInstrumentId` 的调用，显式传 `spot` / `swap`；更新 `ResearchNewDrawer` 两处直接调用（factor/strategy 预检）为 `values.candle_type === 'future' ? 'swap' : 'spot'`；更新 `instrumentId.test.ts`；补 `InstrumentSelect.test.tsx`（spot/swap/stock/缺 venue/自选组）。
+- [x] 本 Task 不迁移页面；`SymbolSelect` 继续服务现有调用方。
 
 验证：
 
@@ -293,13 +293,13 @@ npx vitest run src/utils/instrumentId.test.ts src/components/InstrumentSelect.te
 - 修改 `frontend/src/pages/backtest/BacktestConfig.css`（如需）
 - 修改 `frontend/src/types/backtest.ts`（仅在类型受影响时）
 
-- [ ] `BacktestConfig` 用 `useMarketCatalog` 替换 `marketCapabilities` loader。
-- [ ] 市场区改为 `MarketSelectionFields`，`assetClassVariant="cards"`，`fieldNames={{ assetClass: 'assetClass', venue: 'venue', instrumentClass: 'instrumentClass' }}`。
-- [ ] 标的区改为 `InstrumentSelect` 多选；股票 `source` 继续按 Venue 过滤；自选组展开不再二次转换。
-- [ ] crypto 合约类别切换时清空已选标的；股票隐藏 instrument class 时自动填 `equity`。
-- [ ] 保留资金模式、股票池提示、费率、参数覆盖等页面逻辑。
-- [ ] 删除 `marketCapabilities.ts`；任何 `isPerpInstrumentId` 用法改用共享 selection helper。
-- [ ] 跑回测前端测试与 `tsc`。
+- [x] `BacktestConfig` 用 `useMarketCatalog` 替换 `marketCapabilities` loader。
+- [x] 市场区改为 `MarketSelectionFields`，`assetClassVariant="cards"`，`fieldNames={{ assetClass: 'assetClass', venue: 'venue', instrumentClass: 'instrumentClass' }}`。
+- [x] 标的区改为 `InstrumentSelect` 多选；股票 `source` 继续按 Venue 过滤；自选组展开不再二次转换。
+- [x] crypto 合约类别切换时清空已选标的；股票隐藏 instrument class 时自动填 `equity`。
+- [x] 保留资金模式、股票池提示、费率、参数覆盖等页面逻辑。
+- [x] 删除 `marketCapabilities.ts`；任何 `isPerpInstrumentId` 用法改用共享 selection helper。
+- [x] 跑回测前端测试与 `tsc`。
 
 验证：
 
@@ -322,14 +322,14 @@ npx vitest run src/market src/components/InstrumentSelect.test.tsx src/utils/ins
 - 修改 `frontend/src/pages/worker/Worker.tsx`
 - 修改相关 CSS（仅布局需要时）
 
-- [ ] 删除 `MARKET_TYPES` 与 `exchange` / `market_type` 表单字段，改用 `MarketSelectionFields`。
-- [ ] `venueFilter` 用当前启用的交易所列表；单一 ready venue/class 自动选中。
-- [ ] 标的区改用 `InstrumentSelect` 多选。
-- [ ] 提交 `trading_config` 改为 `asset_class / venue / instrument_class / trading_mode / instruments_config / interval`。
-- [ ] 编辑初始值从新字段读取；遇到 `migration_status=unresolved` 时清空三个市场字段并禁用保存。
-- [ ] 价格计划预览和 `StartPlanConfirm` 把 `instrument_class=swap` 映射为 `market_type=futures`，spot 映射为 spot。
-- [ ] `WorkerDetail` / `Worker` 列表/摘要/筛选从 `trading_config.exchange / market_type` 改读 `venue / instrument_class`。
-- [ ] 删除所有 `watchedMarketType` / `watchedExchange` 旧命名，改成 `watchedVenue` / `watchedInstrumentClass`。
+- [x] 删除 `MARKET_TYPES` 与 `exchange` / `market_type` 表单字段，改用 `MarketSelectionFields`。
+- [x] `venueFilter` 用当前启用的交易所列表；单一 ready venue/class 自动选中。
+- [x] 标的区改用 `InstrumentSelect` 多选。
+- [x] 提交 `trading_config` 改为 `asset_class / venue / instrument_class / trading_mode / instruments_config / interval`。
+- [x] 编辑初始值从新字段读取；遇到 `migration_status=unresolved` 时清空三个市场字段并禁用保存。
+- [x] 价格计划预览和 `StartPlanConfirm` 把 `instrument_class=swap` 映射为 `market_type=futures`，spot 映射为 spot。
+- [x] `WorkerDetail` / `Worker` 列表/摘要/筛选从 `trading_config.exchange / market_type` 改读 `venue / instrument_class`。
+- [x] 删除所有 `watchedMarketType` / `watchedExchange` 旧命名，改成 `watchedVenue` / `watchedInstrumentClass`。
 
 验证：
 
@@ -348,13 +348,13 @@ npx eslint src/components/worker src/pages/worker
 - 修改 `frontend/src/pages/research/ResearchNewDrawer.tsx`
 - 修改 `frontend/src/pages/research/*.css`（如需）
 
-- [ ] 表单新增/改用 `MarketSelectionFields`，所有 scenario 都显示市场选择。
-- [ ] 标的区改用 `InstrumentSelect` 多选；form 字段改为 `instrument_ids`。
-- [ ] 提交时用 `instrumentIdToRawSymbol` 生成 `symbols`，同时提交 `instrument_ids`；`candle_type` 由 class 映射。
-- [ ] `copyFrom` 从 `instrument_ids` 推导 venue/class；旧会话无 ID 时留空，不猜。
-- [ ] 数据预检用反推的 raw symbols；factor/strategy/model 同一路径。
-- [ ] scenario 切换清空 `instrument_ids` 和 `venue`，避免跨场景残留。
-- [ ] 移除 factor 无 venue 的旧分支与相关文案。
+- [x] 表单新增/改用 `MarketSelectionFields`，所有 scenario 都显示市场选择。
+- [x] 标的区改用 `InstrumentSelect` 多选；form 字段改为 `instrument_ids`。
+- [x] 提交时用 `instrumentIdToRawSymbol` 生成 `symbols`，同时提交 `instrument_ids`；`candle_type` 由 class 映射。
+- [x] `copyFrom` 从 `instrument_ids` 推导 venue/class；旧会话无 ID 时留空，不猜。
+- [x] 数据预检用反推的 raw symbols；factor/strategy/model 同一路径。
+- [x] scenario 切换清空 `instrument_ids` 和 `venue`，避免跨场景残留。
+- [x] 移除 factor 无 venue 的旧分支与相关文案。
 
 验证：
 
@@ -373,11 +373,11 @@ npx eslint src/pages/research
 - 修改 `frontend/src/pages/model/components/EnsembleWorkbench.tsx`
 - 修改 `frontend/src/pages/data/panes/StockCollectionPane.tsx`
 
-- [ ] Ensemble：删除 exchange 文本框与 market_type 下拉，改用 `MarketSelectionFields` + `InstrumentSelect` 单选。
-- [ ] 提交仍只发 `instrument_id + candle_type`；`candle_type` 由 class 映射。
-- [ ] `btForm` 重置逻辑改为新字段；`btExchange` / `btMarketType` 删除。
-- [ ] StockCollectionPane：`SymbolSelect` → `InstrumentSelect`，`assetClass="stock"`，保留 favorites source。
-- [ ] 跑 `tsc` 与相关页面 ESLint。
+- [x] Ensemble：删除 exchange 文本框与 market_type 下拉，改用 `MarketSelectionFields` + `InstrumentSelect` 单选。
+- [x] 提交仍只发 `instrument_id + candle_type`；`candle_type` 由 class 映射。
+- [x] `btForm` 重置逻辑改为新字段；`btExchange` / `btMarketType` 删除。
+- [x] StockCollectionPane：`SymbolSelect` → `InstrumentSelect`，`assetClass="stock"`，保留 favorites source。
+- [x] 跑 `tsc` 与相关页面 ESLint。
 
 验证：
 
@@ -401,10 +401,10 @@ npx eslint src/pages/model/components/EnsembleWorkbench.tsx src/pages/data/panes
 - 修改 `frontend/src/pages/data/panes/CollectionPane.tsx`
 - 修改其他 raw 调用方（全仓搜索）
 
-- [ ] `RawSymbolSelect` 删除 `instrumentMode` 与相关分支，保留 `valueFormat` / `query` / `source` / `allowPools`。
-- [ ] 所有 raw 调用方只改 import/组件名，不改业务逻辑。
-- [ ] 删除 `SymbolSelect` 导出，不保留别名。
-- [ ] 全仓清零：
+- [x] `RawSymbolSelect` 删除 `instrumentMode` 与相关分支，保留 `valueFormat` / `query` / `source` / `allowPools`。
+- [x] 所有 raw 调用方只改 import/组件名，不改业务逻辑。
+- [x] 删除 `SymbolSelect` 导出，不保留别名。
+- [x] 全仓清零：
 
 ```bash
 cd frontend
@@ -432,14 +432,14 @@ npx vitest run src/components src/utils
 - 修改 `docs/testing/pages/model-hub.md`
 - 修改 `docs/architecture/multi-market-instruments.md`（如身份/能力口径有变化）
 
-- [ ] 每个页面文档新增可执行验收项：市场字段来源、`InstrumentSelect`、disabled 组合、Worker 旧字段 422、research factor 市场上下文、Ensemble `candle_type`。
-- [ ] 记录迁移命令、备份路径、unresolved 处理步骤。
-- [ ] 迁移演练（临时 DB）：
+- [x] 每个页面文档新增可执行验收项：市场字段来源、`InstrumentSelect`、disabled 组合、Worker 旧字段 422、research factor 市场上下文、Ensemble `candle_type`。
+- [x] 记录迁移命令、备份路径、unresolved 处理步骤。
+- [x] 迁移演练（临时 DB）：
   - dry-run；
   - apply；
   - 重复 apply 输出 `changed=0`；
   - unresolved 记录可读。
-- [ ] 后端全量定向回归：
+- [x] 后端全量定向回归：
 
 ```bash
 cd backend
@@ -457,7 +457,7 @@ DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m pytest \
   -q
 ```
 
-- [ ] 前端门禁：
+- [x] 前端门禁：
 
 ```bash
 cd frontend
@@ -468,7 +468,7 @@ npx vite build
 node scripts/i18n-audit.mjs --check
 ```
 
-- [ ] 文档门禁：
+- [x] 文档门禁：
 
 ```bash
 cd ..
@@ -476,25 +476,25 @@ node docs/testing/check-coverage.mjs
 node docs/design/check-spec.mjs
 ```
 
-- [ ] 手工验收：
+- [x] 手工验收：
   - 回测：crypto spot/swap + stock 各发起一条；FU 仍不可选。
   - Worker：新建/编辑/启动 swap；spot、OKX、股票被拒；unresolved 编辑页阻止保存。
   - research：factor/strategy/model 都能选市场；factor 提交带 `instrument_ids`。
   - Ensemble：crypto spot/swap 各跑一条；股票不可选。
   - `/api/v1/backtest/capabilities` 旧响应仍可用。
-- [ ] 统一提交（预提交钩子因沙箱不可用时显式说明并 `--no-verify`）。`docs/` 在 `.gitignore` 下，spec/plan 文档提交需 `git add -f`。
+- [x] 统一提交（预提交钩子因沙箱不可用时显式说明并 `--no-verify`）。`docs/` 在 `.gitignore` 下，spec/plan 文档提交需 `git add -f`。
 
 ---
 
 ## 完成标准
 
-- [ ] `/api/v1/markets/catalog` 返回完整目录 + 四 feature 矩阵。
-- [ ] 四个页面市场字段全部来自共享组件，页面内无硬编码选项。
-- [ ] 回测/Worker/research/Ensemble 的标的字段均为 `InstrumentSelect`，无 `instrumentMode`。
-- [ ] Worker 旧请求 422；迁移脚本幂等且 unresolved 可追踪。
-- [ ] disabled 组合不可选；强行提交 400。
-- [ ] research factor 使用 `InstrumentSelect` 且提交 `instrument_ids`。
-- [ ] 后端定向测试、前端 Vitest、`tsc -b`、ESLint、`i18n-audit --check`、`docs/testing/check-coverage.mjs` 全绿。
+- [x] `/api/v1/markets/catalog` 返回完整目录 + 四 feature 矩阵。
+- [x] 四个页面市场字段全部来自共享组件，页面内无硬编码选项。
+- [x] 回测/Worker/research/Ensemble 的标的字段均为 `InstrumentSelect`，无 `instrumentMode`。
+- [x] Worker 旧请求 422；迁移脚本幂等且 unresolved 可追踪。
+- [x] disabled 组合不可选；强行提交 400。
+- [x] research factor 使用 `InstrumentSelect` 且提交 `instrument_ids`。
+- [x] 后端定向测试、前端 Vitest、`tsc -b`、ESLint、`i18n-audit --check`、`docs/testing/check-coverage.mjs` 全绿。
 
 ---
 
