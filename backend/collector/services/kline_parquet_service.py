@@ -1,0 +1,124 @@
+"""K 线读取统一入口：图表 / 行情回放读 parquet（不再读 SQLite）。
+
+- crypto：`data/source/crypto/{spot|future}/klines/{interval}/{SYMBOL}.parquet`
+  （`ParquetDataProvider`，落盘时间单位不统一，按量级归一到毫秒出参）；
+- stock：`data/source/stock/{venue}/klines/1d/{code}.parquet`（`parquet_store`）；
+- futures：尚未接入，返回空集 + 明确 message。
+
+返回形状与旧 DB 读路径一致：`{success, message, kline_data:[{timestamp(ms), open, close, high, low, volume, turnover}]}`，
+升序；`order=asc|desc` 决定窗口内从哪一端取 `limit` 条。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pandas as pd
+
+from market.cn_a import parquet_store
+from quality.parquet_provider import ParquetDataProvider
+from utils import normalize_symbol
+
+_MARKET_MESSAGE = {
+    "crypto": "查询 K 线数据成功",
+    "stock": "查询 K 线数据成功",
+}
+
+
+def _to_ns_series(values: pd.Series) -> pd.Series:
+    """落盘时间单位可能是 s/ms/us/ns，按量级归一到纳秒。"""
+    ts = pd.to_numeric(values, errors="coerce")
+    vmax = float(ts.max()) if len(ts) else 0.0
+    if vmax and vmax < 1e11:
+        ts = ts * 1_000_000_000
+    elif vmax and vmax < 1e14:
+        ts = ts * 1_000_000
+    elif vmax and vmax < 1e17:
+        ts = ts * 1_000
+    return ts.round().astype("int64")
+
+
+def _parse_bound_ns(value: str | int | None) -> int | None:
+    if value is None or value == "":
+        return None
+    from collector.services.kline_factory import parse_kline_time_bound_ns
+
+    return int(parse_kline_time_bound_ns(value, "时间"))
+
+
+def _frame_to_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
+    if frame is None or frame.empty:
+        return []
+    normalized = frame.copy()
+    normalized["timestamp"] = _to_ns_series(normalized["timestamp"])
+    normalized = normalized.sort_values("timestamp")
+    rows: list[dict[str, Any]] = []
+    for record in normalized.to_dict("records"):
+        amount = record.get("amount")
+        turnover = float(amount) if amount is not None else float(record.get("turnover") or 0.0)
+        rows.append(
+            {
+                "timestamp": int(record["timestamp"]) // 1_000_000,
+                "open": float(record["open"]),
+                "close": float(record["close"]),
+                "high": float(record["high"]),
+                "low": float(record["low"]),
+                "volume": float(record["volume"]),
+                "turnover": turnover,
+            }
+        )
+    return rows
+
+
+def get_kline_data(
+    symbol: str,
+    interval: str,
+    market_type: str = "crypto",
+    crypto_type: str | None = "spot",
+    start_time: str | int | None = None,
+    end_time: str | int | None = None,
+    limit: int | None = 5000,
+    order: str = "desc",
+) -> dict[str, Any]:
+    """按市场读 parquet；没有文件时返回空集（不报错、不造数）。"""
+    interval = (interval or "").lower()
+    if market_type == "futures":
+        return {"success": True, "message": "期货 K 线尚未接入", "kline_data": []}
+
+    if market_type == "stock":
+        frame = parquet_store.read_bars(symbol, interval="1d")
+        message = "查询 K 线数据成功" if len(frame) else "本地还没有该标的的日线（先去数据采集）"
+    elif market_type == "crypto":
+        candle_type = "spot" if (crypto_type or "spot") == "spot" else "future"
+        try:
+            frame = ParquetDataProvider().get_kline_data(symbol, interval, candle_type)
+        except FileNotFoundError:
+            return {
+                "success": True,
+                "message": f"本地还没有 {normalize_symbol(symbol)} {interval} 的 K 线（先去数据采集）",
+                "kline_data": [],
+            }
+        message = "查询 K 线数据成功" if len(frame) else "本地该周期没有 K 线"
+    else:
+        return {"success": False, "message": f"不支持的市场类型: {market_type}", "kline_data": []}
+
+    if frame.empty:
+        return {"success": True, "message": message, "kline_data": []}
+
+    frame = frame.copy()
+    frame["timestamp"] = _to_ns_series(frame["timestamp"])
+    start_ns = _parse_bound_ns(start_time)
+    end_ns = _parse_bound_ns(end_time)
+    if start_ns is not None:
+        frame = frame[frame["timestamp"] >= start_ns]
+    if end_ns is not None:
+        frame = frame[frame["timestamp"] <= end_ns]
+    frame = frame.sort_values("timestamp")
+
+    size = int(limit or 5000)
+    if order == "asc":
+        window = frame.head(size)
+    else:
+        window = frame.tail(size)
+
+    return {"success": True, "message": message, "kline_data": _frame_to_rows(window)}

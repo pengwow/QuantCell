@@ -133,82 +133,6 @@ class BaseKlineFetcher(KlineDataFetcher):
 
         return proxy_config
 
-    def _save_to_database(self, db: Session, symbol: str, interval: str, kline_data: list[dict[str, Any]]) -> bool:
-        """将K线数据保存到数据库，存在则更新
-
-        Args:
-            db: 数据库会话
-            symbol: 交易商标识，如BTCUSDT
-            interval: 时间周期，如1m, 5m, 1h, 1d
-            kline_data: K线数据列表，每条数据包含timestamp, open, close, high, low, volume, turnover字段
-
-        Returns:
-            bool: 保存成功返回True，失败返回False
-        """
-        try:
-            # 记录保存K线数据的尝试
-            logger.info(
-                f"尝试保存{len(kline_data)}条K线数据到数据库: symbol={symbol}, interval={interval}, model={self.kline_model.__tablename__ if self.kline_model else 'None'}"
-            )
-
-            if not self.kline_model:
-                logger.error("保存K线数据到数据库失败: 未设置kline_model")
-                return False
-
-            inserted_count = 0
-            updated_count = 0
-
-            for kline in kline_data:
-                # 转换timestamp为纳秒级整型 (ccxt返回的是毫秒级；P2-14 起列类型为 BIGINT)
-                timestamp_ms = kline.get("timestamp")
-                timestamp_ns = normalize_to_nanoseconds(timestamp_ms, input_precision="ms")
-
-                # 生成unique_kline字段 (使用纳秒级时间戳)
-                unique_kline = f"{symbol}_{interval}_{timestamp_ns}"
-
-                # 检查是否已存在
-                existing = db.query(self.kline_model).filter(self.kline_model.unique_kline == unique_kline).first()
-
-                if existing:
-                    # 更新现有记录（OHLC DECIMAL 列：写入统一 decimal_or_zero，与 volume 同口径）
-                    existing.open = decimal_or_zero(kline.get("open"))
-                    existing.high = decimal_or_zero(kline.get("high"))
-                    existing.low = decimal_or_zero(kline.get("low"))
-                    existing.close = decimal_or_zero(kline.get("close"))
-                    existing.volume = decimal_or_zero(kline.get("volume"))
-                    existing.data_source = "ccxt_binance"
-                    updated_count += 1
-                else:
-                    # 创建新记录 (使用纳秒级时间戳)
-                    kline_instance = self.kline_model(
-                        symbol=symbol,
-                        interval=interval,
-                        timestamp=int(timestamp_ns),  # 统一为纳秒级整型（BIGINT 列）
-                        open=decimal_or_zero(kline.get("open")),
-                        high=decimal_or_zero(kline.get("high")),
-                        low=decimal_or_zero(kline.get("low")),
-                        close=decimal_or_zero(kline.get("close")),
-                        volume=decimal_or_zero(kline.get("volume")),
-                        unique_kline=unique_kline,
-                        data_source="ccxt_binance",
-                    )
-                    db.add(kline_instance)
-                    inserted_count += 1
-
-            # 提交事务
-            db.commit()
-
-            logger.info(
-                f"成功保存{len(kline_data)}条K线数据到数据库: symbol={symbol}, interval={interval}, 插入={inserted_count}, 更新={updated_count}"
-            )
-            return True
-        except Exception as e:
-            logger.error(f"保存K线数据到数据库失败: symbol={symbol}, interval={interval}, error={e}")
-            logger.exception(e)
-            # 回滚事务
-            db.rollback()
-            return False
-
     def _fetch_from_ccxt(
         self,
         symbol: str,
@@ -558,8 +482,6 @@ class CryptoSpotKlineFetcher(BaseKlineFetcher):
                 result["kline_data"] = ccxt_data
                 result["message"] = "从ccxt获取K线数据成功"
 
-                # 将从ccxt获取的K线数据保存到数据库
-                self._save_to_database(db, formatted_symbol, interval, ccxt_data)
             else:
                 if not result["kline_data"]:
                     result["message"] = "数据库和ccxt均未找到K线数据"
@@ -619,8 +541,6 @@ class CryptoFutureKlineFetcher(BaseKlineFetcher):
                 result["kline_data"] = ccxt_data
                 result["message"] = "从ccxt获取K线数据成功"
 
-                # 将从ccxt获取的K线数据保存到数据库
-                self._save_to_database(db, formatted_symbol, interval, ccxt_data)
             else:
                 result["message"] = "数据库和ccxt均未找到K线数据"
 

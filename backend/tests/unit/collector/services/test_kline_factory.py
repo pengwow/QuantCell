@@ -106,53 +106,6 @@ class TestGetProxyConfig:
         assert cfg["url"] is None
 
 
-# =================== 保存到数据库 ===================
-
-
-class TestSaveToDatabase:
-    def test_save_without_model_returns_false(self):
-        fetcher = StubKlineFetcher()
-        fetcher.kline_model = None
-        assert fetcher._save_to_database(MagicMock(), "BTCUSDT", "1h", [BASE_KLINE]) is False
-
-    def test_insert_new_rows(self):
-        fetcher = StubKlineFetcher()
-        fetcher.kline_model = MagicMock(__tablename__="crypto_spot_kline")
-        db = MagicMock()
-        # first() 返回 None -> 全部走新增分支
-        db.query.return_value.filter.return_value.first.return_value = None
-
-        ok = fetcher._save_to_database(db, "BTCUSDT", "1h", [BASE_KLINE])
-        assert ok is True
-        db.add.assert_called_once()
-        db.commit.assert_called_once()
-
-    def test_update_existing_row(self):
-        fetcher = StubKlineFetcher()
-        # __tablename__ 是 dunder 属性，不走 MagicMock 的 __getattr__，
-        # 生产模型自带该属性，这里显式配置避免日志行抛 AttributeError
-        fetcher.kline_model = MagicMock(__tablename__="crypto_spot_kline")
-        db = MagicMock()
-        existing = make_existing_row()
-        db.query.return_value.filter.return_value.first.return_value = existing
-
-        ok = fetcher._save_to_database(db, "BTCUSDT", "1h", [BASE_KLINE])
-        assert ok is True
-        # OHLC DECIMAL 列（P2-11）：写入统一 decimal_or_zero，落库为 Decimal
-        assert existing.open == Decimal("100.5")
-        assert existing.close == Decimal("101.0")
-        assert existing.data_source == "ccxt_binance"
-        db.add.assert_not_called()
-
-    def test_exception_rolls_back(self):
-        fetcher = StubKlineFetcher()
-        fetcher.kline_model = MagicMock(__tablename__="crypto_spot_kline")
-        db = MagicMock()
-        db.query.side_effect = RuntimeError("boom")
-        assert fetcher._save_to_database(db, "BTCUSDT", "1h", [BASE_KLINE]) is False
-        db.rollback.assert_called_once()
-
-
 # =================== ccxt 拉取 ===================
 
 
@@ -323,14 +276,12 @@ class TestCryptoSpotFetch:
         with (
             patch.object(fetcher, "_fetch_from_database", return_value=db_result),
             patch.object(fetcher, "_fetch_from_ccxt") as m_ccxt,
-            patch.object(fetcher, "_save_to_database") as m_save,
         ):
             result = fetcher.fetch_kline_data(MagicMock(), "BTC/USDT", "1h")
         m_ccxt.assert_not_called()
-        m_save.assert_not_called()
         assert result["success"] is True
 
-    def test_db_empty_fetches_from_ccxt_and_saves(self):
+    def test_db_empty_fetches_from_ccxt(self):
         fetcher = CryptoSpotKlineFetcher()
         db = MagicMock()
         db_empty = {"success": True, "message": "查询K线数据成功", "kline_data": []}
@@ -338,13 +289,10 @@ class TestCryptoSpotFetch:
         with (
             patch.object(fetcher, "_fetch_from_database", return_value=db_empty) as m_db,
             patch.object(fetcher, "_fetch_from_ccxt", return_value=ccxt_data),
-            patch.object(fetcher, "_save_to_database") as m_save,
         ):
             result = fetcher.fetch_kline_data(db, "BTC/USDT", "1h")
         assert result["kline_data"] == ccxt_data
         assert result["message"] == "从ccxt获取K线数据成功"
-        # symbol 应格式化为 BTCUSDT 保存
-        m_save.assert_called_once_with(db, "BTCUSDT", "1h", ccxt_data)
         m_db.assert_called_once()
 
     def test_ccxt_also_empty_keeps_error_state(self):
@@ -353,7 +301,6 @@ class TestCryptoSpotFetch:
         with (
             patch.object(fetcher, "_fetch_from_database", return_value=db_result),
             patch.object(fetcher, "_fetch_from_ccxt", return_value=[]),
-            patch.object(fetcher, "_save_to_database"),
         ):
             result = fetcher.fetch_kline_data(MagicMock(), "BTC/USDT", "1h")
         assert result["message"] == "数据库和ccxt均未找到K线数据"
@@ -424,11 +371,9 @@ class TestCryptoFutureFetch:
         with (
             patch.object(fetcher, "_fetch_from_database", return_value=db_result),
             patch.object(fetcher, "_fetch_from_ccxt", return_value=ccxt_data),
-            patch.object(fetcher, "_save_to_database") as m_save,
         ):
             result = fetcher.fetch_kline_data(MagicMock(), "BTC/USDT", "1h")
         assert result["message"] == "从ccxt获取K线数据成功"
-        m_save.assert_called_once()
 
     def test_end_time_empty_window_returns_empty_without_ccxt(self):
         # 带 end_time 的历史窗口查询：库内没有就是没有，不得回源 ccxt 用最新数据顶替窗口语义

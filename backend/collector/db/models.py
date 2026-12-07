@@ -344,7 +344,7 @@ def decimal_or_zero(value: Any) -> Decimal:
     """字符串/数值 → Decimal；非法输入（None/'None'/空串等）归零，不阻断主写入。
 
     K线 volume 列是 DECIMAL(40, 8)（nullable=False），三张K线表与所有写入点
-    （kline_factory / kline_persistence / standalone_downloader）共用此转换。
+    （kline_factory / standalone_downloader）共用此转换。
     """
     if value is None:
         return Decimal(0)

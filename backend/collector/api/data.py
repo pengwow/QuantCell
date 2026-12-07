@@ -809,11 +809,10 @@ def get_klines(
         pattern="^(asc|desc)$",
         description="取数方向：asc=时间窗口内从最早端取limit条（行情回放分块用），desc=从最新端取（默认）；返回恒为升序",
     ),
-    db: Session = Depends(get_db),
 ):
     """获取K线数据
 
-    从数据库中查询指定交易对和周期的K线数据，支持不同市场类型。
+    从本地 parquet 读取指定交易对和周期的K线数据（加密/股票已统一 parquet）。
     时间参数非法（既不是毫秒时间戳也不是 YYYY-MM-DD HH:MM:SS）时返回 400，不再静默忽略。
 
     Args:
@@ -855,8 +854,9 @@ def get_klines(
                 except ValueError as e:
                     raise HTTPException(status_code=400, detail=str(e)) from e
 
-        data_service = DataService(db)
-        result = data_service.get_kline_data(
+        from ..services.kline_parquet_service import get_kline_data as get_parquet_kline_data
+
+        result = get_parquet_kline_data(
             symbol=symbol,
             interval=interval,
             market_type=market_type,

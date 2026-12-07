@@ -81,26 +81,10 @@ def extract_plot_values(exec_result: dict[str, Any], plot_name: str) -> list[flo
 
 
 def fetch_kline_bars(rule: dict[str, Any]) -> list[dict[str, Any]]:
-    """拉取评估所需的K线（collector 现有链路，缺数自动向交易所回补）。"""
-    # 函数内 import：collector.data_service 依赖重（K线工厂/ccxt 注册表），
-    # 仅评估线程需要，避免拖慢应用启动
-    from collector.services.data_service import DataService
+    """拉取评估所需的最新 K 线：ccxt 直连，不落 SQLite（行情存储只有 parquet）。"""
+    from collector.services.live_klines import fetch_live_klines
 
-    with get_db_session() as db:
-        service = DataService(db)
-        result = service.get_kline_data(
-            symbol=rule["symbol"],
-            interval=rule["interval"],
-            market_type=rule.get("market_type") or "crypto",
-            crypto_type=rule.get("crypto_type") or "spot",
-            limit=DEFAULT_EVAL_BARS,
-            order="desc",
-        )
-    if not result.get("success"):
-        logger.warning(f"提醒评估拉取K线失败: {rule['symbol']} {rule['interval']}: {result.get('message')}")
-        return []
-    bars = result.get("kline_data") or []
-    # kline 工厂多数路径返回升序，这里强排序一次，保证「最后两根为最新」语义
+    bars = fetch_live_klines(rule["symbol"], rule["interval"], limit=DEFAULT_EVAL_BARS)
     bars.sort(key=lambda b: b.get("timestamp") or 0)
     return bars
 
