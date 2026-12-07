@@ -29,6 +29,12 @@ export interface AssetRuleSpec {
   valueKey: string;
 }
 
+/** 质量页按类别的口径行（维度 + 说明）；接入前只读展示 */
+export interface AssetQualityNote {
+  dimKey: string;
+  noteKey: string;
+}
+
 export interface AssetClassSpec {
   key: AssetClass;
   /** 类别名 i18n key */
@@ -46,6 +52,14 @@ export interface AssetClassSpec {
   rules?: AssetRuleSpec[];
   /** 资产条下方的口径说明（demo .dm-scope-note） */
   scopeKey: string;
+  /** 交易日历口径（质量页的日历条） */
+  calendarKey?: string;
+  /** 7 维质量的口径说明（股票停牌=合法空档 / 期货换月缺口…） */
+  qualityNotes?: AssetQualityNote[];
+  /** 历史行情浏览的明细列模板（接入前只读展示） */
+  archiveColumnsKey?: string;
+  /** 归档路径模板 */
+  archivePath?: string;
   /** 右侧交易状态（实时 / 盘中 / 日盘） */
   metaKey: string;
   venues: string[];
@@ -148,6 +162,14 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     chipClass: 'warn',
     subKey: 'dm_asset_stock_sub',
     scopeKey: 'dm_scope_stock',
+    calendarKey: 'dm_calendar_stock',
+    qualityNotes: [
+      { dimKey: 'dm_qdim_continuity', noteKey: 'dm_qnote_stock_continuity' },
+      { dimKey: 'dm_qdim_consistency', noteKey: 'dm_qnote_stock_consistency' },
+      { dimKey: 'dm_qdim_validity', noteKey: 'dm_qnote_stock_validity' },
+    ],
+    archiveColumnsKey: 'dm_archive_cols_stock',
+    archivePath: 'stock/{venue}/klines/1d/{code}.parquet',
     metaKey: 'dm_asset_stock_trading',
     venues: ['XSHG', 'XSHE', 'BJSE'],
     markets: [
@@ -157,6 +179,11 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
       { id: 'bse', labelKey: 'dm_board_bse' },
     ],
     kinds: STOCK_KINDS,
+    rules: [
+      { labelKey: 'dm_rule_window', valueKey: 'dm_rule_stock_window' },
+      { labelKey: 'dm_rule_watermark', valueKey: 'dm_rule_stock_watermark' },
+      { labelKey: 'dm_rule_source', valueKey: 'dm_rule_stock_source' },
+    ],
     watermarks: [
       { id: 'stockKline', labelKey: 'dm_kind_stock_kline', status: 'wip', path: 'stock/{venue}/klines/{interval}/{code}.parquet' },
       { id: 'adjFactor', labelKey: 'dm_kind_adj_factor', status: 'plan', path: 'stock/{venue}/adj_factor/{code}.parquet' },
@@ -186,6 +213,14 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     chipClass: 'warn',
     subKey: 'dm_asset_futures_sub',
     scopeKey: 'dm_scope_futures',
+    calendarKey: 'dm_calendar_futures',
+    qualityNotes: [
+      { dimKey: 'dm_qdim_continuity', noteKey: 'dm_qnote_futures_continuity' },
+      { dimKey: 'dm_qdim_consistency', noteKey: 'dm_qnote_futures_consistency' },
+      { dimKey: 'dm_qdim_validity', noteKey: 'dm_qnote_futures_validity' },
+    ],
+    archiveColumnsKey: 'dm_archive_cols_futures',
+    archivePath: 'futures/{venue}/klines/1d/{contract}.parquet',
     metaKey: 'dm_asset_futures_trading',
     venues: ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'],
     markets: [
@@ -194,6 +229,11 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
       { id: 'bond', labelKey: 'dm_product_bond' },
     ],
     kinds: FUTURES_KINDS,
+    rules: [
+      { labelKey: 'dm_rule_window', valueKey: 'dm_rule_futures_window' },
+      { labelKey: 'dm_rule_watermark', valueKey: 'dm_rule_futures_watermark' },
+      { labelKey: 'dm_rule_source', valueKey: 'dm_rule_futures_source' },
+    ],
     watermarks: [
       { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'wip', path: 'futures/{venue}/klines/{interval}/{contract}.parquet' },
       { id: 'futuresOpenInterest', labelKey: 'dm_kind_futures_oi', status: 'plan', path: 'futures/{venue}/oi/{contract}.parquet' },

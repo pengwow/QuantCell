@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { backtestApi } from '@/api';
 import SymbolSelect from '@/components/SymbolSelect';
 import type { FavoriteGroup } from '../dataTypes';
+import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
 
 const { RangePicker } = DatePicker;
 
@@ -19,6 +20,7 @@ const { RangePicker } = DatePicker;
 export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups: FavoriteGroup[] }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
+  const rules = ASSET_CLASS_BY_KEY.stock.rules ?? [];
   const [form] = Form.useForm();
   const [downloading, setDownloading] = useState(false);
 
@@ -96,6 +98,18 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
           <span>{t('dm_stock_collect_footnote')}</span>
         </div>
       </Card>
+
+      {/* 采集规则三卡（与加密采集页同形制，内容随资产类别走 descriptor） */}
+      {rules.length > 0 && (
+        <div className="dm-rules">
+          {rules.map((rule) => (
+            <div className="dm-rule" key={rule.labelKey}>
+              <div className="lb">{t(rule.labelKey)}</div>
+              <div className="v">{t(rule.valueKey)}</div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
