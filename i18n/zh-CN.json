@@ -4313,5 +4313,7 @@
   "dm_msg_query_archive_failed": "查询归档数据失败",
   "dm_asset_wm_stock_footnote": "K 线存 SQLite（cn_a_daily_klines），parquet 归档根（stock/{venue}/klines）未接，不统计磁盘占用；复权因子 / 公司行动 / 财务快照仍在规划。",
   "dm_asset_wm_stock_empty": "还没有已采集的 A 股日线。",
-  "dm_storage_sqlite_hint": "股票 K 线存 SQLite（cn_a_daily_klines），未按 parquet 字节统计"
+  "dm_storage_sqlite_hint": "股票 K 线存 SQLite（cn_a_daily_klines），未按 parquet 字节统计",
+  "dm_asset_crypto_wm_extra": "加密 · parquet 归档",
+  "dm_asset_crypto_wm_footnote": "数据源 = 各 kind 的 _meta.json 聚合（行数 / 最新日期 / 标的数）；存储占用已移到右上角「存储报告」，按数据类型列出体积。"
 }

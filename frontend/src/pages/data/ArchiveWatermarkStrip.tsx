@@ -1,10 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- FILLABLE_KINDS / probeMarkets / groupSymbolsByMarket 是纯函数，导出给单测直接跑 */
 /**
- * 数据管理首屏两块只读卡：数据源水位（4 张）+ 存储用量（demo #view-data 1979-2047）
+ * 数据管理首屏只读卡：数据源水位（4 张）。存储用量已移到右上角「存储报告」弹窗
  *
  * 数据源：GET /api/v1/data/archive/watermark（backend/collector/api/archive.py）
  * - 水位 = 各 (market, kind, symbol) 的 `_meta.json` 按 kind 求和 / 取 min-max 日期
- * - 存储 = 各 kind 下 .parquet 文件体积之和
+ * - 存储 = 各 kind 下 .parquet 文件体积之和（现在只在「存储报告」里展示）
  * 只表达真实两态：有数据 / 无数据（dot 颜色 = 有数据时按落后天数分 绿 / 黄）；
  * 落后 N 天 = 今天 − latest_date（日期粒度，无小时）；demo 的「限频/断连/排队」无源，不造。
  *
@@ -26,22 +26,6 @@ import type { ArchiveKind, DataKind, MarketType } from '@/types/data';
 
 // 首屏固定四张水位卡（demo 口径）；接口里没有该 kind 时渲染弱态「无数据」，不补 0
 const WATERMARK_KINDS = ['kline', 'fundingRate', 'markPriceKlines', 'aggTrades'] as const;
-
-// 存储用量行标签：kind → 数据类型下拉同源 i18n key（dm_opt_*，如「聚合成交 (Aggregated Trades)」），
-// 与数据采集页下拉文案风格统一，不再裸显英文 kind 键名；
-// 后端若新增未知 kind，回退显示原始键名（t 键缺失时不让 i18next 把键字面量印上屏）
-const KIND_LABEL_KEY: Record<string, string> = {
-  kline: 'dm_opt_kline',
-  markPriceKlines: 'dm_opt_mark',
-  indexPriceKlines: 'dm_opt_index',
-  premiumIndexKlines: 'dm_opt_premium',
-  aggTrades: 'dm_opt_aggtrades',
-  trades: 'dm_opt_trades',
-  bookDepth: 'dm_opt_bookdepth',
-  bookTicker: 'dm_opt_bookticker',
-  fundingRate: 'dm_opt_funding',
-  openInterest: 'dm_opt_oi',
-};
 
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, monospace';
 
@@ -74,7 +58,6 @@ export function groupSymbolsByMarket(
     .map((probe) => ({ market: probe.market, symbols: [...(probe.symbols ?? [])] }));
 }
 
-
 // 累计量：< 100 万走千分位整数，≥ 100 万走紧凑写法（与 demo「8.42M」同形制）
 function formatCount(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
@@ -85,19 +68,6 @@ function formatCount(n: number): string {
   ];
   const [size, suffix] = units.find(([size]) => n >= size) ?? [1e6, 'M'];
   return `${(n / size).toFixed(2)}${suffix}`;
-}
-
-// 体积：GB/TB 为主（demo 口径），小目录落到 KB/MB
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return `${index === 0 || value >= 100 ? Math.round(value) : value.toFixed(1)} ${units[index]}`;
 }
 
 // 今天 − latest_date（天）；latest_date 为日粒度 YYYY-MM-DD
@@ -118,8 +88,6 @@ export default function ArchiveWatermarkStrip() {
   const [fillInterval, setFillInterval] = useState<Record<string, string>>({});
   // 补齐成功后重新拉水位 + 重探 symbols（下载是异步任务，不本地假造已完成）
   const [reloadKey, setReloadKey] = useState(0);
-  // 存储用量默认折叠：占用行数会随数据类型增长，只留一行「标题 + 合计」，点标题展开明细
-  const [storageExpanded, setStorageExpanded] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -197,31 +165,24 @@ export default function ArchiveWatermarkStrip() {
     setReloadKey((key) => key + 1);
   };
 
-  if (failed) {
-    return (
-      <div className="qc-card-sub">
-        {t('dm_wm_load_failed')}
-      </div>
-    );
-  }
+  const header = (
+    <span className="qc-card-sub">{t('dm_asset_crypto_wm_extra')}</span>
+  );
 
-  // 首屏请求未落地前不渲染「无数据 / 合计 0 B」（那是加载态，不是真实结论）
-  if (data === null) {
+  if (failed || data === null) {
     return (
-      <div className="qc-card-sub">
-        {t('dm_loading')}
-      </div>
+      <Card className="qc-card" title={t('dm_asset_wm_title')} extra={header}>
+        <div className="qc-card-sub">{failed ? t('dm_wm_load_failed') : t('dm_loading')}</div>
+      </Card>
     );
   }
 
   const watermarks = data.watermarks;
-  const storage = [...data.storage].sort((a, b) => b.bytes - a.bytes);
-  const totalBytes = data.total_bytes;
 
-  // 条与下方页签卡的间距由页签卡 marginTop:12 单源提供；PageContainer 是 flex 列，
-  // 子项边距不折叠，这里再挂 marginBottom 会叠成 24px（表现即「存储用量上窄下宽」）
+  // 加密与股票 / 期货同形：一张「数据源水位」卡 = 卡头 + KPI 网格 + 脚注。
+  // 存储占用已整体搬到右上角「存储报告」弹窗（卡下线），这里只留数据源水位。
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <Card className="qc-card" title={t('dm_asset_wm_title')} extra={header}>
       <div className="qc-kpi-grid">
         {WATERMARK_KINDS.map((kind) => {
           const wm = watermarks.find((item) => item.kind === kind);
@@ -338,62 +299,9 @@ export default function ArchiveWatermarkStrip() {
         })}
       </div>
 
-      <Card
-        className="qc-card qc-store-card"
-        styles={{
-          header: { paddingBottom: storageExpanded ? 8 : 12 },
-          body: storageExpanded ? undefined : { display: 'none' },
-        }}
-        title={
-          // 整条卡头可点开合（原生 button：Enter/Space 自带、aria-expanded 可读）；
-          // 形制对齐 demo #storeHead：标题 + 右侧「合计 X」s-chip + 三角 caret（展开右旋）
-          <button
-            type="button"
-            className="qc-store-head"
-            onClick={() => setStorageExpanded((prev) => !prev)}
-            aria-expanded={storageExpanded}
-            aria-controls="dm-storage-body"
-            aria-label={storageExpanded ? t('dm_wm_storage_hide') : t('dm_wm_storage_show')}
-          >
-            {t('dm_wm_storage_title')}
-            <span className="qc-s-chip">
-              {t('dm_wm_storage_total')}{' '}
-              <b>{formatBytes(totalBytes)}</b>
-            </span>
-            <svg className="qc-store-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">
-              <path d="M3.2 2.2 9 6l-5.8 3.8z" fill="currentColor" />
-            </svg>
-          </button>
-        }
-      >
-        <div id="dm-storage-body">
-          {storage.length === 0 ? (
-            <div className="qc-card-sub">{t('dm_wm_storage_empty')}</div>
-          ) : (
-            <>
-              <div className="qc-cmp">
-                {storage.map((item) => {
-                  const pct = totalBytes > 0 ? (item.bytes / totalBytes) * 100 : 0;
-                  // 行标签与数据类型下拉同源（dm_opt_*）；未知 kind 回退原始键名
-                  const label = KIND_LABEL_KEY[item.kind] ? t(KIND_LABEL_KEY[item.kind]) : item.kind;
-                  return (
-                    <div className="qc-cmp-row" key={item.kind}>
-                      <span className="cl" title={`${label} · parquet`}>
-                        {label} · parquet
-                      </span>
-                      <span className="bar" aria-hidden>
-                        <i style={{ width: `${Math.max(pct, 1)}%` }} />
-                      </span>
-                      <span className="val">{formatBytes(item.bytes)}</span>
-                    </div>
-                  );
-                })}
-              </div>
-              <div className="qc-cmp-foot">{t('dm_wm_storage_note')}</div>
-            </>
-          )}
-        </div>
-      </Card>
-    </div>
+      <div className="qc-footnote">
+        <span>{t('dm_asset_crypto_wm_footnote')}</span>
+      </div>
+    </Card>
   );
 }

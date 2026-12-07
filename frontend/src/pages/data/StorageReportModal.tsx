@@ -3,21 +3,17 @@ import { App, Button, Modal, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import { ASSET_CLASS_BY_KEY, type AssetClass } from './assetCatalog';
-import type { ArchiveStorageItem, ArchiveWatermarkResponse } from '@/api/dataApi';
+import type { ArchiveWatermarkResponse } from '@/api/dataApi';
+import { STORAGE_KIND_LABEL_KEY, formatBytes } from './storageFormat';
 
 const { Text } = Typography;
 
-function formatBytes(bytes?: number | null) {
-  if (!bytes) return '—';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let value = bytes;
-  let index = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index += 1;
-  }
-  return `${value.toFixed(value >= 10 || index === 0 ? 0 : 1)} ${units[index]}`;
-}
+/**
+ * 存储报告：跨资产的归档占用。
+ *
+ * 加密段 = 原「存储用量」卡整体搬入（同样的行标签 `· parquet`、同一套占比条、同样的体积格式），
+ * 卡本身已从首屏下线；股票 / 期货没有 parquet 字节数，只说明数据在哪。
+ */
 
 /**
  * 存储报告：跨资产类别的归档占用（demo mStore 弹窗）。
@@ -102,16 +98,29 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
               ) : (byAsset[asset]?.storage ?? []).length === 0 ? (
                 <div className="qc-empty">{t('dm_storage_report_empty')}</div>
               ) : (
-                <table className="qc-kvtab">
-                  <tbody>
-                    {(byAsset[asset]?.storage ?? []).map((row: ArchiveStorageItem) => (
-                      <tr key={row.kind}>
-                        <td className="k">{t(`dm_opt_${row.kind}`) === `dm_opt_${row.kind}` ? row.kind : t(`dm_opt_${row.kind}`)}</td>
-                        <td className="v qc-mono" style={{ textAlign: 'right' }}>{formatBytes(row.bytes)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                <div className="qc-cmp">
+                  {[...(byAsset[asset]?.storage ?? [])]
+                    .sort((a, b) => b.bytes - a.bytes)
+                    .map((row) => {
+                      const totalOfAsset = byAsset[asset]?.total_bytes ?? 0;
+                      const pct = totalOfAsset > 0 ? (row.bytes / totalOfAsset) * 100 : 0;
+                      const label = STORAGE_KIND_LABEL_KEY[row.kind]
+                        ? t(STORAGE_KIND_LABEL_KEY[row.kind])
+                        : row.kind;
+                      return (
+                        <div className="qc-cmp-row" key={row.kind}>
+                          <span className="cl" title={`${label} · parquet`}>
+                            {label} · parquet
+                          </span>
+                          <span className="bar" aria-hidden>
+                            <i style={{ width: `${Math.max(pct, 1)}%` }} />
+                          </span>
+                          <span className="val">{formatBytes(row.bytes)}</span>
+                        </div>
+                      );
+                    })}
+                  <div className="qc-cmp-foot">{t('dm_wm_storage_note')}</div>
+                </div>
               ))}
           </div>
         );

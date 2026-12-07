@@ -4313,5 +4313,7 @@
   "dm_msg_query_archive_failed": "Archive query failed",
   "dm_asset_wm_stock_footnote": "Bars live in SQLite (cn_a_daily_klines); the parquet archive root (stock/{venue}/klines) is not wired, so disk usage is not counted. Adjustment factors, corporate actions and fundamentals remain planned.",
   "dm_asset_wm_stock_empty": "No collected A-share daily bars yet.",
-  "dm_storage_sqlite_hint": "Stock bars live in SQLite (cn_a_daily_klines); parquet bytes are not counted."
+  "dm_storage_sqlite_hint": "Stock bars live in SQLite (cn_a_daily_klines); parquet bytes are not counted.",
+  "dm_asset_crypto_wm_extra": "Crypto · parquet archive",
+  "dm_asset_crypto_wm_footnote": "Source: aggregate of each kind's _meta.json (rows / latest date / symbols). Storage usage now lives in the top-right Storage report, listed by data type."
 }

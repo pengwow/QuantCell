@@ -2116,23 +2116,9 @@
         '<div class="card-foot"><span class="mono">kind=' + esc(w.kind) + '</span></div>' +
       '</div>';
     }).join('');
-    var rows = A.storage.rows.map(function (r) {
-      return '<div class="cmp-row"><span class="cl">' + esc(r.label) + '</span><span class="bar2"><i style="width:' + r.pct + '%;background:var(--info)"></i></span><span class="val">' + esc(r.val) + '</span></div>';
-    }).join('');
-    $('#watermarkStrip').innerHTML =
-      '<div class="card-grid dm-watermarks">' + cards + '</div>' +
-      '<div class="card" style="margin-top:12px">' +
-        '<div class="card-head store-head" id="storeHead" role="button" tabindex="0" aria-expanded="false" aria-controls="storeBody" aria-label="存储用量：合计 ' + A.storage.total + '，点按展开各数据类型占用">' +
-          '<span class="card-title">存储用量</span>' +
-          '<div class="head-right"><span class="s-chip">合计 <b>' + A.storage.total + '</b></span>' +
-            '<svg class="store-caret" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M3.2 2.2 9 6l-5.8 3.8z" fill="currentColor"/></svg>' +
-          '</div>' +
-        '</div>' +
-        '<div id="storeBody" hidden>' +
-          '<div class="cmp" style="margin-top:2px">' + rows + '</div>' +
-          '<div class="card-foot"><span>归档 parquet 各数据类型占用 · 来源 GET /data/archive/watermark</span><button type="button" class="card-link" data-modal="mStore">查看全部资产存储 ↗</button></div>' +
-        '</div>' +
-      '</div>';
+    // 存储占用不再常驻首屏：整体在页头「存储报告」弹窗按资产类别展示（同 .cmp 条带），
+    // 首屏只留数据源水位。原型仍保留 storage 数据供 mStore 使用。
+    $('#watermarkStrip').innerHTML = '<div class="card-grid dm-watermarks">' + cards + '</div>';
   }
 
   /* ============================================================
