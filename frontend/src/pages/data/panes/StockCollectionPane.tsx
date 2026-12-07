@@ -151,7 +151,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
         return (
           <div>
             <span className="qc-mono" style={{ fontWeight: 600 }}>
-              {symbols.length > 1 ? `${symbols[0]} 等 ${symbols.length} 个` : symbols[0] ?? '—'}
+              {symbols.length > 1 ? t('dm_stock_symbols_more', { first: symbols[0], n: symbols.length }) : symbols[0] ?? '—'}
             </span>
             <div className="qc-cell-time qc-mono">{range || '—'}</div>
           </div>

@@ -4289,5 +4289,6 @@
   "dm_stock_task_failed": "股票采集任务创建失败",
   "dm_stock_tasks_title": "采集任务",
   "dm_stock_current_task": "本次任务",
-  "dm_stock_tasks_empty": "还没有股票采集任务：上面选标的 + 区间即可提交。"
+  "dm_stock_tasks_empty": "还没有股票采集任务：上面选标的 + 区间即可提交。",
+  "dm_stock_symbols_more": "{{first}} 等 {{n}} 个"
 }
