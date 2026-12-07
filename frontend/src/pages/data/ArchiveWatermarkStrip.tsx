@@ -1,10 +1,10 @@
 /* eslint-disable react-refresh/only-export-components -- FILLABLE_KINDS / probeMarkets / groupSymbolsByMarket 是纯函数，导出给单测直接跑 */
 /**
- * 数据管理首屏只读卡：数据源水位（4 张）。存储用量已移到右上角「存储报告」弹窗
+ * 数据管理首屏只读卡：数据源水位（4 张）。存储用量已移到右上角「存储用量」弹窗
  *
  * 数据源：GET /api/v1/data/archive/watermark（backend/collector/api/archive.py）
  * - 水位 = 各 (market, kind, symbol) 的 `_meta.json` 按 kind 求和 / 取 min-max 日期
- * - 存储 = 各 kind 下 .parquet 文件体积之和（现在只在「存储报告」里展示）
+ * - 存储 = 各 kind 下 .parquet 文件体积之和（现在只在「存储用量」弹窗里展示）
  * 只表达真实两态：有数据 / 无数据（dot 颜色 = 有数据时按落后天数分 绿 / 黄）；
  * 落后 N 天 = 今天 − latest_date（日期粒度，无小时）；demo 的「限频/断连/排队」无源，不造。
  *
@@ -180,7 +180,7 @@ export default function ArchiveWatermarkStrip() {
   const watermarks = data.watermarks;
 
   // 加密与股票 / 期货同形：一张「数据源水位」卡 = 卡头 + KPI 网格 + 脚注。
-  // 存储占用已整体搬到右上角「存储报告」弹窗（卡下线），这里只留数据源水位。
+  // 存储占用已整体搬到右上角「存储用量」弹窗（卡下线），这里只留数据源水位。
   return (
     <Card className="qc-card" title={t('dm_asset_wm_title')} extra={header}>
       <div className="qc-kpi-grid">

@@ -4236,7 +4236,6 @@
   "dm_batch_source": "Available",
   "dm_batch_target": "In group",
   "dm_color_gold": "Gold",
-  "dm_storage_report_title": "Storage report",
   "dm_storage_report_hint": "Local parquet usage by data kind; only asset classes that are wired in are counted.",
   "dm_storage_total": "Total",
   "dm_storage_report_empty": "No local parquet yet — collect some data first.",

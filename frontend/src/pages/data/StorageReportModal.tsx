@@ -9,14 +9,14 @@ import { STORAGE_KIND_LABEL_KEY, formatBytes } from './storageFormat';
 const { Text } = Typography;
 
 /**
- * 存储报告：跨资产的归档占用。
+ * 存储用量弹窗：跨资产的归档占用（入口按钮与标题都叫「存储用量」）。
  *
  * 加密段 = 原「存储用量」卡整体搬入（同样的行标签 `· parquet`、同一套占比条、同样的体积格式），
  * 卡本身已从首屏下线；股票 / 期货没有 parquet 字节数，只说明数据在哪。
  */
 
 /**
- * 存储报告：跨资产类别的归档占用（demo mStore 弹窗）。
+ * 存储用量：跨资产类别的归档占用（demo mStore 弹窗）。
  *
  * 数据只取 `GET /data/archive/watermark` 的 storage 段（真实 parquet 体积），
  * 非加密类别目前没有归档，按「未接入」明说，不摆 0 行假数据。
@@ -63,7 +63,7 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
     <Modal
       open={open}
       onCancel={onClose}
-      title={t('dm_storage_report_title')}
+      title={t('dm_storage_usage_title')}
       width={680}
       footer={<Button onClick={onClose}>{t('dm_close')}</Button>}
     >

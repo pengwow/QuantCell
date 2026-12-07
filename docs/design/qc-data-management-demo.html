@@ -1415,8 +1415,8 @@
   </div>
 
   <div class="modal-mask" id="mStore" hidden>
-    <div class="modal" style="width:min(700px, 94vw)" role="dialog" aria-modal="true" aria-label="存储报告">
-      <div class="modal-head"><span class="modal-title">存储报告</span><span class="chip quiet mono">全部资产类别</span><button class="modal-x" data-close aria-label="关闭">✕</button></div>
+    <div class="modal" style="width:min(700px, 94vw)" role="dialog" aria-modal="true" aria-label="存储用量">
+      <div class="modal-head"><span class="modal-title">存储用量</span><span class="chip quiet mono">全部资产类别</span><button class="modal-x" data-close aria-label="关闭">✕</button></div>
       <div class="modal-body" id="mStoreBody"></div>
       <div class="modal-foot"><button class="btn" data-close>关闭</button><button class="btn primary" id="mStoreExport">导出 CSV</button></div>
     </div>
@@ -2116,7 +2116,7 @@
         '<div class="card-foot"><span class="mono">kind=' + esc(w.kind) + '</span></div>' +
       '</div>';
     }).join('');
-    // 存储占用不再常驻首屏：整体在页头「存储报告」弹窗按资产类别展示（同 .cmp 条带），
+    // 存储占用不再常驻首屏：整体在页头「存储用量」弹窗按资产类别展示（同 .cmp 条带），
     // 首屏只留数据源水位。原型仍保留 storage 数据供 mStore 使用。
     $('#watermarkStrip').innerHTML = '<div class="card-grid dm-watermarks">' + cards + '</div>';
   }
@@ -3416,7 +3416,7 @@
         return;
       }
 
-      if (e.target.closest('#mStoreExport')) { toast('存储报告导出已开始（原型）'); return; }
+      if (e.target.closest('#mStoreExport')) { toast('存储用量导出已开始（原型）'); return; }
       if (e.target.closest('#mCleanGo')) { closeMask($('#mClean')); toast('已提交清理任务（原型不落库）'); return; }
       if (e.target.closest('#mConfirmGo')) {
         var fn = state.confirmAction;
