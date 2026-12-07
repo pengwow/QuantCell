@@ -96,3 +96,64 @@ def test_dry_run_does_not_touch_db(tmp_path, monkeypatch):
 def test_invalid_file_returns_nonzero(tmp_path):
     path = _write_csv(tmp_path, [["600519", "NYSE", "贵州茅台", "主板", "", "active"]])
     assert main(["--asset-class", "stock", "--csv", str(path), "--dry-run"]) == 1
+
+
+# ---------------- 期货合约导入（futures_instruments） ----------------
+
+FUTURES_HEADER = ["symbol", "venue", "name", "underlying", "multiplier", "tick_size", "expiry", "status"]
+
+
+def _futures_row(**overrides):
+    row = {
+        "symbol": "rb2605",
+        "venue": "SHFE",
+        "name": "螺纹钢2605",
+        "underlying": "rb",
+        "multiplier": "10",
+        "tick_size": "1",
+        "expiry": "2026-05-15",
+        "status": "active",
+    }
+    row.update(overrides)
+    return row
+
+
+def test_parse_futures_rows_keeps_contract_case():
+    from collector.scripts.import_instruments import parse_futures_rows
+
+    rows = parse_futures_rows([_futures_row(), _futures_row(symbol="IF2603", venue="CFFEX", underlying="IF", multiplier="300", tick_size="0.2")])
+    assert [row["symbol"] for row in rows] == ["rb2605", "IF2603"]
+    assert rows[0]["instrument_id"] == "RB2605.SHFE"
+    assert rows[1]["instrument_id"] == "IF2603.CFFEX"
+    assert str(rows[1]["multiplier"]) == "300"
+
+
+def test_parse_futures_rejects_unknown_venue_and_bad_expiry():
+    import pytest as _pytest
+
+    from collector.scripts.import_instruments import parse_futures_rows
+
+    with _pytest.raises(ValueError, match="venue"):
+        parse_futures_rows([_futures_row(venue="XSHG")])
+    with _pytest.raises(ValueError, match="expiry"):
+        parse_futures_rows([_futures_row(expiry="2026/05/15")])
+    with _pytest.raises(ValueError, match="multiplier"):
+        parse_futures_rows([_futures_row(multiplier="十")])
+
+
+def test_upsert_futures_is_idempotent():
+    from collector.db.models import FuturesInstrument
+    from collector.scripts.import_instruments import parse_futures_rows, upsert_futures
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[FuturesInstrument.__table__])
+    db = sessionmaker(bind=engine)()
+
+    rows = parse_futures_rows([_futures_row()])
+    assert upsert_futures(db, rows) == (1, 0)
+    assert upsert_futures(db, parse_futures_rows([_futures_row(name="螺纹钢2605改")])) == (0, 1)
+    assert db.query(FuturesInstrument).count() == 1
+    item = db.get(FuturesInstrument, "RB2605.SHFE")
+    assert item.raw_symbol == "rb2605"
+    assert item.name == "螺纹钢2605改"
+    assert item.underlying == "rb"
