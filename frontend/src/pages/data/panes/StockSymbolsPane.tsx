@@ -9,11 +9,12 @@ import type { InstrumentItem } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
 import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
 import { useViewType } from '@/hooks/useViewType';
+import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
+import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import PageToolbar from '@/components/ui/PageToolbar';
 import { STOCK_BOARD_LABEL_KEY, STOCK_BOARDS } from '@/constants/instruments';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
-const PAGE_SIZE_OPTIONS = ['20', '50', '100'];
 
 function statusChipClass(status: InstrumentItem['status']) {
   if (status === 'active') return 'ok';
@@ -38,7 +39,7 @@ export default function StockSymbolsPane() {
   const [board, setBoard] = useState<string>('all');
   const [status, setStatus] = useState<InstrumentItem['status'] | 'all'>('all');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useGlobalPageSize();
   const [candidates, setCandidates] = useState<string[]>([]);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const viewType = useViewType();

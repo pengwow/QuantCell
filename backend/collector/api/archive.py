@@ -273,12 +273,31 @@ def delete_data(
 
 @router.get("/watermark")
 @handle_worker_exceptions("聚合归档水位与存储用量")
-def get_watermark() -> dict:
+def get_watermark(
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：crypto（已接入）/ stock / futures（归档根未接入，返回空集 + supported=false）",
+        pattern="^(crypto|stock|futures)$",
+    ),
+) -> dict:
     """按 kind 聚合数据源水位与 parquet 磁盘占用。
 
     两族布局都统计：归档布局以 `_meta.json` 为权威来源；数据池布局（`crypto/**/klines`、
     `fundingRate`、`openInterest`）没有 meta，改读 parquet footer 兜底。没有 parquet 的
     kind 不出现在 `storage` 里，读不出行数的也不进 `watermarks`（不补 0 占位）。
+
+    股票 / 期货的归档根（`stock/{venue}/…`、`futures/{venue}/…`）还没接，
+    这里返回空集 + `supported=false`，让前端能区分「没数据」和「不支持」。
     """
+    if asset_class != "crypto":
+        return {
+            "success": True,
+            "supported": False,
+            "asset_class": asset_class,
+            "watermarks": [],
+            "storage": [],
+            "total_bytes": 0,
+        }
     svc = _get_service()
-    return {"success": True, **svc.get_watermark()}
+    payload = svc.get_watermark()
+    return {"success": True, "supported": True, "asset_class": "crypto", **payload}

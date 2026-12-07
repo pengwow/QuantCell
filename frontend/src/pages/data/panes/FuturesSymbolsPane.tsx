@@ -9,10 +9,11 @@ import type { InstrumentItem } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
 import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
 import { useViewType } from '@/hooks/useViewType';
+import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
+import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import PageToolbar from '@/components/ui/PageToolbar';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
-const PAGE_SIZE_OPTIONS = ['20', '50', '100'];
 const VENUES = ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'];
 
 function statusChipClass(status: InstrumentItem['status']) {
@@ -41,7 +42,7 @@ export default function FuturesSymbolsPane() {
   const [products, setProducts] = useState<string[]>([]);
   const [status, setStatus] = useState<InstrumentItem['status'] | 'all'>('all');
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(20);
+  const [pageSize, setPageSize] = useGlobalPageSize();
   const [candidates, setCandidates] = useState<string[]>([]);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const viewType = useViewType();

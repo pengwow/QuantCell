@@ -28,17 +28,22 @@ function formatBytes(bytes?: number | null) {
 export default function StorageReportModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
-  const [data, setData] = useState<ArchiveWatermarkResponse | null>(null);
+  const [byAsset, setByAsset] = useState<Partial<Record<AssetClass, ArchiveWatermarkResponse>>>({});
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
     setLoading(true);
-    dataApi
-      .getArchiveWatermark()
-      .then((res) => {
-        if (!cancelled) setData(res);
+    // 三个类别各问一次：接口用 supported 区分「没数据」与「归档根未接」，不靠前端猜
+    Promise.all(
+      (['crypto', 'stock', 'futures'] as AssetClass[]).map(async (asset) => {
+        const res = await dataApi.getArchiveWatermark({ asset_class: asset });
+        return [asset, res] as const;
+      }),
+    )
+      .then((pairs) => {
+        if (!cancelled) setByAsset(Object.fromEntries(pairs));
       })
       .catch((error) => {
         if (cancelled) return;
@@ -53,7 +58,10 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
     };
   }, [open, message, t]);
 
-  const rows: ArchiveStorageItem[] = data?.storage ?? [];
+  const totalBytes = (['crypto', 'stock', 'futures'] as AssetClass[]).reduce(
+    (sum, asset) => sum + (byAsset[asset]?.total_bytes ?? 0),
+    0,
+  );
 
   return (
     <Modal
@@ -70,7 +78,7 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
       <div className="qc-kpi" style={{ marginBottom: 12 }}>
         <span className="qc-card-sub">{t('dm_storage_total')}</span>
         <span className="qc-mono" style={{ fontSize: 18, marginLeft: 8 }}>
-          {formatBytes(data?.total_bytes)}
+          {formatBytes(totalBytes)}
         </span>
       </div>
 
@@ -86,15 +94,15 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
                 <span className="qc-card-sub">{t('dm_storage_class_not_wired')}</span>
               )}
             </div>
-            {asset === 'crypto' &&
+            {(byAsset[asset]?.supported ?? asset === 'crypto') &&
               (loading ? (
                 <div className="qc-empty">{t('loading')}</div>
-              ) : rows.length === 0 ? (
+              ) : (byAsset[asset]?.storage ?? []).length === 0 ? (
                 <div className="qc-empty">{t('dm_storage_report_empty')}</div>
               ) : (
                 <table className="qc-kvtab">
                   <tbody>
-                    {rows.map((row) => (
+                    {(byAsset[asset]?.storage ?? []).map((row: ArchiveStorageItem) => (
                       <tr key={row.kind}>
                         <td className="k">{t(`dm_opt_${row.kind}`) === `dm_opt_${row.kind}` ? row.kind : t(`dm_opt_${row.kind}`)}</td>
                         <td className="v qc-mono" style={{ textAlign: 'right' }}>{formatBytes(row.bytes)}</td>

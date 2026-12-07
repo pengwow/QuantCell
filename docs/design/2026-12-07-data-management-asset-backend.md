@@ -1,0 +1,62 @@
+# 多资产数据管理页 · 后端契约设计
+
+> 状态：草案（2026-12-07）。前端已按本文的口径留好版式；后端按 §5 顺序接入，
+> 接入时前端只换数据源，不改版式。
+
+> 目标：股票 / 期货三个页签（采集 / 质量 / 归档）从「口径占位」切成真实数据时，
+> 前端不改版式、后端不改调用形状。所有新端点都复用现有任务 / 归档基础设施，
+> 不新起一套。
+
+### 0. 通用约定
+
+- 身份统一用 `instrument_id = SYMBOL.VENUE`（股票 `600519.XSHG`，期货 `RB2605.SHFE`），
+  API 入参一律 `instrument_id`（不再用裸 symbol），加密保留旧 `symbol` 入参做兼容。
+- 资产类别是显式参数 `asset_class=crypto|stock|futures`，缺省不推断（禁止按代码格式猜）。
+- 读接口空集必须能区分「没数据」与「不支持」：返回 `supported: bool`（本轮已落在
+  `GET /data/archive/watermark` 上，别用空数组表达不支持）。
+- 写操作返回 `task_id`，任务生命周期沿用现有 `tasks` 表 + WS 进度 + 5s 轮询兜底。
+
+### 1. 采集
+
+| 端点 | 语义 | 实现要点 |
+|---|---|---|
+| `POST /api/v1/data/download` | 统一采集入口，`asset_class` 路由 | 现有 `/data/download/crypto` 迁入；股票 / 期货先返回 501 `{code, detail: "adapter_not_ready"}`；复用 `tasks`、`max_workers`、`mode=inc|full` |
+| `GET /api/v1/data/tasks?asset_class=` | 任务列表按类别过滤 | `tasks.params.asset_class` 落库，不新加表 |
+
+股票适配器落地顺序：日线（已有回测侧 `downloadCnADaily`，先抽成适配器）→ 分钟线 → 复权因子 → 公司行动。
+期货：日盘夜盘 → 主力连续 → 换月标记 → 持仓量 / 结算价。
+
+### 2. 质量
+
+`GET /api/v1/data/quality/kline?asset_class=&instrument_id=&interval=`
+
+- 现有加密 7 维扫描器按 `asset_class` 增加两处口径：交易日历（股票 `09:30–11:30/13:00–15:00`，
+  期货日盘+夜盘）与合法空档（股票停牌、期货换月标记）。
+- 数据来源：`market_klines`（期货统一表，含 `asset_class`）与 `stock_*` K 线表；
+  扫描器只读，不写库。
+- 未接入类别返回 200 + `supported: false` + 空 7 维，前端按「接入后可用」展示（已有占位版式）。
+
+### 3. 归档
+
+`GET /api/v1/data/archive/watermark?asset_class=`（本轮已加参数）
+
+- `crypto`：走现有 `data/source` 扫描，`supported: true`；
+- `stock` / `futures`：归档根未接，`supported: false` + 空集（**不是**「0 行」）。
+- 接入后归档根：`stock/{venue}/klines/{interval}/{code}.parquet`、
+  `futures/{venue}/klines/{interval}/{contract}.parquet`，`_meta.json` 口径与加密一致。
+
+`GET /api/v1/data/archive/meta/{kind}/{market}/{symbol}` 同理加 `asset_class`，
+`market` 对股票是交易所、对期货是 `day|night` 会话。
+
+### 4. 存储报告
+
+前端已按类别分别请求 watermark（三次调用）。股票 / 期货的 `supported: false`
+直接渲染「归档未接入」，无需新增端点；接入后同一弹窗自动出体积明细。
+
+### 5. 迁移顺序（建议）
+
+1. 统一 `instrument_id` 入参（已有目录为事实源）；
+2. 归档 watermark / meta 的 `asset_class` 参数（本轮完成）；
+3. 股票日线采集适配器 + 任务 params.asset_class；
+4. 股票 7 维质量（交易日历先落，其余维复用加密实现）；
+5. 期货同理，`market_klines` 直接带 `asset_class='futures'`。

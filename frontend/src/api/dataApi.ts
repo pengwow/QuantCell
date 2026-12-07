@@ -124,6 +124,9 @@ export interface SymbolCoverageResponse {
 
 export interface ArchiveWatermarkResponse {
   success?: boolean;
+  /** false = 该类别的归档根还没接（股票 / 期货），空集不代表「没数据」 */
+  supported?: boolean;
+  asset_class?: 'crypto' | 'stock' | 'futures';
   watermarks: ArchiveWatermarkItem[];
   storage: ArchiveStorageItem[];
   total_bytes: number;
@@ -393,8 +396,8 @@ export const dataApi = {
    * 归档水位 + 存储用量聚合（按 kind 求和 `_meta.json` 与 parquet 体积）
    * 只返回真实存在的 kind：缺失的 kind 不在数组里，调用方按「无数据」处理
    */
-  getArchiveWatermark: (): Promise<ArchiveWatermarkResponse> => {
-    return apiRequest.get('/data/archive/watermark');
+  getArchiveWatermark: (params?: { asset_class?: 'crypto' | 'stock' | 'futures' }): Promise<ArchiveWatermarkResponse> => {
+    return apiRequest.get('/data/archive/watermark', params);
   },
 
   /**
