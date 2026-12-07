@@ -44,6 +44,8 @@ export interface AssetClassSpec {
   subKey: string;
   /** 采集规则（采集窗口 / 增量水位 / 数据源），采集页签的三张卡 */
   rules?: AssetRuleSpec[];
+  /** 资产条下方的口径说明（demo .dm-scope-note） */
+  scopeKey: string;
   /** 右侧交易状态（实时 / 盘中 / 日盘） */
   metaKey: string;
   venues: string[];
@@ -102,6 +104,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     statusKey: 'dm_asset_ready',
     chipClass: 'ok',
     subKey: 'dm_asset_crypto_sub',
+    scopeKey: 'dm_scope_crypto',
     metaKey: 'dm_asset_crypto_trading',
     venues: ['BINANCE', 'OKX'],
     markets: [
@@ -143,6 +146,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     statusKey: 'dm_asset_wip',
     chipClass: 'warn',
     subKey: 'dm_asset_stock_sub',
+    scopeKey: 'dm_scope_stock',
     metaKey: 'dm_asset_stock_trading',
     venues: ['XSHG', 'XSHE', 'BJSE'],
     markets: [
@@ -180,6 +184,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     statusKey: 'dm_asset_wip',
     chipClass: 'warn',
     subKey: 'dm_asset_futures_sub',
+    scopeKey: 'dm_scope_futures',
     metaKey: 'dm_asset_futures_trading',
     venues: ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'],
     markets: [

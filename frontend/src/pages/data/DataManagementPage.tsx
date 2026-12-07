@@ -283,6 +283,10 @@ const DataManagementPage = () => {
     >
       {/* 资产类别是一级维度：加密走现有四页签；股票 / 期货先给「接入中」占位，P2 再接真实数据 */}
       <AssetClassBar value={assetClass} onChange={handleAssetChange} />
+      {/* 口径说明条（demo .dm-scope-note）：这一屏在算什么、哪些还是规划 */}
+      <div className="qc-footnote" style={{ margin: '10px 2px 0' }}>
+        <span>{t(ASSET_CLASS_BY_KEY[assetClass].scopeKey)}</span>
+      </div>
       {assetClass === 'crypto' && (
         <>
           {/* 首屏两块只读卡（数据源水位 + 存储用量）：四个页签下都可见，demo #view-data 1979-2047 */}

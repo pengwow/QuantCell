@@ -4254,5 +4254,8 @@
   "dm_form_asset_readonly": "Asset class",
   "dm_collect_footnote": "Queued per instrument; range / interval / concurrency come from this card. Track jobs in “Collection tasks” below.",
   "dm_col_progress": "Progress",
-  "dm_venue_okx_planned": "Only Binance until OKX lands; no fake selector options."
+  "dm_venue_okx_planned": "Only Binance until OKX lands; no fake selector options.",
+  "dm_scope_crypto": "Scope: instruments come from the Binance spot catalog; local data = archive coverage + freshness (≤7 days); gaps are detailed in Data quality.",
+  "dm_scope_stock": "Scope: instruments come from stock_instruments; K-lines, adjustments, corporate actions and fundamentals are still planned, so no prices are shown.",
+  "dm_scope_futures": "Scope: contracts come from futures_instruments; K-lines, rollover, open interest and basis are still planned, so no prices are shown."
 }
