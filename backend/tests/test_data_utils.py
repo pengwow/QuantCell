@@ -217,6 +217,30 @@ class TestFindParquetFile(unittest.TestCase):
                 result = _find_parquet_file("ETHUSDT", "15m", "future")
             self.assertEqual(result, crypto / "ETHUSDT.parquet")
 
+    def test_venue_partition_preferred_and_ambiguous_without_venue(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from utils.data_utils import _find_parquet_file
+        from utils.parquet_layout import AmbiguousKlineFile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            okx = root / "crypto" / "OKX" / "spot" / "klines" / "1h" / "BTCUSDT.parquet"
+            okx.parent.mkdir(parents=True)
+            okx.touch()
+            with patch("utils.data_utils.get_source_data_dir", return_value=root):
+                self.assertEqual(_find_parquet_file("BTCUSDT", "1h", "spot", "okx"), okx)
+                self.assertEqual(_find_parquet_file("BTCUSDT", "1h", "spot"), okx)
+
+                binance = root / "crypto" / "BINANCE" / "spot" / "klines" / "1h" / "BTCUSDT.parquet"
+                binance.parent.mkdir(parents=True)
+                binance.touch()
+                with self.assertRaises(AmbiguousKlineFile):
+                    _find_parquet_file("BTCUSDT", "1h", "spot")
+                self.assertEqual(_find_parquet_file("BTCUSDT", "1h", "spot", "BINANCE"), binance)
+
 
 if __name__ == "__main__":
     unittest.main()

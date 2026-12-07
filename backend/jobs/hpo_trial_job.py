@@ -92,7 +92,7 @@ def evaluate_trial_payload(payload: dict[str, Any]) -> dict[str, Any]:
         # 只有本地行情加载仍使用 raw symbol；策略配置与回测入口均保留完整 ID。
         symbol = to_raw_symbol(instrument_id)
         candle_type = "future" if instrument_class == "swap" else "spot"
-        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]), candle_type)
+        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]), candle_type, venue=venue)
         strategy = DualMA(
             StrategyConfig(
                 name="dual_ma",

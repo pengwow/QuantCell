@@ -23,6 +23,7 @@ from exchange.binance.archive.kinds import (
     get_save_dir,
 )
 from utils.logger import LogType, get_logger
+from utils.parquet_layout import crypto_kline_roots
 
 # 获取模块日志器
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -408,10 +409,11 @@ class ArchiveService:
                         if len(parts) >= 3 and parts[1] == kind.value:
                             add_interval(kind.value, parts[2])
 
-        # 2) 数据池 K 线：周期 = 目录名
+        # 2) 数据池 K 线：周期 = 目录名；Venue 分区与旧布局都要看
         pool_market = {"spot": "spot", "um": "future"}.get(market.value)
-        kline_root = self.base_dir / "crypto" / pool_market / "klines" if pool_market else None
-        if kline_root is not None and kline_root.is_dir():
+        for kline_root in crypto_kline_roots(self.base_dir, pool_market) if pool_market else []:
+            if not kline_root.is_dir():
+                continue
             for interval_dir in sorted(p for p in kline_root.iterdir() if p.is_dir()):
                 path = interval_dir / f"{norm}.parquet"
                 if not path.is_file():

@@ -94,7 +94,7 @@ class TestGetData:
 
         mock_cls.assert_called_once()
         kwargs = mock_cls.call_args.kwargs
-        assert kwargs["save_dir"] == Path(tmp_path) / "crypto/spot/klines/1d"
+        assert kwargs["save_dir"] == Path(tmp_path) / "crypto/BINANCE/spot/klines/1d"
         assert kwargs["symbols"] == ["BTCUSDT", "ETHUSDT"]
         assert kwargs["candle_type"] == "spot"
         assert kwargs["mode"] == "inc"
@@ -106,12 +106,12 @@ class TestGetData:
             gd.run()
         assert mock_cls.call_args.kwargs["symbols"] == ["BTCUSDT", "ETHUSDT"]
 
-    def test_run_future_candle_type_uses_future_dir(self):
+    def test_run_future_candle_type_uses_venue_and_future_dir(self):
         gd = GetData(symbols=["BTCUSDT"], exchange="binance_futures", candle_type="future")
         with patch("collector.services.data_service.BinanceCollector") as mock_cls:
             gd.run()
         save_dir = mock_cls.call_args.kwargs["save_dir"]
-        assert save_dir.parts[-4:] == ("crypto", "future", "klines", "1d")
+        assert save_dir.parts[-5:] == ("crypto", "BINANCE", "future", "klines", "1d")
 
     def test_run_okx_branch(self):
         gd = GetData(symbols=["BTCUSDT"], exchange="okx")
@@ -622,6 +622,7 @@ class TestDataService:
         assert kwargs["data_type"] == "fundingRate"
         assert kwargs["market"] == "um"
         assert kwargs["symbols"] == ["BTCUSDT"]
+
 
 # =================== CryptoInstrumentService ===================
 

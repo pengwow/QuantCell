@@ -407,7 +407,9 @@ class EventDrivenBacktestService:
         if not normalized_instrument_ids:
             raise ValueError("instrument_ids 不能为空")
         first_venue = InstrumentId(normalized_instrument_ids[0]).venue
-        asset_class = str(engine_cfg.get("asset_class") or infer_asset_class(engine_cfg.get("venue") or first_venue)).lower()
+        asset_class = str(
+            engine_cfg.get("asset_class") or infer_asset_class(engine_cfg.get("venue") or first_venue)
+        ).lower()
         venue = str(engine_cfg.get("venue") or first_venue).upper()
         selection = resolve_selection(asset_class, venue, normalized_instrument_ids)
         instrument_class = selection.instrument_class
@@ -474,6 +476,9 @@ class EventDrivenBacktestService:
         raw_to_instrument = self._build_raw_instrument_map(normalized_instrument_ids)
         instrument_to_raw = {instrument_id: raw for raw, instrument_id in raw_to_instrument.items()}
         raw_symbols = list(raw_to_instrument)
+        # 数据层按 raw 落盘但按 Venue 分区；把选中的 instrument_id 里的 venue 带下去，
+        # 否则同一 raw 在 BINANCE / OKX 都有文件时读取端只能报歧义
+        venue_by_symbol = {raw: InstrumentId(instrument_id).venue for raw, instrument_id in raw_to_instrument.items()}
 
         # 每品种保证金规格（空 dict = 不启用）。启用即**全品种参与**：未配置的品种
         # 按 1x / cross 默认注入，否则全仓的 ΣMMR 会漏算品种，强平判定失真。
@@ -570,6 +575,7 @@ class EventDrivenBacktestService:
                     time_range=time_range,
                     auto_download=False,
                     show_progress=show_progress,
+                    venue_by_symbol=venue_by_symbol,
                 )
             # 转换为统一格式
             for key, df in data_dict.items():

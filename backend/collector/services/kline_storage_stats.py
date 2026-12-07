@@ -13,14 +13,12 @@ from typing import Any
 import pyarrow.parquet as pq
 
 from utils import get_source_data_dir
+from utils.parquet_layout import crypto_kline_files
 from utils.timestamp_utils import to_nanoseconds
 
-# 逻辑表名 → 相对 data/source 的根目录
-_ROOTS = {
-    "crypto/spot": ("crypto", "spot", "klines"),
-    "crypto/future": ("crypto", "future", "klines"),
-    "stock": ("stock",),
-}
+# 逻辑表名 → 市场；crypto 走 Venue 分区遍历（含旧布局兜底），stock 自带 Venue 段
+_CRYPTO_MARKETS = {"crypto/spot": "spot", "crypto/future": "future"}
+_STOCK_ROOT = ("stock",)
 
 
 def _scan(files: list[Path]) -> tuple[int, set[str], int | None]:
@@ -50,8 +48,10 @@ def get_kline_storage_stats() -> dict[str, Any]:
     source = get_source_data_dir()
     tables: list[dict[str, Any]] = []
     latest_ns: int | None = None
-    for name, parts in _ROOTS.items():
-        rows, symbols, newest = _scan(_files_under(source.joinpath(*parts)))
+    scans = {name: crypto_kline_files(source, market) for name, market in _CRYPTO_MARKETS.items()}
+    scans["stock"] = _files_under(source.joinpath(*_STOCK_ROOT))
+    for name, files in scans.items():
+        rows, symbols, newest = _scan(files)
         tables.append(
             {
                 "table": name,

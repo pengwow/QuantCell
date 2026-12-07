@@ -30,8 +30,9 @@ def test_trial_forwards_futures_mode_to_backtest_loop(monkeypatch):
     captured = {}
 
     class _Provider:
-        def load_klines(self, symbol, interval, candle_type):
+        def load_klines(self, symbol, interval, candle_type, venue=None):
             captured["data"] = (symbol, interval, candle_type)
+            captured["venue"] = venue
             return object()
 
     class _Loop:
@@ -56,6 +57,7 @@ def test_trial_forwards_futures_mode_to_backtest_loop(monkeypatch):
     )
     assert outcome["value"] == 1.0
     assert captured["data"] == ("BTCUSDT", "1h", "future")
+    assert captured["venue"] == "BINANCE"
     assert captured["run"]["instrument_class"] == "swap"
 
 

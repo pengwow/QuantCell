@@ -117,9 +117,11 @@ class GetData:
         if proxy:
             os.environ.setdefault("https_proxy", proxy)
             os.environ.setdefault("http_proxy", proxy)
-        # 构建完整保存路径: {save_dir}/crypto/{spot|future}/klines/{interval}
-        market_type = "spot" if self.candle_type == "spot" else "future"
-        full_save_dir = self.save_dir / "crypto" / market_type / "klines" / self.interval
+        # 构建完整保存路径: {save_dir}/crypto/{VENUE}/{spot|future}/klines/{interval}
+        # 同一 raw 在 BINANCE / OKX 下必须是不同文件，否则后下的交易所会覆盖先下的
+        from utils.parquet_layout import crypto_kline_dir
+
+        full_save_dir = crypto_kline_dir(self.save_dir, self.exchange, self.candle_type, self.interval)
 
         symbols_str = ",".join(self.symbols) if isinstance(self.symbols, list) else self.symbols
 
@@ -301,9 +303,7 @@ def sync_crypto_symbols(
                     def _to_instrument_id(symbol_info: dict[str, Any]) -> str:
                         raw = str(symbol_info["symbol"]).split(":", 1)[0]
                         instrument_class = (
-                            "swap"
-                            if str(symbol_info.get("type") or "").lower() in {"swap", "future"}
-                            else "spot"
+                            "swap" if str(symbol_info.get("type") or "").lower() in {"swap", "future"} else "spot"
                         )
                         return str(crypto_instrument_id(raw, venue, instrument_class))
 
@@ -326,9 +326,7 @@ def sync_crypto_symbols(
                         precision_str = json.dumps(symbol_info["precision"])
                         limits_str = json.dumps(symbol_info["limits"])
                         instrument_class = (
-                            "swap"
-                            if str(symbol_info.get("type") or "").lower() in {"swap", "future"}
-                            else "spot"
+                            "swap" if str(symbol_info.get("type") or "").lower() in {"swap", "future"} else "spot"
                         )
 
                         if instrument_id in existing_symbol_map:
@@ -1152,6 +1150,7 @@ class DataService:
             interval="",
             detail=False,
         )
+
 
 class CryptoInstrumentService:
     """加密货币对同步服务类

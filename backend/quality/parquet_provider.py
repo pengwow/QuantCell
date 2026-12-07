@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 import pyarrow.parquet as pq
 
 from utils import filter_by_date_range, get_source_data_dir, normalize_symbol
+from utils.parquet_layout import crypto_kline_roots, find_crypto_kline_file, legacy_crypto_kline_path
 from utils.parquet_utils import load_from_parquet
 
 from .data_provider import DataProvider
@@ -71,13 +72,12 @@ class ParquetDataProvider(DataProvider):
             base_dir = get_source_data_dir()
         self.base_dir = base_dir
 
-    def _klines_dir(self, candle_type: str):
-        """返回指定市场的 K 线根目录。
+    def _klines_dirs(self, candle_type: str) -> list[Path]:
+        """返回指定市场所有 K 线根目录：各 Venue 在前，旧布局（无 Venue）垫底。
 
-        与采集器（exchange/*/downloader）落盘布局保持一致：
-        {base_dir}/crypto/{spot|future}/klines
+        与采集器落盘布局（``utils.parquet_layout``）同源，读完即用、不缓存目录。
         """
-        return self.base_dir / "crypto" / candle_type / "klines"
+        return crypto_kline_roots(self.base_dir, candle_type)
 
     def get_kline_data(
         self,
@@ -106,9 +106,10 @@ class ParquetDataProvider(DataProvider):
             FileNotFoundError: 当Parquet文件不存在时
         """
         norm_symbol = normalize_symbol(symbol)
-        parquet_path = self._klines_dir(candle_type) / interval / f"{norm_symbol}.parquet"
+        parquet_path = find_crypto_kline_file(self.base_dir, candle_type, interval, norm_symbol)
 
-        if not parquet_path.exists():
+        if parquet_path is None:
+            parquet_path = legacy_crypto_kline_path(self.base_dir, candle_type, interval, norm_symbol)
             msg = (
                 f"未找到 {symbol} {interval} 的Parquet文件\n"
                 f"预期路径: {parquet_path}\n"
@@ -147,26 +148,25 @@ class ParquetDataProvider(DataProvider):
         Returns:
             List[Dict]: [{symbol: str, intervals: List[str]}, ...]
         """
-        root = self._klines_dir(candle_type)
-        if not root.exists():
-            return []
-
-        # 仅扫描指定周期，否则遍历全部周期子目录
-        if interval is not None:
-            interval_dirs = [root / interval]
-        else:
-            interval_dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name)
-
         symbols_dict: dict[str, dict] = {}
-        for interval_dir in interval_dirs:
-            if not interval_dir.is_dir():
+        for root in self._klines_dirs(candle_type):
+            if not root.is_dir():
                 continue
-            interval_name = interval_dir.name
-            # 文件名即交易对（如 BTCUSDT.parquet）
-            for data_file in interval_dir.glob("*.parquet"):
-                entry = symbols_dict.setdefault(data_file.stem, {"symbol": data_file.stem, "intervals": []})
-                if interval_name not in entry["intervals"]:
-                    entry["intervals"].append(interval_name)
+            # 仅扫描指定周期，否则遍历全部周期子目录
+            if interval is not None:
+                interval_dirs = [root / interval]
+            else:
+                interval_dirs = sorted((p for p in root.iterdir() if p.is_dir()), key=lambda p: p.name)
+
+            for interval_dir in interval_dirs:
+                if not interval_dir.is_dir():
+                    continue
+                interval_name = interval_dir.name
+                # 文件名即交易对（如 BTCUSDT.parquet）
+                for data_file in interval_dir.glob("*.parquet"):
+                    entry = symbols_dict.setdefault(data_file.stem, {"symbol": data_file.stem, "intervals": []})
+                    if interval_name not in entry["intervals"]:
+                        entry["intervals"].append(interval_name)
 
         for entry in symbols_dict.values():
             entry["intervals"].sort()
@@ -185,15 +185,15 @@ class ParquetDataProvider(DataProvider):
             List[str]: 如 ['1m', '5m', '15m', '1h', '4h', '1d']
         """
         norm_symbol = normalize_symbol(symbol)
-        root = self._klines_dir(candle_type)
-        if not root.exists():
-            return []
-
-        # 周期目录下存在该交易对的 parquet，即视为该周期可用
+        # 周期目录下存在该交易对的 parquet，即视为该周期可用（跨 Venue 取并集）
         return sorted(
-            interval_dir.name
-            for interval_dir in root.iterdir()
-            if interval_dir.is_dir() and (interval_dir / f"{norm_symbol}.parquet").exists()
+            {
+                interval_dir.name
+                for root in self._klines_dirs(candle_type)
+                if root.is_dir()
+                for interval_dir in root.iterdir()
+                if interval_dir.is_dir() and (interval_dir / f"{norm_symbol}.parquet").is_file()
+            }
         )
 
     # DataProvider 抽象接口实现

@@ -15,6 +15,7 @@ import pandas as pd
 import pytest
 
 from quality.parquet_provider import ParquetDataProvider
+from utils.parquet_layout import crypto_kline_path, legacy_crypto_kline_path
 
 TS_BASE = 1_704_067_200_000_000_000
 HOUR_NS = 3_600_000_000_000
@@ -168,8 +169,20 @@ def test_kline_cache_invalidates_on_mtime_change(provider, monkeypatch):
     monkeypatch.setattr(pp, "load_from_parquet", counting_load)
 
     provider.get_kline_data("BTCUSDT", "1h", "spot")
-    path = provider._klines_dir("spot") / "1h" / "BTCUSDT.parquet"
+    path = legacy_crypto_kline_path(provider.base_dir, "spot", "1h", "BTCUSDT")
     # 模拟文件被采集器更新：mtime 前进 1 秒
     os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 1_000_000_000))
     provider.get_kline_data("BTCUSDT", "1h", "spot")
     assert len(calls) == 2
+
+
+def test_get_kline_data_reads_venue_layout(tmp_path):
+    source = tmp_path / "source"
+    path = crypto_kline_path(source, "OKX", "spot", "1h", "BTCUSDT")
+    path.parent.mkdir(parents=True)
+    _klines_df(4).to_parquet(path, index=False)
+
+    provider = ParquetDataProvider(base_dir=source)
+    assert len(provider.get_kline_data("BTCUSDT", "1h", "spot")) == 4
+    assert provider.list_available_symbols("spot") == [{"symbol": "BTCUSDT", "intervals": ["1h"]}]
+    assert provider.get_available_intervals("BTCUSDT", "spot") == ["1h"]

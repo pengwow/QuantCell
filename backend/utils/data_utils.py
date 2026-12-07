@@ -168,19 +168,29 @@ def sanitize_for_json(data: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def _find_parquet_file(symbol: str, interval: str, market_type: str = "spot") -> Path | None:
+def _find_parquet_file(symbol: str, interval: str, market_type: str = "spot", venue: str | None = None) -> Path | None:
     """查找指定交易对和时间框架的parquet文件。
 
-    优先历史布局 {data_dir}/{market_type}/{interval}/；旧路径不存在时回退到采集器
-    统一布局 {data_dir}/crypto/{market_type}/klines/{interval}/（与 ParquetDataProvider
-    及因子特征构建同源），保证回测 K 线与因子读到同一物理文件。
+    读取顺序与写入方（``utils.parquet_layout``）一致：
+
+    1. 指定 ``venue`` 时只认该 Venue 的目录；
+    2. 未指定时扫描全部 Venue，命中多个抛 ``AmbiguousKlineFile``（不猜）；
+    3. 都没有才回退旧布局 ``{data_dir}/{market_type}/{interval}/`` 与
+       ``{data_dir}/crypto/{market_type}/klines/{interval}/``。
+
+    返回值保持「路径」而非「文件」，调用方按 ``.exists()`` 判定并打印预期路径。
     """
+    from utils.parquet_layout import find_crypto_kline_file, legacy_crypto_kline_path
+
     data_dir = get_source_data_dir()
     norm_symbol = normalize_symbol(symbol)
-    legacy_path = data_dir / market_type / interval / f"{norm_symbol}.parquet"
-    if legacy_path.exists():
-        return legacy_path
-    return data_dir / "crypto" / market_type / "klines" / interval / f"{norm_symbol}.parquet"
+    archived = data_dir / market_type / interval / f"{norm_symbol}.parquet"
+    if archived.exists():
+        return archived
+    found = find_crypto_kline_file(data_dir, market_type, interval, norm_symbol, venue)
+    if found is not None:
+        return found
+    return legacy_crypto_kline_path(data_dir, market_type, interval, norm_symbol)
 
 
 def _get_default_date_range(end_date=None) -> tuple[str, str]:

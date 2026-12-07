@@ -91,6 +91,7 @@ class BacktestDataProvider:
         start: str | None = None,
         end: str | None = None,
         normalize_columns: bool = True,
+        venue: str | None = None,
     ) -> pd.DataFrame:
         """
         加载单个品种的K线数据
@@ -115,7 +116,7 @@ class BacktestDataProvider:
             from utils import _find_parquet_file, filter_by_date_range
             from utils.parquet_utils import load_from_parquet
 
-            parquet_path = _find_parquet_file(symbol, interval, candle_type)
+            parquet_path = _find_parquet_file(symbol, interval, candle_type, venue)
 
             if not parquet_path.exists():
                 error_msg = f"未找到 {symbol} {interval} 的Parquet文件\n预期路径: {parquet_path}"
@@ -153,6 +154,7 @@ class BacktestDataProvider:
         time_range: str | None = None,
         auto_download: bool = False,
         show_progress: bool = False,
+        venue_by_symbol: dict[str, str] | None = None,
     ) -> tuple[dict[str, pd.DataFrame], list[DataDownloadResult]]:
         """
         批量加载多个品种的K线数据
@@ -164,6 +166,7 @@ class BacktestDataProvider:
             time_range: 时间范围字符串（YYYYMMDD-YYYYMMDD）
             auto_download: 是否自动下载缺失数据（当前版本不支持，保留参数兼容）
             show_progress: 是否显示进度条
+            venue_by_symbol: raw symbol → venue；由 instrument_id 还原，避免多 Venue 歧义
 
         Returns:
             Tuple[Dict[str, pd.DataFrame], List[DataDownloadResult]]:
@@ -208,6 +211,7 @@ class BacktestDataProvider:
                         candle_type=candle_type,
                         start=start_time,
                         end=end_time,
+                        venue=(venue_by_symbol or {}).get(symbol),
                     )
 
                     if df.empty:
