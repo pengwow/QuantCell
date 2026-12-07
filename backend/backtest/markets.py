@@ -21,7 +21,6 @@ from markets.catalog import (
     asset_class_spec,
     get_asset_catalog,
     infer_asset_class,
-    instrument_class_spec,
 )
 
 __all__ = [
@@ -46,6 +45,7 @@ class ResolvedSelection:
     instrument_ids: tuple[str, ...]
     currency: str
     settle: str | None = None
+    market: str | None = None
 
 
 def _is_crypto_swap(instrument_id: str) -> bool:
@@ -118,7 +118,10 @@ def resolve_selection(
     if not normalized_venue:
         raise MarketSelectionError("unknown_venue", "venue 不能为空")
     venues = {item.key for item in spec.venues}
-    if normalized_venue not in venues:
+    # stock 的未知证券 venue 由 profile 注册表判定（为后续市场接入留扩展点）；
+    # crypto/futures 以及明确属于其他资产类别的 venue 保留固定白名单与原文案。
+    known_other_venue = asset == "stock" and normalized_venue in (set(CRYPTO_VENUES) | set(FUTURES_VENUES))
+    if normalized_venue not in venues and (asset != "stock" or known_other_venue):
         raise MarketSelectionError(
             "unknown_venue",
             f"{asset} 不支持 venue={normalized_venue}，可选 {', '.join(sorted(venues))}",
@@ -156,20 +159,25 @@ def resolve_selection(
             settle="usd_margin" if instrument_class == "swap" else None,
         )
 
-    # stock：main board / venue / 代码段由 cn_a_share_spec 统一校验
-    from market.cn_a.share import cn_a_share_spec
+    # stock：venue → profile（cn_a / 未来 us）；注册用函数内 import 避免冷启动重依赖。
+    from market.base import profile_for_venue
+    from market.cn_a.profile import CN_A_PROFILE  # 触发注册
 
+    try:
+        profile = profile_for_venue(normalized_venue)
+    except ValueError as exc:
+        raise MarketSelectionError("unknown_venue", str(exc)) from exc
     ensure_supported("backtest", "stock", normalized_venue, "equity")
     for item in parsed:
         try:
-            cn_a_share_spec(str(item))
+            profile.parse(str(item))
         except ValueError as exc:
             raise MarketSelectionError("invalid_stock_spec", str(exc)) from exc
-    equity = instrument_class_spec("stock", "equity")
     return ResolvedSelection(
         asset_class="stock",
         venue=normalized_venue,
         instrument_class="equity",
         instrument_ids=tuple(str(item) for item in parsed),
-        currency=equity.currency,
+        currency=profile.currency,
+        market=profile.market,
     )

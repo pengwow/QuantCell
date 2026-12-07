@@ -214,9 +214,15 @@ class BacktestConfig(BaseSchema):
             "futures": FUTURES_VENUES,
         }[self.asset_class]
         if self.venue not in allowed:
-            raise ValueError(
-                f"{self.asset_class} 不支持 venue={self.venue}，可选 {', '.join(allowed)}"
+            # stock 的未知证券 venue 交给 profile 注册表报“尚未接入”；但明显属于
+            # 其他资产类别的已知 venue 保留原有“不支持 venue”文案。
+            defer_to_profile = (
+                self.asset_class == "stock"
+                and bool(self.venue)
+                and self.venue not in (set(CRYPTO_VENUES) | set(FUTURES_VENUES))
             )
+            if not defer_to_profile:
+                raise ValueError(f"{self.asset_class} 不支持 venue={self.venue}，可选 {', '.join(allowed)}")
         return self
 
     @model_validator(mode="after")
@@ -231,22 +237,19 @@ class BacktestConfig(BaseSchema):
                 raise ValueError("A 股回测不支持杠杆/保证金配置")
             if self.runner != "kernel":
                 raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
-            # 函数内 import：market.cn_a 依赖 pandas 等重依赖，schemas 是 API 契约层。
-            from market.cn_a.gate import strict_cn_date
-            from market.cn_a.share import cn_a_share_spec
+            # venue → profile（cn_a / 未来 us）；函数内 import 避免 API 契约层
+            # 在模块加载时拉起 market 的 pandas/akshare 重依赖。
+            from market.base import profile_for_venue
+            from market.cn_a.profile import CN_A_PROFILE  # 触发注册
 
-            start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
-            end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")
-            if start_date > end_date:
-                raise ValueError(f"start_time {start_date} 不能晚于 end_time {end_date}")
+            profile = profile_for_venue(self.venue)
+            profile.validate_request_dates(self.start_time, self.end_time)
             if self.instrument_ids:
-                venues = {cn_a_share_spec(value).venue for value in self.instrument_ids}
+                venues = {profile.parse(value).venue for value in self.instrument_ids}
                 if len(venues) > 1:
                     raise ValueError("A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）")
                 if self.venue not in venues:
-                    raise ValueError(
-                        f"标的 venue {sorted(venues)} 与请求 venue={self.venue} 不一致"
-                    )
+                    raise ValueError(f"标的 venue {sorted(venues)} 与请求 venue={self.venue} 不一致")
             return self
 
         if self.asset_class == "crypto" and self.instrument_ids:

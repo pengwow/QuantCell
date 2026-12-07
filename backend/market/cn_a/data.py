@@ -13,7 +13,8 @@ import pandas as pd
 from sqlalchemy import select
 
 from collector.db.models import MarketDataDataset
-from market.cn_a import parquet_store
+from instrument_ids import to_raw_symbol
+from market.cn_a import akshare_provider, parquet_store
 from market.cn_a.akshare_provider import _validate_ohlcv
 from market.cn_a.gate import (
     SHARE_CHANGE_COVERAGE_START,
@@ -75,9 +76,7 @@ def load_cn_a_backtest_data(
         try:
             _validate_ohlcv(row.open, row.high, row.low, row.close, row.volume, row.amount)
         except Exception as exc:
-            raise CnDataGateError(
-                f"{spec.instrument_id} {row.trading_date} 行情 OHLCV 非法: {exc}"
-            ) from exc
+            raise CnDataGateError(f"{spec.instrument_id} {row.trading_date} 行情 OHLCV 非法: {exc}") from exc
 
     observed = list(in_range["trading_date"])
     check_trading_day_completeness(calendar, start, end, observed)
@@ -174,3 +173,56 @@ def load_cn_a_backtest_data(
         ],
     }
     return df, metadata
+
+
+def load_cn_a_backtest_batch(
+    db,
+    instrument_ids: list[str],
+    start: str,
+    end: str,
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    """批量准备 A 股回测数据（日历 + 公司行为 + 逐标的门禁）。
+
+    返回 (loaded_by_id, metadata_by_id)：
+    - loaded_by_id[iid] = 统一 payload（data/features/.../cn_metadata）
+    - metadata_by_id[iid] = cn_meta（与 payload["cn_metadata"] 同一对象）
+
+    通过 ``akshare_provider`` / 本模块的模块属性调用外部依赖，保留测试对
+    ``market.cn_a.akshare_provider.fetch_*`` 与 ``load_cn_a_backtest_data``
+    的 monkeypatch 点。
+    """
+    # 日历和公司行为是回测数据准备的外部依赖；先取日历，再逐标的查询公司行为。
+    # 任何失败都直接终止，不能降级成“无事件”。
+    calendar_dates = akshare_provider.fetch_cn_trading_calendar()
+    # 公司行为接口返回的是截至查询时刻的完整历史；覆盖终点不能取最后一条公告日，
+    # 否则长期未分红会被误判为未覆盖。
+    queried_through = datetime.now(UTC).astimezone(_CN_TZ).strftime("%Y-%m-%d")
+    loaded: dict[str, dict] = {}
+    metadata: dict[str, dict] = {}
+    for instrument_id in instrument_ids:
+        raw_symbol = to_raw_symbol(instrument_id)
+        actions, rights_actions = akshare_provider.fetch_cn_corporate_actions(raw_symbol)
+        share_changes = akshare_provider.fetch_cn_share_changes(raw_symbol, start, end)
+        # 关键：模块属性调用，保证测试 patch market.cn_a.data.load_cn_a_backtest_data 生效。
+        df_cn, cn_meta = load_cn_a_backtest_data(
+            db,
+            instrument_id,
+            start,
+            end,
+            calendar_dates=calendar_dates,
+            corporate_actions=actions,
+            rights_issue_actions=rights_actions,
+            share_change_actions=share_changes,
+            queried_through=queried_through,
+        )
+        loaded[instrument_id] = {
+            "data": df_cn,
+            "features": None,
+            "feature_dataframe": None,
+            "data_type": "kline",
+            "instrument_id": instrument_id,
+            "raw_symbol": raw_symbol,
+            "cn_metadata": cn_meta,
+        }
+        metadata[instrument_id] = cn_meta
+    return loaded, metadata

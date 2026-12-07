@@ -18,7 +18,7 @@
 
 import threading
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime
 from itertools import pairwise
 from math import log, sqrt
 from typing import Any
@@ -413,17 +413,22 @@ class EventDrivenBacktestService:
         venue = str(engine_cfg.get("venue") or first_venue).upper()
         selection = resolve_selection(asset_class, venue, normalized_instrument_ids)
         instrument_class = selection.instrument_class
-        is_cn_a_equity = asset_class == "stock"
+        is_equity_market = asset_class == "stock"
         candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[instrument_class]
         adapter_market = adapter_market or ("um" if instrument_class == "swap" else "spot")
-        # A 股费用：佣金走 commission_rate（或回退 commission），过户费买卖双向，
-        # 印花税仅卖出。Rust 侧按 fill 方向叠加对应附加费率。
-        cn_sell_extra = None
-        cn_buy_extra = None
-        if is_cn_a_equity:
-            transfer_fee = float(engine_cfg.get("transfer_fee_rate", 0.0))
-            cn_sell_extra = float(engine_cfg.get("stamp_duty_rate", 0.0)) + transfer_fee
-            cn_buy_extra = transfer_fee
+        # 股票/证券路径的市场差异（费用、日期、数据加载、结果元数据）由 venue
+        # 对应的 MarketProfile 提供；crypto 保持 market_profile=None 原路径。
+        market_profile = None
+        sell_extra_fee_rate = None
+        buy_extra_fee_rate = None
+        if is_equity_market:
+            from market.base import profile_for_venue
+            from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+
+            market_profile = profile_for_venue(venue)
+            fee_cfg = market_profile.fee_config(engine_cfg)
+            sell_extra_fee_rate = fee_cfg["sell_extra"]
+            buy_extra_fee_rate = fee_cfg["buy_extra"]
 
         # 永续合约口径：保证金结算方式由 market 推导（"cm" 币本位 → coin_margin，
         # 其余含 "um" → usd_margin）；合约乘数由调用方经 engine_config 显式提供。
@@ -446,10 +451,8 @@ class EventDrivenBacktestService:
 
         # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
         # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
-        if is_cn_a_equity:
+        if is_equity_market:
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
-            from market.cn_a.share import cn_a_share_spec
-
             if timeframes != ["1d"]:
                 raise ValueError("A 股回测仅支持 1d 日线")
             if capital_mode != "per_symbol":
@@ -460,15 +463,14 @@ class EventDrivenBacktestService:
                 raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
             if data_type != "kline":
                 raise ValueError("A 股回测仅支持 data_type=kline 的 1d 专用行情，不允许走加密适配器")
-            # 函数内 import：该分支仅 A 股回测进入；market 层依赖 pandas/akshare，
-            # 顶层 import 会拖慢加密回测与服务启动的加载路径。
-            from market.cn_a.gate import strict_cn_date
-
-            if strict_cn_date(start_time, field="回测开始日", raw_symbol="A 股") > strict_cn_date(
-                end_time, field="回测结束日", raw_symbol="A 股"
-            ):
-                raise ValueError(f"回测开始日 {start_time} 不能晚于回测结束日 {end_time}")
-            specs = [cn_a_share_spec(value) for value in normalized_instrument_ids]
+            # 日期与身份解析由 venue 对应的市场 profile 负责；这里只保留股票路径
+            # 通用的周期/资金/runner/data_type 门禁及 A 股既有错误文案。
+            market_profile.validate_request_dates(
+                start_time,
+                end_time,
+                reverse_message="回测开始日 {start} 不能晚于回测结束日 {end}",
+            )
+            specs = [market_profile.parse(value) for value in normalized_instrument_ids]
             if len({spec.venue for spec in specs}) > 1:
                 raise ValueError("A 股多标的首轮仅支持同 venue")
         if len(set(normalized_instrument_ids)) != len(normalized_instrument_ids):
@@ -521,50 +523,16 @@ class EventDrivenBacktestService:
         skipped_instrument_ids: dict[str, str] = {}
         loaded_data: dict[str, Any] = {}
         if data_type == "kline":
-            if is_cn_a_equity:
-                # A 股走专用表 + 日历/公司行为门禁，不用加密 parquet provider
-                from market.cn_a.akshare_provider import (
-                    fetch_cn_corporate_actions,
-                    fetch_cn_share_changes,
-                    fetch_cn_trading_calendar,
-                )
-                from market.cn_a.data import load_cn_a_backtest_data
-
-                # 日历和公司行为是回测数据准备的外部依赖；先取日历，再逐标的
-                # 查询公司行为。任何失败都直接终止，不能降级成“无事件”。
-                calendar_dates = fetch_cn_trading_calendar()
-                # 公司行为接口返回的是截至查询时刻的完整历史；覆盖终点
-                # 不能取最后一条公告日，否则长期未分红会被误判为未覆盖。
-                corporate_actions_queried_through = (
-                    datetime.now(UTC).astimezone(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
-                )
+            if market_profile is not None:
+                # 股票走市场专属数据层（parquet/数据集门禁/公司行为），
+                # 不用加密 parquet provider；session 由这里统一开启。
                 from utils.db_session import get_db_session
 
                 with get_db_session() as db:
-                    for instrument_id in normalized_instrument_ids:
-                        raw_symbol = to_raw_symbol(instrument_id)
-                        actions, rights_actions = fetch_cn_corporate_actions(raw_symbol)
-                        share_changes = fetch_cn_share_changes(raw_symbol, start_time, end_time)
-                        df_cn, cn_meta = load_cn_a_backtest_data(
-                            db,
-                            instrument_id,
-                            start_time,
-                            end_time,
-                            calendar_dates=calendar_dates,
-                            corporate_actions=actions,
-                            rights_issue_actions=rights_actions,
-                            share_change_actions=share_changes,
-                            queried_through=corporate_actions_queried_through,
-                        )
-                        loaded_data[instrument_id] = {
-                            "data": df_cn,
-                            "features": None,
-                            "feature_dataframe": None,
-                            "data_type": "kline",
-                            "instrument_id": instrument_id,
-                            "raw_symbol": raw_symbol,
-                            "cn_metadata": cn_meta,
-                        }
+                    loaded_by_id, _meta_by_id = market_profile.load_backtest_data(
+                        db, normalized_instrument_ids, start_time, end_time
+                    )
+                loaded_data.update(loaded_by_id)
                 data_dict = {}
             else:
                 # K线数据：使用原有加载逻辑
@@ -717,7 +685,7 @@ class EventDrivenBacktestService:
         bar_interval = timeframes[0] if timeframes else "1h"
         runner_mode = (engine_config or {}).get("runner", "kernel")
         use_rust_runner = runner_mode != "python" and data_type in RUST_RUNNER_DATA_TYPES
-        if is_cn_a_equity and runner_mode != "kernel":
+        if is_equity_market and runner_mode != "kernel":
             raise ValueError("A 股回测仅支持默认 kernel 路径（python/legacy 缺少 T+1/整手语义）")
 
         # 协作式取消：stop 令牌置位后，每个品种开跑前（及结果汇总前）提前退出
@@ -752,9 +720,9 @@ class EventDrivenBacktestService:
                     interval=bar_interval,
                     engine_config=engine_config,
                     on_bar_progress=on_bar_progress,
-                    equity=is_cn_a_equity,
-                    sell_extra_fee_rate=cn_sell_extra,
-                    buy_extra_fee_rate=cn_buy_extra,
+                    equity=is_equity_market,
+                    sell_extra_fee_rate=sell_extra_fee_rate,
+                    buy_extra_fee_rate=buy_extra_fee_rate,
                 )
             else:
                 result = loop.run(
@@ -772,10 +740,10 @@ class EventDrivenBacktestService:
                 )
             raw_results = self._convert_backtest_result(
                 result,
-                currency="CNY" if is_cn_a_equity else None,
+                currency="CNY" if is_equity_market else None,
                 engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
             )
-            if is_cn_a_equity:
+            if is_equity_market:
                 raw_results["cn_a_metadata"] = entry.get("cn_metadata")
                 raw_results["currency"] = "CNY"
             # 清洗后 K 线写入结果，供回放页 kline_data（只进结果 JSON，不入 DB）
@@ -906,9 +874,9 @@ class EventDrivenBacktestService:
                         interval=bar_interval,
                         engine_config=engine_config,
                         on_bar_progress=on_bar_progress,
-                        equity=is_cn_a_equity,
-                        sell_extra_fee_rate=cn_sell_extra,
-                        buy_extra_fee_rate=cn_buy_extra,
+                        equity=is_equity_market,
+                        sell_extra_fee_rate=sell_extra_fee_rate,
+                        buy_extra_fee_rate=buy_extra_fee_rate,
                     )
                 else:
                     # BacktestLoop Python 回退路径：无 bar 级进度回调
@@ -927,10 +895,10 @@ class EventDrivenBacktestService:
                     )
                 result = self._convert_backtest_result(
                     loop_result,
-                    currency="CNY" if is_cn_a_equity else None,
+                    currency="CNY" if is_equity_market else None,
                     engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
                 )
-                if is_cn_a_equity:
+                if is_equity_market:
                     result["cn_a_metadata"] = entry.get("cn_metadata")
                     result["currency"] = "CNY"
                 per_instrument_results[instrument_id] = result
@@ -975,7 +943,7 @@ class EventDrivenBacktestService:
             )
             # 单品种路径也带上资金使用方式：详情页/回放页据此显示口径
             formatted_results["capital_mode"] = capital_mode
-            if is_cn_a_equity:
+            if is_equity_market:
                 # formatter 只透传通用结果；A 股来源/费用/限制需显式提升到品种条目、
                 # 组合账户与顶层，详情页和导出才能看到同一份可复现元数据。
                 cn_meta = raw_results.get("cn_a_metadata") or {}
@@ -1002,7 +970,7 @@ class EventDrivenBacktestService:
         # 详情接口透传给前端提示「XX 在所选时间范围内无数据」
         if skipped_instrument_ids:
             formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
-        if is_cn_a_equity and len(normalized_instrument_ids) > 1:
+        if is_equity_market and len(normalized_instrument_ids) > 1:
             formatted_results["fee_model"] = self._cn_a_fee_model(engine_cfg)
             formatted_results["currency"] = "CNY"
 
@@ -1329,22 +1297,11 @@ class EventDrivenBacktestService:
 
     @staticmethod
     def _cn_a_fee_model(engine_config: dict) -> dict[str, Any]:
-        """本次回测实际传给内核的固定费率假设，随结果保存以便复现。"""
-        commission = engine_config.get("commission_rate")
-        if commission is None:
-            commission = engine_config.get("commission", 0.001)
-        transfer_fee = float(engine_config.get("transfer_fee_rate", 0.0) or 0.0)
-        stamp_duty = float(engine_config.get("stamp_duty_rate", 0.0) or 0.0)
-        return {
-            "currency": "CNY",
-            "commission_rate": float(commission),
-            "commission_sides": "buy_and_sell",
-            "stamp_duty_rate": stamp_duty,
-            "stamp_duty_sides": "sell_only",
-            "transfer_fee_rate": transfer_fee,
-            "transfer_fee_sides": "buy_and_sell",
-            "scope": "fixed_for_entire_backtest",
-        }
+        """A 股固定费率假设；实现随市场能力收敛到 cn_a profile。"""
+        # 函数内 import：避免引擎模块加载时拉起 market 重依赖。
+        from market.cn_a.profile import cn_a_fee_model
+
+        return cn_a_fee_model(engine_config)
 
     @classmethod
     def _positions_from_final(
