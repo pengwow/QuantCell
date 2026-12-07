@@ -1422,24 +1422,6 @@
     </div>
   </div>
 
-  <div class="modal-mask" id="mClean" hidden>
-    <div class="modal" role="dialog" aria-modal="true" aria-label="清理数据">
-      <div class="modal-head"><span class="modal-title">清理数据</span><span class="chip warn">不可恢复</span><button class="modal-x" data-close aria-label="关闭">✕</button></div>
-      <div class="modal-body">
-        <div class="dm-danger"><b>危险动作：</b>清理会删除本地 parquet / 数据库里匹配的行；股票与期货的交易日历、合约参考数据不会删除。原型不写库。</div>
-        <div class="m2col">
-          <div class="mfield"><label>标的</label><select class="msel" id="mCleanSymbol"></select></div>
-          <div class="mfield"><label>周期</label><select class="msel" id="mCleanInterval"><option value="">全部周期</option><option>1m</option><option>5m</option><option>15m</option><option>30m</option><option>1h</option><option>1d</option></select></div>
-          <div class="mfield"><label>开始日期</label><input class="minput" type="date" id="mCleanStart" value="2026-01-01"></div>
-          <div class="mfield"><label>结束日期</label><input class="minput" type="date" id="mCleanEnd" value="2026-12-05"></div>
-          <div class="mfield"><label>清理类型</label><select class="msel" id="mCleanType"><option value="all">全部匹配行</option><option value="duplicates">仅重复行</option><option value="invalid">仅无效行</option></select></div>
-        </div>
-        <p class="dm-note">正式页按 <code>POST /api/v1/data/clean</code> 逐标的 / 周期执行；建议先 dry-run 再删除。</p>
-      </div>
-      <div class="modal-foot"><button class="btn" data-close>取消</button><button class="btn danger" id="mCleanGo">确认清理</button></div>
-    </div>
-  </div>
-
   <div class="modal-mask" id="mConfirm" hidden>
     <div class="modal" role="dialog" aria-modal="true" aria-label="确认操作">
       <div class="modal-head"><span class="modal-title" id="mConfirmTitle">确认操作</span><button class="modal-x" data-close aria-label="关闭">✕</button></div>
@@ -1498,7 +1480,6 @@
     if (!mask) return;
     if (id === 'mWl') renderWlModal();
     if (id === 'mStore') renderStoreModal();
-    if (id === 'mClean') renderCleanModal();
     if (id === 'mSymbolPick') openSymbolPicker();
     mask.removeAttribute('hidden');
     var f = mask.querySelector('input,select,textarea');
@@ -2643,7 +2624,7 @@
           '<div class="card-head"><span class="card-title">检查结果</span>' +
             '<select class="sel" id="qSymbol" style="width:170px" aria-label="检查标的">' + qualitySymbolOptions() + '</select>' +
             '<select class="sel" id="qKind" style="width:150px" aria-label="检查数据类型">' + kindOptions(state.asset, state.qualityKind, false) + '</select>' +
-            '<div class="head-right"><button type="button" class="mini-btn dg" id="jsQClean">清理数据</button><span class="card-sub mono" id="qStamp">' + (state.qualityRan ? QUALITY[state.asset].last : '未检测') + '</span></div>' +
+            '<div class="head-right"><span class="card-sub mono" id="qStamp">' + (state.qualityRan ? QUALITY[state.asset].last : '未检测') + '</span></div>' +
           '</div>' +
           '<div class="tabs q-tabs" id="qDims" role="tablist" aria-label="质量维度">' + dimTabs + '</div>' +
           '<div id="qBody"></div>' +
@@ -3055,14 +3036,6 @@
     $('#mStoreBody').innerHTML = html;
   }
 
-  function renderCleanModal() {
-    var A = ASSETS[state.asset];
-    $('#mCleanSymbol').innerHTML = SYMBOLS[state.asset].map(function (s) {
-      return '<option value="' + s.code + '">' + esc(s.code + ' · ' + s.name) + '</option>';
-    }).join('');
-    $('#mCleanInterval').innerHTML = '<option value="">全部周期</option>' + A.intervals.map(function (i) { return '<option>' + i + '</option>'; }).join('');
-  }
-
   function confirmAction(title, body, fn) {
     state.confirmAction = fn;
     $('#mConfirmTitle').textContent = title;
@@ -3320,7 +3293,6 @@
       }
 
       if (e.target.closest('#jsQRun')) { runQuality(); return; }
-      if (e.target.closest('#jsQClean')) { openModal('mClean'); return; }
       var qd = e.target.closest('[data-qdim]');
       if (qd) {
         state.qualityDim = qd.dataset.qdim;
@@ -3417,7 +3389,6 @@
       }
 
       if (e.target.closest('#mStoreExport')) { toast('存储用量导出已开始（原型）'); return; }
-      if (e.target.closest('#mCleanGo')) { closeMask($('#mClean')); toast('已提交清理任务（原型不落库）'); return; }
       if (e.target.closest('#mConfirmGo')) {
         var fn = state.confirmAction;
         state.confirmAction = null;

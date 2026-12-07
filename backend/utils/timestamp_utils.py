@@ -45,6 +45,26 @@ logger = logging.getLogger(__name__)
 Precision = Literal["s", "ms", "us", "ns", "auto"]
 
 
+def parse_kline_time_bound_ns(value: str | int, field_label: str) -> int:
+    """把 K 线接口的时间过滤参数解析为纳秒时间戳。
+
+    兼容两种输入：
+    - 毫秒整数（或纯数字字符串）：直接换算纳秒，无时区换算（前端 klinecharts
+      时间戳即 UTC epoch ms）
+    - "YYYY-MM-DD HH:MM:SS" 字符串：维持既有 strptime 语义
+
+    解析失败抛 ValueError，由调用方显式报错——禁止静默忽略过滤条件
+    （曾导致前端传非法时间后返回全量数据，回放窗口错位且难排查）。
+    """
+    if isinstance(value, int) or (isinstance(value, str) and value.isdigit()):
+        return int(value) * 1_000_000
+    try:
+        dt = datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
+    except ValueError as exc:
+        raise ValueError(f"无效的{field_label}格式: {value}，应为 YYYY-MM-DD HH:MM:SS 或毫秒时间戳") from exc
+    return datetime_to_nanoseconds(dt)
+
+
 def utc_now_naive() -> datetime:
     """当前 UTC 时间的 naive datetime，语义等价已弃用的 datetime.utcnow()。
 

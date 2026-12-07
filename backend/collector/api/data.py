@@ -12,18 +12,15 @@ from fastapi import (
 )
 
 from utils.logger import LogType, get_logger
-from utils.timestamp_utils import datetime_to_nanoseconds
+from utils.timestamp_utils import parse_kline_time_bound_ns
 
 # 获取模块日志器
 logger = get_logger(__name__, LogType.APPLICATION)
 
 from ..db.database import get_db
-from ..db.models import CryptoFutureKline, CryptoSpotKline, StockKline
 from ..schemas import ApiResponse
-from ..schemas.data import DownloadCryptoRequest, ExportCryptoRequest
+from ..schemas.data import DownloadCryptoRequest
 from ..services import DataService
-from ..services.kline_factory import parse_kline_time_bound_ns
-from ..services.kline_health_service import KlineHealthChecker
 
 # 创建API路由实例
 router = APIRouter(prefix="/data", tags=["data-management"])
@@ -285,214 +282,6 @@ async def resolve_kline_duplicates(
 router.include_router(quality_router)
 
 
-# 数据清理路由
-@router.post("/clean", response_model=ApiResponse)
-async def clean_kline_data(
-    symbol: str = Query(..., description="货币对，如BTCUSDT"),
-    interval: str | None = Query(None, description="时间周期，如1m, 5m, 1h, 1d，为空时清理所有周期"),
-    start: str | None = Query(None, description="开始时间，格式为YYYY-MM-DD HH:MM:SS或YYYY-MM-DD"),
-    end: str | None = Query(None, description="结束时间，格式为YYYY-MM-DD HH:MM:SS或YYYY-MM-DD"),
-    clean_type: str = Query(
-        "all",
-        description="清理类型：all(全部), duplicates(仅重复), invalid(仅无效数据)",
-    ),
-    market_type: str = Query(
-        "crypto",
-        description="市场类型，可选值：stock（股票）、futures（期货）、crypto（加密货币）",
-    ),
-    crypto_type: str = Query(
-        "spot",
-        description="加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）",
-    ),
-    db: Session = Depends(get_db),
-):
-    """
-    清理K线数据API
-
-    用于清理数据库中的K线数据，支持按货币对、时间周期、时间范围清理
-    支持清理重复数据、无效数据或全部清理
-
-    Args:
-        symbol: 货币对
-        interval: 时间周期，为空时清理所有周期
-        start: 开始时间
-        end: 结束时间
-        clean_type: 清理类型
-        market_type: 市场类型
-        crypto_type: 加密货币类型
-        db: 数据库会话
-
-    Returns:
-        ApiResponse: 清理结果
-    """
-    # 格式化 symbol 字段，去除其中的 "/" 字符
-    formatted_symbol = symbol.replace("/", "")
-
-    # 解析时间参数
-    start_dt = None
-    end_dt = None
-
-    if start:
-        try:
-            start_dt = datetime.fromisoformat(start)
-        except ValueError:
-            try:
-                start_dt = datetime.strptime(start, "%Y-%m-%d")
-            except ValueError:
-                raise HTTPException(status_code=400, detail=f"无效的开始时间格式: {start}")
-
-    if end:
-        try:
-            end_dt = datetime.fromisoformat(end)
-        except ValueError:
-            try:
-                end_dt = datetime.strptime(end, "%Y-%m-%d")
-            except ValueError:
-                raise HTTPException(status_code=400, detail=f"无效的结束时间格式: {end}")
-
-    # 根据市场类型和加密货币类型选择相应的模型
-    KlineModel = None
-    if market_type == "crypto":
-        if crypto_type == "spot":
-            KlineModel = CryptoSpotKline
-        elif crypto_type == "future":
-            KlineModel = CryptoFutureKline
-        else:
-            raise HTTPException(status_code=400, detail=f"不支持的加密货币类型: {crypto_type}")
-    elif market_type == "stock":
-        KlineModel = StockKline
-    else:
-        raise HTTPException(status_code=400, detail=f"不支持的市场类型: {market_type}")
-
-    try:
-        # 构建基础查询
-        query = db.query(KlineModel).filter(KlineModel.symbol == formatted_symbol)
-
-        # 添加时间周期过滤
-        if interval:
-            query = query.filter(KlineModel.interval == interval)
-
-        # 添加时间范围过滤（timestamp 列为纳秒整型 BIGINT，P2-14；列必须与纳秒 int 比较）
-        if start_dt:
-            query = query.filter(KlineModel.timestamp >= datetime_to_nanoseconds(start_dt))
-        if end_dt:
-            query = query.filter(KlineModel.timestamp <= datetime_to_nanoseconds(end_dt))
-
-        # 获取清理前的记录数
-        total_before = query.count()
-
-        deleted_count = 0
-
-        if clean_type == "all":
-            # 清理所有匹配的数据
-            deleted_count = query.delete(synchronize_session=False)
-
-        elif clean_type == "duplicates":
-            # 仅清理重复数据
-            # 获取数据
-            checker = KlineHealthChecker()
-            df = checker.get_kline_data(
-                formatted_symbol,
-                interval or "1m",
-                start_dt,
-                end_dt,
-                market_type,
-                crypto_type,
-            )
-
-            if not df.empty and "timestamp" in df.columns:
-                # 找出重复的时间戳
-                duplicate_timestamps = df[df.duplicated(subset=["timestamp"], keep=False)]["timestamp"].unique()
-
-                # 删除重复记录（保留第一条）
-                for ts in duplicate_timestamps:
-                    # 获取该时间戳的所有记录
-                    records = (
-                        db.query(KlineModel)
-                        .filter(
-                            KlineModel.symbol == formatted_symbol,
-                            KlineModel.timestamp == ts,
-                        )
-                        .all()
-                    )
-
-                    if len(records) > 1:
-                        # 保留第一条，删除其他
-                        for record in records[1:]:
-                            db.delete(record)
-                            deleted_count += 1
-
-        elif clean_type == "invalid":
-            # 仅清理无效数据
-            # 获取数据
-            checker = KlineHealthChecker()
-            df = checker.get_kline_data(
-                formatted_symbol,
-                interval or "1m",
-                start_dt,
-                end_dt,
-                market_type,
-                crypto_type,
-            )
-
-            if not df.empty:
-                # 找出无效记录
-                invalid_indices = set()
-
-                # 负价格
-                negative_prices = df[(df["open"] < 0) | (df["high"] < 0) | (df["low"] < 0) | (df["close"] < 0)]
-                invalid_indices.update(negative_prices.index.tolist())
-
-                # 负成交量
-                negative_volumes = df[df["volume"] < 0]
-                invalid_indices.update(negative_volumes.index.tolist())
-
-                # 高低价异常
-                invalid_high_low = df[df["high"] < df["low"]]
-                invalid_indices.update(invalid_high_low.index.tolist())
-
-                # 删除无效记录
-                for idx in invalid_indices:
-                    if idx < len(df):
-                        row = df.iloc[idx]
-                        record = (
-                            db.query(KlineModel)
-                            .filter(
-                                KlineModel.symbol == formatted_symbol,
-                                KlineModel.timestamp == row["timestamp"],
-                            )
-                            .first()
-                        )
-                        if record:
-                            db.delete(record)
-                            deleted_count += 1
-
-        # 提交事务
-        db.commit()
-
-        return ApiResponse(
-            code=0,
-            message="数据清理完成",
-            data={
-                "symbol": formatted_symbol,
-                "interval": interval,
-                "clean_type": clean_type,
-                "start_time": start,
-                "end_time": end,
-                "total_before": total_before,
-                "deleted_count": deleted_count,
-                "market_type": market_type,
-                "crypto_type": crypto_type,
-            },
-        )
-
-    except Exception as e:
-        db.rollback()
-        logger.error(f"数据清理失败: {e}")
-        logger.exception(e)
-        raise HTTPException(status_code=500, detail=f"数据清理失败: {e!s}")
-
-
 @router.get("/features", response_model=ApiResponse)
 def get_features(
     symbol: str | None = Query(None, description="货币名称"),
@@ -651,30 +440,6 @@ def get_task_status(task_id: str):
             return ApiResponse(code=1, message=result["message"], data={"task_id": result["task_id"]})
     except Exception as e:
         logger.error(f"查询任务状态失败，任务ID: {task_id}, 错误: {e}")
-        logger.exception(e)
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@router.post("/export/crypto", response_model=ApiResponse)
-def export_crypto(request: ExportCryptoRequest):
-    """导出加密货币数据
-
-    Args:
-        request: 导出加密货币数据请求
-
-    Returns:
-        ApiResponse: 包含导出结果的响应
-    """
-    try:
-        data_service = DataService()
-        result = data_service.export_crypto_data(request)
-
-        if result["success"]:
-            return ApiResponse(code=0, message=result["message"], data=result["data"])
-        else:
-            return ApiResponse(code=1, message=result["message"], data={})
-    except Exception as e:
-        logger.error(f"导出加密货币数据失败: {e}")
         logger.exception(e)
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -846,7 +611,7 @@ def get_klines(
                     detail=f"无效的加密货币类型: {crypto_type}，可选值：{', '.join(valid_crypto_types)}",
                 )
 
-        # 时间参数预校验：非法格式立即 400（与 factory /kline_factory 的解析规则一致）
+        # 时间参数预校验：非法格式立即 400（与 parquet 服务共用同一解析器）
         for field_label, field_value in (("开始时间", start_time), ("结束时间", end_time)):
             if field_value:
                 try:

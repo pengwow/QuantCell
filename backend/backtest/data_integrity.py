@@ -18,7 +18,6 @@ from utils.parquet_utils import load_from_parquet
 
 # 获取模块日志器
 logger = get_logger(__name__, LogType.APPLICATION)
-from collector.db.models import CryptoFutureKline, CryptoSpotKline
 
 
 class DataIntegrityResult:
@@ -181,60 +180,10 @@ class DataIntegrityChecker:
         end_time: datetime,
         market_type: str,
         crypto_type: str,
-        source: str = "db",
+        source: str = "parquet",
     ) -> pd.DataFrame:
-        """获取现有数据"""
-        # parquet 口径：与回测加载同一物理文件（source 单文件）
-        if source == "parquet":
-            return self._get_existing_parquet_data(symbol, interval, start_time, end_time, crypto_type)
-        try:
-            # 确保数据库会话已初始化
-            if self.db is None:
-                logger.error("数据库会话未初始化")
-                return pd.DataFrame()
-
-            # 标准化symbol格式（去除/）
-            normalized_symbol = symbol.replace("/", "")
-
-            # 转换为纳秒整型（timestamp 列 P2-14 起为 BIGINT 纳秒整型）
-            start_timestamp = int(start_time.timestamp() * 1_000_000_000)
-            end_timestamp = int(end_time.timestamp() * 1_000_000_000)
-
-            if market_type == "crypto":
-                model = CryptoSpotKline if crypto_type == "spot" else CryptoFutureKline
-
-                query = (
-                    self.db.query(model)
-                    .filter(
-                        model.symbol == normalized_symbol,
-                        model.interval == interval,
-                        model.timestamp >= start_timestamp,
-                        model.timestamp <= end_timestamp,
-                    )
-                    .order_by(model.timestamp.asc())
-                )
-
-                records = query.all()
-
-                if records:
-                    data = {
-                        "timestamp": [int(r.timestamp) for r in records],
-                        "open": [float(r.open) for r in records],
-                        "high": [float(r.high) for r in records],
-                        "low": [float(r.low) for r in records],
-                        "close": [float(r.close) for r in records],
-                        "volume": [float(r.volume) for r in records],
-                    }
-                    return pd.DataFrame(data)
-
-            return pd.DataFrame()
-
-        except Exception as e:
-            logger.error(f"获取现有数据失败: {e}")
-            import traceback
-
-            logger.debug(f"错误详情: {traceback.format_exc()}")
-            return pd.DataFrame()
+        """获取现有数据（只有 parquet 口径；`source` 参数保留给存量调用方）。"""
+        return self._get_existing_parquet_data(symbol, interval, start_time, end_time, crypto_type)
 
     def _get_existing_parquet_data(
         self,

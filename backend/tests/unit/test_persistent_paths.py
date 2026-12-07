@@ -98,6 +98,5 @@ def test_standalone_downloader_has_no_home_dir_leak():
         assert not hasattr(StandaloneDataDownloader, bad_method), (
             f"StandaloneDataDownloader leaked dead method: {bad_method}"
         )
-    # 持久写入入口必须是我们认的那两个
+    # 唯一持久写入入口是 source parquet（DB 副本已随 SQLite K 线表退役）
     assert hasattr(downloader, "_merge_to_source_parquet")
-    assert hasattr(downloader, "_save_to_database")

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, Col, DatePicker, Divider, Form, Modal, Row, Select, Space, Tabs, Typography } from 'antd';
-import { BarChartOutlined, DeleteOutlined } from '@ant-design/icons';
+import { Alert, App, Button, Card, Col, Divider, Row, Select, Space, Tabs, Typography } from 'antd';
+import { BarChartOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
@@ -17,10 +17,10 @@ export interface QualityRequest {
 }
 
 /**
- * 数据质量 pane：6 KPI + 7 维检测结果 + 清理数据弹窗。
+ * 数据质量 pane：6 KPI + 检测结果（股票 4 项 / crypto 7 维）。
  *
- * 检测结果与清理状态都在本组件；页面壳只传 symbols（下拉选项）和
- * 「行情标的」发起的检测请求。
+ * 检测结果状态在本组件；页面壳只传 symbols（下拉选项）和「行情标的」
+ * 发起的检测请求。K 线只存 parquet，不再提供 DB 行级清理入口。
  */
 export default function QualityPane({ symbols, request }: { symbols: SymbolData[]; request: QualityRequest | null }) {
   const { t } = useTranslation();
@@ -32,18 +32,6 @@ export default function QualityPane({ symbols, request }: { symbols: SymbolData[
   const [qualityDetail, setQualityDetail] = useState<KlineQualityReport | null>(null);
   // 最近一次检测的完成时间（demo 质量概览「上次检测」）：只在真实返回后写入，不用挂载时间冒充
   const [qualityCheckedAt, setQualityCheckedAt] = useState<string>('');
-
-  // ==================== 数据清理状态 ====================
-  const [cleanForm] = Form.useForm();
-  const [cleanLoading, setCleanLoading] = useState(false);
-  const [cleanResult, setCleanResult] = useState<{
-    deleted_count?: number;
-    symbol?: string;
-    interval?: string;
-    clean_type?: string;
-    total_before?: number;
-  } | null>(null);
-  const [isCleanModalOpen, setIsCleanModalOpen] = useState(false);
 
   const runCheck = useCallback(async (symbol: string, interval: string) => {
     try {
@@ -67,40 +55,6 @@ export default function QualityPane({ symbols, request }: { symbols: SymbolData[
     }
   }, [message, t]);
 
-  // 打开数据清理弹窗
-  const handleOpenCleanModal = () => {
-    cleanForm.resetFields();
-    setCleanResult(null);
-    setIsCleanModalOpen(true);
-  };
-
-  // 执行数据清理
-  const handleCleanData = async () => {
-    try {
-      const values = await cleanForm.validateFields();
-      setCleanLoading(true);
-
-      const response = await dataApi.cleanKlineData({
-        symbol: values.symbol,
-        interval: values.interval,
-        start: values.dateRange?.[0]?.format('YYYY-MM-DD'),
-        end: values.dateRange?.[1]?.format('YYYY-MM-DD'),
-        clean_type: values.cleanType,
-        market_type: 'crypto',
-        crypto_type: 'spot',
-      });
-
-      setCleanResult(response);
-      message.success(t('dm_msg_clean_done', { n: response.deleted_count || 0 }));
-    } catch (error) {
-      message.error(t('dm_msg_clean_failed'));
-      console.error('Data cleanup failed:', error);
-    } finally {
-      setCleanLoading(false);
-    }
-  };
-
-
   // 页面壳转发来的检测请求：nonce 去重，避免 Tabs 重挂载时重复打接口
   const lastRequestRef = useRef(0);
   useEffect(() => {
@@ -108,118 +62,6 @@ export default function QualityPane({ symbols, request }: { symbols: SymbolData[
     lastRequestRef.current = request.nonce;
     void runCheck(request.symbol, request.interval);
   }, [request, runCheck]);
-  const renderCleanDataModal = () => (
-    <Modal
-      className="qc-modal"
-      title={
-        <Space>
-          <DeleteOutlined />
-          <span>{t('dm_clean_title')}</span>
-        </Space>
-      }
-      open={isCleanModalOpen}
-      onOk={handleCleanData}
-      onCancel={() => setIsCleanModalOpen(false)}
-      width={600}
-      okText={t('dm_ok_start_clean')}
-      cancelText={t('dm_cancel')}
-      confirmLoading={cleanLoading}
-      okButtonProps={{ danger: true }}
-    >
-      <Alert
-        title={t('dm_warn_title')}
-        description={t('dm_clean_warn_desc')}
-        type="warning"
-        showIcon
-        className="mb-6"
-      />
-      <Form
-        form={cleanForm}
-        layout="vertical"
-        className="qc-form"
-      >
-        <Form.Item
-          name="symbol"
-          label={t('dm_col_symbol')}
-          rules={[{ required: true, message: t('dm_msg_select_symbol') }]}
-        >
-          <Select
-            showSearch
-            placeholder={t('dm_ph_select_symbol')}
-            options={symbols.map(s => ({ value: s.symbol, label: s.symbol }))}
-            filterOption={(input, option) =>
-              (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-            }
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="interval"
-          label={t('dm_col_interval')}
-        >
-          <Select
-            allowClear
-            placeholder={t('dm_ph_interval_all')}
-            options={[
-              { value: '1m', label: t('dm_iv_1m') },
-              { value: '5m', label: t('dm_iv_5m') },
-              { value: '15m', label: t('dm_iv_15m') },
-              { value: '1h', label: t('dm_iv_1h') },
-              { value: '4h', label: t('dm_iv_4h') },
-              { value: '1d', label: t('dm_iv_1d') },
-            ]}
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="dateRange"
-          label={t('dm_form_date_range')}
-        >
-          <DatePicker.RangePicker
-            className="w-full"
-            placeholder={[t('dm_ph_start_date'), t('dm_ph_end_date')]}
-          />
-        </Form.Item>
-
-        <Form.Item
-          name="cleanType"
-          label={t('dm_clean_type')}
-          initialValue="all"
-          rules={[{ required: true, message: t('dm_msg_select_clean_type') }]}
-        >
-          <Select
-            placeholder={t('dm_ph_clean_type')}
-            options={[
-              { value: 'all', label: t('dm_clean_type_all') },
-              { value: 'duplicates', label: t('dm_clean_type_dup') },
-              { value: 'invalid', label: t('dm_clean_type_invalid') },
-            ]}
-          />
-        </Form.Item>
-      </Form>
-
-      {cleanResult && (
-        <>
-          <Divider style={{ margin: 'var(--spacing-qc-6) 0' }} />
-          <Alert
-            title={t('dm_result_title')}
-            description={
-              <Space orientation="vertical">
-                <Text>{t('dm_result_symbol', { symbol: cleanResult.symbol })}</Text>
-                <Text>{t('dm_result_interval', { interval: cleanResult.interval || t('dm_all') })}</Text>
-                <Text>{t('dm_result_type', { type: cleanResult.clean_type })}</Text>
-                <Text>{t('dm_result_before', { n: cleanResult.total_before })}</Text>
-                <Text strong style={{ color: 'var(--qc-error)' }}>{t('dm_result_deleted', { n: cleanResult.deleted_count })}</Text>
-              </Space>
-            }
-            type="success"
-            showIcon
-          />
-        </>
-      )}
-    </Modal>
-  );
-
   const kpiQualityCount = (q: 'good' | 'warning' | 'none' | 'unknown') =>
     symbols.filter((s) => s.dataQuality === q).length;
   // 渲染数据质量
@@ -314,15 +156,6 @@ export default function QualityPane({ symbols, request }: { symbols: SymbolData[
                   { value: '1d', label: t('dm_iv_1d') },
                 ]}
               />
-              <Button
-                danger
-                type="text"
-                size="small"
-                icon={<DeleteOutlined />}
-                onClick={handleOpenCleanModal}
-              >
-                {t('dm_clean_title')}
-              </Button>
             </Space>
           }
         >
@@ -746,10 +579,5 @@ export default function QualityPane({ symbols, request }: { symbols: SymbolData[
   );
 
 
-  return (
-    <>
-      {renderQuality()}
-      {renderCleanDataModal()}
-    </>
-  );
+  return renderQuality();
 }

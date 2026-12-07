@@ -9,10 +9,8 @@ from enum import Enum
 from typing import Any
 
 import psutil
-from sqlalchemy import func, select
 
-from collector.db.database import SessionLocal
-from collector.db.models import CryptoFutureKline, CryptoSpotKline
+from collector.services.kline_storage_stats import get_kline_storage_stats
 from config.settings import get_settings
 from credentials.service import CredentialsService
 from exchange.connection import create_exchange_instance
@@ -454,42 +452,16 @@ class SystemService:
             return self._data_source_cache[1]
 
         try:
-            with SessionLocal() as db:
-                tables = []
-                for model in (CryptoSpotKline, CryptoFutureKline):
-                    count, latest, symbols = db.execute(
-                        select(
-                            func.count(model.id),
-                            func.max(model.timestamp),
-                            func.count(func.distinct(model.symbol)),
-                        )
-                    ).one()
-                    tables.append(
-                        {
-                            "table": model.__tablename__,
-                            "bar_count": int(count or 0),
-                            "symbols": int(symbols or 0),
-                            "latest_ts": int(latest) if latest is not None else None,
-                        }
-                    )
+            result = get_kline_storage_stats()
         except Exception as e:
-            logger.warning(f"读取本地 K 线库读数失败: {e}")
-            result: dict[str, Any] = {
+            logger.warning(f"读取本地 K 线 parquet 读数失败: {e}")
+            result = {
                 "bar_count": None,
                 "symbols": None,
                 "latest_at": None,
                 "tables": [],
                 "timestamp": datetime.now().isoformat(),
                 "error": str(e),
-            }
-        else:
-            latest_ns = max((t["latest_ts"] for t in tables if t["latest_ts"]), default=None)
-            result = {
-                "bar_count": sum(t["bar_count"] for t in tables),
-                "symbols": sum(t["symbols"] for t in tables),
-                "latest_at": datetime.fromtimestamp(latest_ns / 1e9).isoformat() if latest_ns else None,
-                "tables": tables,
-                "timestamp": datetime.now().isoformat(),
             }
 
         self._data_source_cache = (now, result)

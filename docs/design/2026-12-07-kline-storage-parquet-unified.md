@@ -13,20 +13,21 @@
   futures/{venue}/klines/{interval}/{contract}.parquet    # 规划
 ```
 
-## 现存 SQLite K 线表盘点（迁移前）
+## SQLite K 线表盘点（已全部退役）
 
-| 表 | 迁移前行数 | 写入方 | 读方 | 判定 |
+| 表 | 退役前行数 | 历史写入方 | 历史读方 | 现状 |
 |---|---|---|---|---|
-| `cn_a_daily_klines` | 7 | `market/cn_a/akshare_provider.save_daily_bars` | stock 质量 / 归档 / A 股回测 | 本轮已切 parquet，表只作迁移源 |
-| `crypto_spot_klines` | 53,786 | `realtime/kline_persistence.py`（WS 完结 bar）+ `kline_factory._fetch_from_ccxt`（`/data/klines` 缓存未命中回写） | `GET /data/klines`（行情图表 / 回放页） | 历史遗留，见下节 |
-| `crypto_future_klines` | 0 | 同上（实际只写 spot 模型） | 同上 | 遗留 |
-| `stock_klines` | 0 | 旧 `StockKlineFetcher` | 旧 fetcher | 遗留 |
+| `cn_a_daily_klines` | 7 | `market/cn_a/akshare_provider.save_daily_bars` | stock 质量 / 归档 / A 股回测 | 已迁 `stock/XSHG/klines/1d/600519.parquet`，表已 DROP |
+| `crypto_spot_klines` | 53,786 | `realtime/kline_persistence.py`（WS 完结 bar）+ `kline_factory._fetch_from_ccxt`（`/data/klines` 缓存未命中回写） | `GET /data/klines`（行情图表 / 回放页） | 25,819 个不重复时间点并入 parquet，其余为已有行；表已 DROP |
+| `crypto_future_klines` | 0 | 同上（实际只写 spot 模型） | 同上 | 表已 DROP |
+| `stock_klines` | 0 | 旧 `StockKlineFetcher` | 旧 fetcher | 表已 DROP |
 
 注意：加密**采集**（数据管理 → 数据采集）从来只写 parquet（`exchange/binance/downloader.py`
 → `data/source/crypto/...`），DB 里那 5 万多行是「行情浏览缓存 / 实时 WS 持久化」的产物，
-不是采集存储。
+不是采集存储。缓存行存在 ms/us 混单位，迁移脚本按行量级归一为 ns，再以「已有 parquet
+优先、DB 只补缺口」合并，不覆盖 parquet 中更完整的数据。
 
-## A 股 parquet 约定（本轮实现）
+## A 股 parquet 约定
 
 - 路径：`stock/{venue}/klines/1d/{code}.parquet`；`venue ∈ XSHG/XSHE`，`code` 为 6 位代码。
   与「数据管理」页展示的归档路径一致。
@@ -43,23 +44,33 @@
 
 | 功能 | 入口 | 实现 |
 |---|---|---|
+| 行情图表 / 回放 | `GET /data/klines` | `kline_parquet_service`：crypto 走 `ParquetDataProvider`，stock 走 `parquet_store`；futures 返回「尚未接入」 |
+| 指标提醒取 K 线 | `indicators/alerts.py` | ccxt 实时拉取（`live_klines`），不落盘 |
 | 股票归档浏览 | `/data/archive/{symbols,data,meta}?asset_class=stock` | `stock_archive_service` → `parquet_store` |
 | 股票水位 / 存储用量 | `/data/archive/watermark?asset_class=stock` | `parquet_store.get_storage()`（真实文件字节） |
 | 股票质量 | `/data/quality/kline?market_type=stock` | `stock_quality_service` 读 parquet |
+| 首页「行情数据源」 | `GET /system/metrics` | `kline_storage_stats` 扫 parquet footer（crypto spot/future + stock） |
 | A 股回测 | `market/cn_a/data.py` | 读 parquet + `MarketDataDataset` 区间校验 |
+| 回测数据完整性 | `backtest/data_integrity.py` | 只读 source parquet，DB 分支已删 |
 
-## 迁移
+## 迁移（一次性，已执行）
 
-`python -m collector.scripts.migrate_cn_a_klines_to_parquet [--dry-run]`：
-读 `cn_a_daily_klines` → 按标的写 parquet，幂等（新增 0 行表示已迁过）。
-迁移后旧表不再被读写，可在确认无回滚需求后 DROP（不随本轮自动删）。
+`python -m collector.scripts.migrate_legacy_klines_and_drop [--dry-run]`：
 
-## 未完成：加密遗留 DB 缓存
+1. 逐表读遗留行，crypto 时间戳按行量级归一为 ns；
+2. 已有 parquet 优先、DB 只补缺失时间点；`cn_a_daily_klines` 按 instrument 合并；
+3. 回读校验每个 DB 时间点都已在 parquet，校验不过则中止、不删表；
+4. 校验通过后 DROP 四张旧表。
 
-`/data/klines`（图表 / 回放）仍读 `crypto_spot_klines`，且 `kline_factory` 未命中时会回写。
-它不参与数据采集，但与「K 线只有 parquet」冲突，后续单独一轮处理：
+旧 `migrate_cn_a_klines_to_parquet.py` 已删除（职责并入上面的脚本）。执行前备份
+`backend/data/quantcell_sqlite.db`；脚本不会删除数据库文件。
 
-1. `/data/klines` 改读 parquet（`ParquetDataProvider`），图表 / 回放只读已下载数据；
-2. 实时 WS 完结 bar 的持久化改为 parquet 追加（或明确「实时不落盘、由采集补齐」）；
-3. 停写后删除 `kline_persistence` 的 DB 分支与三张旧表（`crypto_spot_klines`、
-   `crypto_future_klines`、`stock_klines`），迁移脚本不搬这批缓存（存在 ms/us 混单位脏行）。
+## 已退役的 DB 写读链路
+
+- 写：`realtime/kline_persistence.py`（删除）、`kline_factory._save_to_database`（删除）、
+  `standalone_downloader._save_to_database`（删除）。
+- 读：`/data/clean`（行级清理弹窗一并删除）、`POST /data/export/crypto`、
+  `KlineHealthChecker`、`kline_factory` 的 DB fetcher、`data_service.get_kline_data` /
+  `ExportData`、`system_service` 的 K 线表统计。
+- 模型：`CryptoSpotKline` / `CryptoFutureKline` / `StockKline` / `CnADailyKline` 及对应
+  迁移函数全部删除；新库 `create_all` 不会再建这些表。

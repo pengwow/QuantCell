@@ -1,7 +1,7 @@
-"""A 股市场数据模型（instrument_specs / cn_a_daily_klines / market_data_datasets）测试。
+"""A 股市场数据模型（instrument_specs / market_data_datasets）测试。
 
-覆盖 AC-1/AC-2/AC-8：规格注册与重复拒绝、日线行幂等唯一约束（同 raw 不同
-venue/source 不互相覆盖）、数据集绑定元数据可追溯。
+覆盖 AC-1/AC-2/AC-8：规格注册与重复拒绝、数据集绑定元数据可追溯。
+日线行情已改 parquet 存储，不再有 ORM 表。
 """
 
 from decimal import Decimal
@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 import strategy.models
 import worker.models
 from collector.db.database import Base, _import_all_models
-from collector.db.models import CnADailyKline, InstrumentSpecRecord, MarketDataDataset
+from collector.db.models import InstrumentSpecRecord, MarketDataDataset
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def _spec(**overrides):
 
 def test_models_are_registered_in_metadata() -> None:
     _import_all_models()
-    for table_name in ("instrument_specs", "cn_a_daily_klines", "market_data_datasets"):
+    for table_name in ("instrument_specs", "market_data_datasets"):
         assert table_name in Base.metadata.tables, f"{table_name} 未注册到 metadata"
 
 
@@ -77,44 +77,6 @@ def test_same_raw_different_venue_specs_coexist(db_session) -> None:
     db_session.add(_spec(instrument_id="600000.XSHE", venue="XSHE"))
     db_session.commit()
     assert len(db_session.scalars(select(InstrumentSpecRecord)).all()) == 2
-
-
-def _kline(**overrides):
-    base = dict(
-        instrument_id="600000.XSHG",
-        venue="XSHG",
-        raw_symbol="600000",
-        source="akshare_tx",
-        timestamp=1764528000000000000,  # 2025-12-01 北京时间（纳秒，仅作样例锚点）
-        open=Decimal("11.41"),
-        high=Decimal("11.55"),
-        low=Decimal("11.37"),
-        close=Decimal("11.54"),
-        volume=Decimal(68000200),
-        amount=Decimal(779356800),
-    )
-    base.update(overrides)
-    return CnADailyKline(**base)
-
-
-def test_kline_duplicate_same_source_timestamp_rejected(db_session) -> None:
-    db_session.add(_kline())
-    db_session.commit()
-    db_session.add(_kline())  # 完全重复：幂等约束必须拒绝
-    with pytest.raises(IntegrityError):
-        db_session.commit()
-
-
-def test_kline_same_raw_different_venue_or_source_coexist(db_session) -> None:
-    # 同 raw 同时间戳：不同 venue / 不同 source 的数据不得互相覆盖
-    db_session.add(_kline())
-    db_session.add(_kline(venue="XSHE", instrument_id="600000.XSHE"))
-    db_session.add(_kline(source="akshare_em"))
-    db_session.commit()
-    rows = db_session.scalars(select(CnADailyKline)).all()
-    assert len(rows) == 3
-    # 旧 stock_klines 表不在本约束内，也不会被自动绑定
-    assert "stock_klines" not in {r.__tablename__ for r in rows}
 
 
 def _dataset(**overrides):

@@ -565,27 +565,4 @@ export const dataApi = {
   getTaskDetails: (taskId: string): Promise<{ details?: TaskDetailItem[] }> => {
     return apiRequest.get(`/data/tasks/${taskId}/details`);
   },
-
-  /**
-   * 清理K线数据
-   * @param params 清理参数，包括symbol、interval、start、end、clean_type等
-   * @returns 清理结果
-   */
-  cleanKlineData: (params: {
-    symbol: string;
-    interval?: string;
-    start?: string;
-    end?: string;
-    clean_type?: 'all' | 'duplicates' | 'invalid';
-    market_type?: string;
-    crypto_type?: string;
-  }): Promise<{
-    deleted_count?: number;
-    symbol?: string;
-    interval?: string;
-    clean_type?: string;
-    total_before?: number;
-  }> => {
-    return apiRequest.post<{ deleted_count?: number }>('/data/clean', undefined, { params });
-  },
 };

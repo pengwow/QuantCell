@@ -293,28 +293,21 @@ def fetch_market_data(
     """
     try:
         if data_type == "kline":
-            from collector.db.database import SessionLocal, init_database_config
-            from collector.services.kline_factory import KlineDataFactory
+            from collector.services.kline_parquet_service import get_kline_data
 
-            init_database_config()
             crypto_type = "spot" if market_type == "spot" else "future"
-            fetcher = KlineDataFactory.create_fetcher("crypto", crypto_type)
-            db = SessionLocal()
-            try:
-                result = fetcher.fetch_kline_data(db, symbol, interval, limit=limit)
-                kline_data = result.get("kline_data", [])[-limit:]
-                return json.dumps(
-                    {
-                        "success": True,
-                        "symbol": symbol,
-                        "interval": interval,
-                        "count": len(kline_data),
-                        "klines": kline_data,
-                    },
-                    ensure_ascii=False,
-                )
-            finally:
-                db.close()
+            result = get_kline_data(symbol, interval, market_type="crypto", crypto_type=crypto_type, limit=limit)
+            kline_data = result.get("kline_data", [])[-limit:]
+            return json.dumps(
+                {
+                    "success": True,
+                    "symbol": symbol,
+                    "interval": interval,
+                    "count": len(kline_data),
+                    "klines": kline_data,
+                },
+                ensure_ascii=False,
+            )
 
         elif data_type == "24h_ticker":
             from ccxt import binance as binance_exchange

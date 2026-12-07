@@ -1,5 +1,5 @@
 # 数据服务模块
-# 整合数据下载、导出、加密货币对同步、K线数据管理等功能。
+# 整合数据下载、加密货币对同步、K线任务管理等功能。
 # 支持 Parquet 格式本地存储，提供更高的压缩率和查询性能。
 
 import asyncio
@@ -12,9 +12,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-import pandas as pd
-from sqlalchemy import and_
-
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -26,16 +23,13 @@ from utils.timestamp_utils import convert_to_datetime
 from ..db import crud
 from ..db.database import SessionLocal, init_database_config
 from ..db.instrument_catalog import is_dated_future
-from ..db.models import CryptoFutureKline, CryptoInstrument, CryptoSpotKline, StockKline
+from ..db.models import CryptoInstrument
 from ..utils.task_manager import task_manager
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-    from ..schemas.data import (
-        DownloadCryptoRequest,
-        ExportCryptoRequest,
-    )
+    from ..schemas.data import DownloadCryptoRequest
 
 # 基础源数据目录：开发态=backend/data/source；桌面(QUANTCELL_DATA_DIR)=<data>/data/source
 from utils.paths import get_persistent_dir
@@ -192,115 +186,6 @@ class GetData:
             logger.error(f"数据下载失败: {e}")
             logger.exception(e)
             raise
-
-
-class ExportData:
-    """数据导出工具类
-
-    提供从数据库导出K线数据到CSV文件的功能。
-    """
-
-    # candle_type -> K线数据模型映射（与数据库建表一一对应）
-    _KLINE_MODELS = {
-        "spot": CryptoSpotKline,
-        "future": CryptoFutureKline,
-        "stock": StockKline,
-    }
-
-    def __init__(self, db=None):
-        # 支持外部注入会话便于测试；未注入时自建会话并确保数据库配置已初始化
-        # 用标志记录会话所有权，finally 里据此决定是否关闭（外部会话由调用方管理）
-        self._owns_session = db is None
-        if self._owns_session:
-            init_database_config()
-            self.db = SessionLocal()
-        else:
-            self.db = db
-
-    def export_kline_data(
-        self,
-        symbols,
-        interval="1d",
-        start=None,
-        end=None,
-        exchange="binance",
-        candle_type="spot",
-        save_dir=None,
-        max_workers=1,
-        auto_download=True,
-    ):
-        # ponytail: max_workers/auto_download 暂未实现（串行导出、缺失数据只记录不补抓），
-        # 数据量上来后再引入线程池或触发下载任务
-        model = self._KLINE_MODELS.get(candle_type)
-        if model is None:
-            raise ValueError(f"不支持的candle_type: {candle_type}，可选: {list(self._KLINE_MODELS)}")
-
-        export_dir = Path(save_dir) if save_dir else SOURCE_DATA_DIR / "export"
-        export_dir.mkdir(parents=True, exist_ok=True)
-
-        result = {"success": True, "exported_files": [], "missing_ranges": {}}
-
-        try:
-            logger.info(f"开始导出K线数据: 交易对={symbols}, 区间={start}至{end}, 周期={interval}")
-
-            for symbol in symbols:
-                # 数据库中 symbol 存在带斜杠与不带斜杠两种写法，两种格式都兼容
-                raw_symbol = symbol.replace("/", "")
-                klines = (
-                    self.db.query(model)
-                    .filter(and_(model.symbol.in_([symbol, raw_symbol]), model.interval == interval))
-                    .all()
-                )
-
-                df = pd.DataFrame(
-                    [
-                        {
-                            "timestamp": k.timestamp,
-                            "open": float(k.open),
-                            "high": float(k.high),
-                            "low": float(k.low),
-                            "close": float(k.close),
-                            "volume": float(k.volume),
-                        }
-                        for k in klines
-                    ]
-                )
-
-                if df.empty:
-                    result["missing_ranges"][symbol] = [{"error": "数据库中无该品种数据"}]
-                    continue
-
-                # timestamp 为纳秒整型存储（P2-14 BIGINT，自动精度检测兼容历史精度），
-                # 统一转 datetime 后再按时间范围过滤与排序
-                df["dt"] = convert_to_datetime(df["timestamp"])
-                df.sort_values("dt", inplace=True)
-
-                if start:
-                    # 库内时间戳统一视作 UTC，与 convert_to_datetime 的 UTC 输出对齐
-                    df = df[df["dt"] >= pd.Timestamp(start, tz="UTC")]
-                if end:
-                    df = df[df["dt"] <= pd.Timestamp(end, tz="UTC")]
-
-                if df.empty:
-                    result["missing_ranges"][symbol] = [{"error": "指定时间范围内无数据"}]
-                    continue
-
-                export_path = export_dir / f"{raw_symbol}_{interval}.csv"
-                df.drop(columns="dt").to_csv(export_path, index=False)
-                result["exported_files"].append(str(export_path))
-                logger.info(f"已导出 {symbol} {interval}: {len(df)} 条 -> {export_path}")
-
-        except Exception as e:
-            logger.error(f"导出失败: {e}")
-            logger.exception(e)
-            result["success"] = False
-            result["missing_ranges"] = {symbol: [{"error": str(e)}] for symbol in symbols}
-        finally:
-            # 仅关闭自建会话，外部注入的会话由调用方管理
-            if self._owns_session:
-                self.db.close()
-
-        return result
 
 
 def sync_crypto_symbols(
@@ -995,74 +880,6 @@ class DataService:
 
         return {"success": True, "message": "查询任务列表成功", "result": result}
 
-    def get_kline_data(
-        self,
-        symbol: str,
-        interval: str,
-        market_type: str = "crypto",
-        crypto_type: str | None = "spot",
-        start_time: str | int | None = None,
-        end_time: str | int | None = None,
-        limit: int | None = 5000,
-        order: str = "desc",
-    ) -> dict[str, Any]:
-        """获取K线数据
-
-        从数据库中查询指定交易对和周期的K线数据，支持不同市场类型
-
-        Args:
-            symbol: 交易商标识
-            interval: 时间周期
-            market_type: 市场类型，可选值：stock（股票）、futures（期货）、crypto（加密货币），默认crypto
-            crypto_type: 加密货币类型，当market_type为crypto时必填，可选值：spot（现货）、future（合约），默认spot
-            start_time: 开始时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
-            end_time: 结束时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
-            limit: 返回数量限制，默认5000条
-            order: 取数方向，asc=窗口内从最早端取（行情回放分块用），desc=从最新端取（默认）
-
-        Returns:
-            Dict[str, Any]: 包含K线数据的字典
-        """
-        if self.db is None:
-            msg = "数据库会话未初始化"
-            raise ValueError(msg)
-
-        logger.info(
-            f"查询K线数据: symbol={symbol}, interval={interval}, market_type={market_type}, crypto_type={crypto_type}, start_time={start_time}, end_time={end_time}, limit={limit}, order={order}"
-        )
-
-        # 导入K线数据工厂
-        from .kline_factory import KlineDataFactory
-
-        try:
-            # 创建对应的K线数据获取器
-            fetcher = KlineDataFactory.create_fetcher(market_type, crypto_type)
-
-            # 使用获取器获取K线数据
-            result = fetcher.fetch_kline_data(
-                db=self.db,
-                symbol=symbol,
-                interval=interval,
-                start_time=start_time,
-                end_time=end_time,
-                limit=limit,
-                order=order,
-            )
-
-            logger.info(
-                f"查询K线数据成功: symbol={symbol}, interval={interval}, count={len(result.get('kline_data', []))}"
-            )
-
-            return result
-        except Exception as e:
-            logger.error(f"查询K线数据失败: {e}")
-            logger.exception(e)
-            return {
-                "success": False,
-                "message": f"查询K线数据失败: {e!s}",
-                "kline_data": [],
-            }
-
     def get_product_list(
         self,
         market_type: str = "crypto",
@@ -1335,46 +1152,6 @@ class DataService:
             interval="",
             detail=False,
         )
-
-    def export_crypto_data(self, request: ExportCryptoRequest) -> dict[str, Any]:
-        """导出加密货币数据
-
-        Args:
-            request: 导出加密货币数据请求
-
-        Returns:
-            Dict[str, Any]: 包含导出结果的数据
-        """
-        logger.info(f"开始导出加密货币数据，请求参数: {request.model_dump()}")
-
-        try:
-            # 实例化导出工具（复用当前服务的数据库会话）
-            export_data = ExportData(db=self.db)
-
-            # 执行导出
-            result = export_data.export_kline_data(
-                symbols=request.symbols,
-                interval=request.interval,
-                start=request.start,
-                end=request.end,
-                exchange=request.exchange,
-                candle_type=request.candle_type,
-                save_dir=request.save_dir,
-                max_workers=request.max_workers,
-                auto_download=request.auto_download,
-            )
-
-            logger.info(f"加密货币数据导出完成，结果: {result}")
-            return {"success": True, "message": "加密货币数据导出成功", "data": result}
-        except Exception as e:
-            logger.error(f"导出加密货币数据失败: {e}")
-            logger.exception(e)
-            return {
-                "success": False,
-                "message": f"导出加密货币数据失败: {e!s}",
-                "data": {},
-            }
-
 
 class CryptoInstrumentService:
     """加密货币对同步服务类

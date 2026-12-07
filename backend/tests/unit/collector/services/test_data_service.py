@@ -6,8 +6,8 @@
   锁冲突重试、失败返回结构
 - DataService: get_features / get_symbol_features / create_download_task /
   get_task_status / fetch_symbols_from_exchange / get_crypto_symbols /
-  get_all_tasks / get_kline_data / get_product_list / async_download_crypto /
-  _async_download_kline / _async_download_other / export_crypto_data
+  get_all_tasks / get_product_list / async_download_crypto /
+  _async_download_kline / _async_download_other
 - CryptoInstrumentService: sync_symbols / sync_all_exchanges 委托
 """
 
@@ -25,7 +25,6 @@ import worker.models
 from collector.services.data_service import (
     CryptoInstrumentService,
     DataService,
-    ExportData,
     GetData,
     sync_crypto_symbols,
 )
@@ -270,22 +269,6 @@ class TestSyncCryptoInstruments:
         assert "network down" in result["message"]
 
 
-# =================== ExportData (会话边界) ===================
-
-
-class TestExportData:
-    def test_export_accepts_injected_session(self):
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.all.return_value = []
-        exporter = ExportData(db=mock_db)
-        result = exporter.export_kline_data(["BTCUSDT"], candle_type="spot", save_dir="/tmp")
-
-        assert result["success"] is True
-        assert "BTCUSDT" in result["missing_ranges"]
-        # 外部注入的会话不应被关闭
-        mock_db.close.assert_not_called()
-
-
 # =================== DataService ===================
 
 
@@ -358,6 +341,7 @@ class TestDataService:
             save_dir=None,
             data_type=req.data_type,
             market=req.market,
+            asset_class=req.asset_class,
         )
 
     def test_get_task_status_found(self):
@@ -523,25 +507,6 @@ class TestDataService:
         assert kwargs["start_time"] is None
         assert kwargs["end_time"] is not None
 
-    def test_get_kline_data(self):
-        svc = DataService(db=MagicMock())
-        with patch("collector.services.kline_factory.KlineDataFactory") as mock_factory:
-            mock_fetcher = mock_factory.create_fetcher.return_value
-            mock_fetcher.fetch_kline_data.return_value = {"success": True, "kline_data": [1]}
-            result = svc.get_kline_data("BTCUSDT", "1d")
-
-        assert result["success"] is True
-        mock_factory.create_fetcher.assert_called_once_with("crypto", "spot")
-
-    def test_get_kline_data_fetcher_error(self):
-        svc = DataService(db=MagicMock())
-        with patch("collector.services.kline_factory.KlineDataFactory") as mock_factory:
-            mock_factory.create_fetcher.side_effect = RuntimeError("bad fetcher")
-            result = svc.get_kline_data("BTCUSDT", "1d")
-
-        assert result["success"] is False
-        assert result["kline_data"] == []
-
     def test_get_product_list(self):
         svc = DataService(db=MagicMock())
         with patch("collector.services.product_factory.ProductListFactory") as mock_factory:
@@ -657,41 +622,6 @@ class TestDataService:
         assert kwargs["data_type"] == "fundingRate"
         assert kwargs["market"] == "um"
         assert kwargs["symbols"] == ["BTCUSDT"]
-
-    def test_export_crypto_data_success(self):
-        svc = DataService(db=MagicMock())
-        req = MagicMock()
-        req.model_dump.return_value = {}
-        req.symbols = ["BTCUSDT"]
-        req.interval = "1d"
-        req.start = None
-        req.end = None
-        req.exchange = "binance"
-        req.candle_type = "spot"
-        req.save_dir = None
-        req.max_workers = 1
-        req.auto_download = True
-        with patch("collector.services.data_service.ExportData") as mock_export:
-            mock_export.return_value.export_kline_data.return_value = {
-                "success": True,
-                "exported_files": [],
-            }
-            result = svc.export_crypto_data(req)
-
-        assert result["success"] is True
-        mock_export.return_value.export_kline_data.assert_called_once()
-
-    def test_export_crypto_data_failure(self):
-        svc = DataService(db=MagicMock())
-        req = MagicMock()
-        req.model_dump.return_value = {}
-        with patch("collector.services.data_service.ExportData") as mock_export:
-            mock_export.return_value.export_kline_data.side_effect = RuntimeError("disk full")
-            result = svc.export_crypto_data(req)
-
-        assert result["success"] is False
-        assert "disk full" in result["message"]
-
 
 # =================== CryptoInstrumentService ===================
 

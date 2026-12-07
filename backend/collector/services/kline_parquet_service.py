@@ -41,7 +41,7 @@ def _to_ns_series(values: pd.Series) -> pd.Series:
 def _parse_bound_ns(value: str | int | None) -> int | None:
     if value is None or value == "":
         return None
-    from collector.services.kline_factory import parse_kline_time_bound_ns
+    from utils.timestamp_utils import parse_kline_time_bound_ns
 
     return int(parse_kline_time_bound_ns(value, "时间"))
 
