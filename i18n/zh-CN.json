@@ -4240,7 +4240,7 @@
   "dm_storage_report_hint": "按数据类型统计本地归档 parquet 占用；只统计已接入的资产类别。",
   "dm_storage_total": "合计",
   "dm_storage_report_empty": "本地还没有归档 parquet：先采集一批数据。",
-  "dm_storage_report_footnote": "数据来源 GET /data/archive/watermark 的 storage 段；股票 / 期货归档接入前不出现在报告里。",
+  "dm_storage_report_footnote": "合计只统计 parquet 归档体积；股票 K 线存 SQLite（cn_a_daily_klines），不计入合计，期货归档未接入。",
   "dm_storage_report_failed": "存储报告加载失败",
   "dm_rule_window": "采集窗口",
   "dm_rule_watermark": "增量水位",
@@ -4312,5 +4312,6 @@
   "dm_stock_archive_no_symbols": "还没有已采集的 A 股日线，先去「数据采集」跑一次。",
   "dm_msg_query_archive_failed": "查询归档数据失败",
   "dm_asset_wm_stock_footnote": "K 线存 SQLite（cn_a_daily_klines），parquet 归档根（stock/{venue}/klines）未接，不统计磁盘占用；复权因子 / 公司行动 / 财务快照仍在规划。",
-  "dm_asset_wm_stock_empty": "还没有已采集的 A 股日线。"
+  "dm_asset_wm_stock_empty": "还没有已采集的 A 股日线。",
+  "dm_storage_sqlite_hint": "股票 K 线存 SQLite（cn_a_daily_klines），未按 parquet 字节统计"
 }

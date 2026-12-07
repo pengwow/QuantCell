@@ -60,7 +60,7 @@ export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetCla
                 </div>
                 <div className="qc-kpi-num">{wm.total_rows.toLocaleString()}</div>
                 <div className="qc-kpi-sub">
-                  {wm.symbol_count} {t('dm_kpi_symbols_unit')}
+                  {wm.symbol_count} {t('dm_col_symbol')}
                   {wm.earliest_date && wm.latest_date ? ` · ${wm.earliest_date} ~ ${wm.latest_date}` : ''}
                 </div>
               </div>

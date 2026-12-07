@@ -4240,7 +4240,7 @@
   "dm_storage_report_hint": "Local parquet usage by data kind; only asset classes that are wired in are counted.",
   "dm_storage_total": "Total",
   "dm_storage_report_empty": "No local parquet yet — collect some data first.",
-  "dm_storage_report_footnote": "Source: the storage section of GET /data/archive/watermark. Stock and futures archives are not listed until they land.",
+  "dm_storage_report_footnote": "The total counts parquet archives only; stock bars live in SQLite (cn_a_daily_klines) and are excluded. Futures archives are not wired.",
   "dm_storage_report_failed": "Failed to load the storage report",
   "dm_rule_window": "Collection window",
   "dm_rule_watermark": "Incremental watermark",
@@ -4312,5 +4312,6 @@
   "dm_stock_archive_no_symbols": "No collected A-share daily bars yet — run a daily collection first.",
   "dm_msg_query_archive_failed": "Archive query failed",
   "dm_asset_wm_stock_footnote": "Bars live in SQLite (cn_a_daily_klines); the parquet archive root (stock/{venue}/klines) is not wired, so disk usage is not counted. Adjustment factors, corporate actions and fundamentals remain planned.",
-  "dm_asset_wm_stock_empty": "No collected A-share daily bars yet."
+  "dm_asset_wm_stock_empty": "No collected A-share daily bars yet.",
+  "dm_storage_sqlite_hint": "Stock bars live in SQLite (cn_a_daily_klines); parquet bytes are not counted."
 }
