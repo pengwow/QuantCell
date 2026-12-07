@@ -4301,5 +4301,7 @@
   "dm_stock_quality_empty": "该标的暂无日线数据，先到「数据采集」跑一次日线采集。",
   "dm_stock_quality_missing_dates": "缺失交易日",
   "dm_stock_quality_abnormal": "异常涨跌 / 量",
-  "dm_stock_quality_failed": "质量检查失败"
+  "dm_stock_quality_failed": "质量检查失败",
+  "dm_stock_quality_checks_sub": "另 1 项未评分",
+  "dm_stock_quality_range_sub": "交易日 · 市场时区"
 }

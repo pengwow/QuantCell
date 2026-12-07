@@ -4301,5 +4301,7 @@
   "dm_stock_quality_empty": "No daily bars for this instrument yet — run a daily collection on the Collection tab first.",
   "dm_stock_quality_missing_dates": "Missing days",
   "dm_stock_quality_abnormal": "Abnormal price / volume",
-  "dm_stock_quality_failed": "Quality check failed"
+  "dm_stock_quality_failed": "Quality check failed",
+  "dm_stock_quality_checks_sub": "1 check not scored",
+  "dm_stock_quality_range_sub": "Trading days · market tz"
 }

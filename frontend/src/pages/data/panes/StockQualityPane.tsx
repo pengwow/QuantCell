@@ -80,7 +80,6 @@ export default function StockQualityPane() {
       // axios 拦截器把 FastAPI 的 detail 包进 ApiError.message
       const detail = err instanceof Error ? err.message : '';
       setError(detail || t('dm_stock_quality_failed'));
-      console.error('Stock quality check failed:', err);
     } finally {
       setLoading(false);
     }
@@ -194,7 +193,7 @@ export default function StockQualityPane() {
                   <div className="qc-kpi-num">
                     {report.summary?.checks_passed ?? 0}/{report.summary?.checks_total ?? 0}
                   </div>
-                  <div className="qc-kpi-sub">{t('dm_stock_quality_skipped')}</div>
+                  <div className="qc-kpi-sub">{t('dm_stock_quality_checks_sub')}</div>
                 </div>
               </Col>
               <Col xs={12} md={6}>
@@ -210,7 +209,7 @@ export default function StockQualityPane() {
                   <div className="qc-kpi-num" style={{ fontSize: 14 }}>
                     {report.time_range?.start ?? '—'} ~ {report.time_range?.end ?? '—'}
                   </div>
-                  <div className="qc-kpi-sub">{t('dm_last_check')} {dayjs().format('MM-DD HH:mm')}</div>
+                  <div className="qc-kpi-sub">{t('dm_stock_quality_range_sub')}</div>
                 </div>
               </Col>
             </Row>
