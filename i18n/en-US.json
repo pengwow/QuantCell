@@ -4303,5 +4303,14 @@
   "dm_stock_quality_abnormal": "Abnormal price / volume",
   "dm_stock_quality_failed": "Quality check failed",
   "dm_stock_quality_checks_sub": "1 check not scored",
-  "dm_stock_quality_range_sub": "Trading days · market tz"
+  "dm_stock_quality_range_sub": "Trading days · market tz",
+  "dm_meta_source": "Source",
+  "dm_stock_archive_scope": "A-share · Daily",
+  "dm_stock_archive_source_value": "SQLite · cn_a_daily_klines",
+  "dm_stock_archive_footnote": "Data comes from cn_a_daily_klines (SQLite), raw prices, daily only; the parquet archive root (stock/{venue}/klines) is not wired, so file counts and disk usage are not reported.",
+  "dm_stock_archive_empty": "No daily bars for this instrument in the selected range.",
+  "dm_stock_archive_no_symbols": "No collected A-share daily bars yet — run a daily collection first.",
+  "dm_msg_query_archive_failed": "Archive query failed",
+  "dm_asset_wm_stock_footnote": "Bars live in SQLite (cn_a_daily_klines); the parquet archive root (stock/{venue}/klines) is not wired, so disk usage is not counted. Adjustment factors, corporate actions and fundamentals remain planned.",
+  "dm_asset_wm_stock_empty": "No collected A-share daily bars yet."
 }

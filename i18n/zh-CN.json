@@ -4303,5 +4303,14 @@
   "dm_stock_quality_abnormal": "异常涨跌 / 量",
   "dm_stock_quality_failed": "质量检查失败",
   "dm_stock_quality_checks_sub": "另 1 项未评分",
-  "dm_stock_quality_range_sub": "交易日 · 市场时区"
+  "dm_stock_quality_range_sub": "交易日 · 市场时区",
+  "dm_meta_source": "数据源",
+  "dm_stock_archive_scope": "A股 · 日线",
+  "dm_stock_archive_source_value": "SQLite · cn_a_daily_klines",
+  "dm_stock_archive_footnote": "数据来自 cn_a_daily_klines（SQLite），raw 不复权、仅日线；parquet 归档根（stock/{venue}/klines）未接入，故不统计文件数与磁盘占用。",
+  "dm_stock_archive_empty": "该标的在所选区间没有日线。",
+  "dm_stock_archive_no_symbols": "还没有已采集的 A 股日线，先去「数据采集」跑一次。",
+  "dm_msg_query_archive_failed": "查询归档数据失败",
+  "dm_asset_wm_stock_footnote": "K 线存 SQLite（cn_a_daily_klines），parquet 归档根（stock/{venue}/klines）未接，不统计磁盘占用；复权因子 / 公司行动 / 财务快照仍在规划。",
+  "dm_asset_wm_stock_empty": "还没有已采集的 A 股日线。"
 }

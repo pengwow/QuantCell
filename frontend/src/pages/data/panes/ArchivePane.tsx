@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, App, Button, Card, DatePicker, Descriptions, Popconfirm, Select, Space } from 'antd';
 import { DeleteOutlined, FileSearchOutlined, PlayCircleOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
@@ -15,6 +15,7 @@ import {
   DERIV_KINDS,
   INTERVAL_REQUIRED_KINDS,
 } from '@/types/data';
+import { useArchiveColumns } from '../archiveColumns';
 import { useDataKindOptions } from '../dataKinds';
 
 const { RangePicker } = DatePicker;
@@ -240,38 +241,7 @@ export default function ArchivePane() {
   // 替代写死的 calc(100vh - 260px) 魔法数——页头/Tab/卡片结构变化时自动适应。
   // 滚动宿主是 ConsoleLayout 的 Layout.Content（overflow-y-auto），
   // 补偿其 scrollTop 得到文档坐标，使高度不随外层页面滚动漂移。
-  const archiveColumns = useMemo(() => {
-    if (archiveRows.length === 0) return [] as Array<{ title: string; dataIndex: string; key: string; width?: number; ellipsis?: boolean; align?: 'left' | 'right' | 'center' }>;
-    const keys = Object.keys(archiveRows[0] ?? {});
-    // 时间类字段名
-    const TIME_KEYS = new Set(['timestamp', 'time', 'open_time', 'close_time', 'first_update_id', 'last_update_id']);
-    return keys.map((k) => {
-      // 判断是否为数值列（取前 5 行采样）
-      const sample = archiveRows.slice(0, 5).map(r => r[k]);
-      const isNumeric = sample.every(v => v === null || typeof v === 'number');
-      let width = 120;
-      if (TIME_KEYS.has(k) || k === 'symbol') width = 150;
-      else if (isNumeric) width = 130;
-      else if (k === 'side' || k === 'is_buyer_maker') width = 90;
-      return {
-        title: k,
-        dataIndex: k,
-        key: k,
-        width,
-        ellipsis: true,
-        align: (isNumeric ? 'right' : 'left') as 'left' | 'right',
-        // 数值/时间列走 mono（§6.5）；布尔列原样文本；空值统一「—」
-        render: (v: unknown) => {
-          if (v === null || v === undefined || v === '') return <span className="qc-cell-none">—</span>;
-          if (typeof v === 'boolean') return <span>{v ? 'true' : 'false'}</span>;
-          if (isNumeric || TIME_KEYS.has(k)) {
-            return <span className="qc-mono">{typeof v === 'number' ? v.toLocaleString() : String(v)}</span>;
-          }
-          return <span className="qc-cell-id">{String(v)}</span>;
-        },
-      };
-    });
-  }, [archiveRows]);
+  const archiveColumns = useArchiveColumns(archiveRows);
 
   // 渲染主面板（统一浏览器：归档7种 + 衍生2种）
   // 归档检索（demo #dm-archive 的检索式）：标的 / 数据类型 / 市场 / 日期范围 → 摘要 → 明细

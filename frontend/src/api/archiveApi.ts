@@ -41,6 +41,9 @@ export interface ArchiveQueryResponse {
   total: number;
   rows: ArchiveRow[];
   truncated: boolean;
+  // 股票数据在 SQLite：supported=true 但 storage/storage_supported 另算
+  supported?: boolean;
+  asset_class?: string;
 }
 
 /**
@@ -49,6 +52,8 @@ export interface ArchiveQueryResponse {
 export interface ArchiveSymbolsResponse {
   symbols: string[];
   total: number;
+  supported?: boolean;
+  asset_class?: string;
 }
 
 /**
@@ -56,6 +61,8 @@ export interface ArchiveSymbolsResponse {
  */
 export interface ArchiveMetaResponse {
   meta: ArchiveMeta | null;
+  supported?: boolean;
+  asset_class?: string;
 }
 
 /**
@@ -80,6 +87,12 @@ export interface ArchiveTaskDetail {
   updated_at?: string;
 }
 
+/** 股票归档的 market 固定 cn_a（symbol 用 instrument_id），与 crypto 的 spot/um/cm 并列 */
+type ArchiveMarketParam = MarketType | 'cn_a';
+
+/** 资产类别：缺省 crypto，股票读 SQLite（cn_a_daily_klines） */
+type ArchiveAssetClass = 'crypto' | 'stock' | 'futures';
+
 export const archiveApi = {
   /**
    * 1) 创建归档下载任务
@@ -102,10 +115,16 @@ export const archiveApi = {
    */
   listSymbols: (
     kind: ArchiveKind | 'kline',
-    market: MarketType,
+    market: ArchiveMarketParam,
     interval?: string,
+    assetClass?: ArchiveAssetClass,
   ): Promise<ArchiveSymbolsResponse> => {
-    return apiRequest.get('/data/archive/symbols', { kind, market, ...(interval ? { interval } : {}) });
+    return apiRequest.get('/data/archive/symbols', {
+      kind,
+      market,
+      ...(interval ? { interval } : {}),
+      ...(assetClass ? { asset_class: assetClass } : {}),
+    });
   },
 
   /**
@@ -117,13 +136,14 @@ export const archiveApi = {
    */
   queryData: (
     kind: ArchiveKind | 'kline',
-    market: MarketType,
+    market: ArchiveMarketParam,
     symbol: string,
     startTime: number,
     endTime: number,
     limit = 1000,
     offset = 0,
     interval?: string,
+    assetClass?: ArchiveAssetClass,
   ): Promise<ArchiveQueryResponse> => {
     return apiRequest.get('/data/archive/data', {
       kind,
@@ -134,6 +154,7 @@ export const archiveApi = {
       limit,
       offset,
       ...(interval ? { interval } : {}),
+      ...(assetClass ? { asset_class: assetClass } : {}),
     });
   },
 
@@ -142,11 +163,19 @@ export const archiveApi = {
    */
   getMeta: (
     kind: ArchiveKind | 'kline',
-    market: MarketType,
+    market: ArchiveMarketParam,
     symbol: string,
     interval?: string,
+    assetClass?: ArchiveAssetClass,
   ): Promise<ArchiveMetaResponse> => {
-    return apiRequest.get(`/data/archive/meta/${kind}/${market}/${symbol}`, interval ? { interval } : undefined);
+    const params = {
+      ...(interval ? { interval } : {}),
+      ...(assetClass ? { asset_class: assetClass } : {}),
+    };
+    return apiRequest.get(
+      `/data/archive/meta/${kind}/${market}/${symbol}`,
+      Object.keys(params).length ? params : undefined,
+    );
   },
 
   /**

@@ -381,4 +381,6 @@ export interface ArchiveMeta {
   file_count: number;
   corrupt_dates: string[];
   updated_at: string;
+  /** stock：数据在 SQLite 而非 parquet，file_count 恒 0 */
+  storage_type?: 'sqlite';
 }

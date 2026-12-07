@@ -41,17 +41,28 @@
 - 时间口径：`cn_a_daily_klines.timestamp` 是「交易日 00:00 CST」的 UTC 纳秒；日期区间
   按市场时区（`Asia/Shanghai`）解释，避免边界被 8 小时偏移挤掉。
 
-### 3. 归档
+### 3. 归档（读路径）
 
-`GET /api/v1/data/archive/watermark?asset_class=`（本轮已加参数）
+`GET /api/v1/data/archive/{symbols,data,meta/...}?asset_class=`
 
-- `crypto`：走现有 `data/source` 扫描，`supported: true`；
-- `stock` / `futures`：归档根未接，`supported: false` + 空集（**不是**「0 行」）。
-- 接入后归档根：`stock/{venue}/klines/{interval}/{code}.parquet`、
-  `futures/{venue}/klines/{interval}/{contract}.parquet`，`_meta.json` 口径与加密一致。
+- `crypto`：现有 parquet 分支不变（`kind=kline` 走 `kline_browse_service`，7 种归档走
+  `ArchiveService`）。
+- `stock`：数据在 SQLite（`cn_a_daily_klines`），新增 `collector/services/stock_archive_service.py`：
+  - `market` 固定 `cn_a`，`symbol` 用 `instrument_id`（`600519.XSHG`）；
+  - 只支持 `kind=kline` + `interval=1d`（其它 kind 400、其它周期返回空集）；
+  - symbols = 库里有日线的 `instrument_id`；meta 现算（`file_count:0`、`storage_type:'sqlite'`，
+    日期按 `Asia/Shanghai` 交易日）；data 按毫秒窗口分页，行字段
+    `timestamp(ms)/open/high/low/close/volume/amount`；
+  - 无数据 → `supported:true` + `meta:null`，与「确实没有这个标的」一致，不伪造。
+- `futures`：归档根未接，`supported:false` + 空集。
 
-`GET /api/v1/data/archive/meta/{kind}/{market}/{symbol}` 同理加 `asset_class`，
-`market` 对股票是交易所、对期货是 `day|night` 会话。
+`GET /api/v1/data/archive/watermark?asset_class=stock`
+
+- 返回行数 / 标的数 / 交易日区间（真实 DB 聚合）；
+- `storage: []` + `storage_supported:false` + `total_bytes:0`：SQLite 没有按 kind 分目录的
+  字节数，不给 0 B 让报告看起来「已统计」。
+- 归档根（`stock/{venue}/klines/{interval}/{code}.parquet`）仍是后续 parquet 导出约定，
+  未接入前不写入该目录。
 
 ### 4. 存储报告
 

@@ -89,14 +89,16 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
               <span className="qc-chip quiet qc-mono">{spec.mark}</span>
               <span style={{ fontWeight: 550 }}>{t(spec.labelKey)}</span>
-              {/* 只有加密有归档；股票 / 期货明说未接入，不摆 0 行 */}
-              {asset !== 'crypto' && (
+              {/* futures 归档根未接；stock 有行数但没有可统计的 parquet 体积 */}
+              {!(byAsset[asset]?.supported ?? false) && asset !== 'crypto' && (
                 <span className="qc-card-sub">{t('dm_storage_class_not_wired')}</span>
               )}
             </div>
             {(byAsset[asset]?.supported ?? asset === 'crypto') &&
               (loading ? (
                 <div className="qc-empty">{t('loading')}</div>
+              ) : byAsset[asset]?.storage_supported === false ? (
+                <div className="qc-empty">{t('dm_storage_sqlite_hint')}</div>
               ) : (byAsset[asset]?.storage ?? []).length === 0 ? (
                 <div className="qc-empty">{t('dm_storage_report_empty')}</div>
               ) : (

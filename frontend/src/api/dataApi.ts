@@ -92,6 +92,8 @@ export interface ArchiveWatermarkItem {
   earliest_date: string | null;
   latest_date: string | null;
   updated_at: string | null;
+  /** stock：水位来自 SQLite（cn_a_daily_klines），不是 parquet */
+  storage_type?: 'sqlite';
 }
 
 // 归档存储占用（storage[] 元素，bytes 为 parquet 文件大小之和）
@@ -130,6 +132,8 @@ export interface ArchiveWatermarkResponse {
   watermarks: ArchiveWatermarkItem[];
   storage: ArchiveStorageItem[];
   total_bytes: number;
+  /** false = 该类别没有按 kind 可统计的字节数（stock 走 SQLite），total_bytes 不含它 */
+  storage_supported?: boolean;
 }
 
 // K线质量检查结果（对应后端 /data/quality/kline 的返回结构）
