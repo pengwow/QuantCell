@@ -39,7 +39,6 @@ import type {
   AssetClass,
   BacktestProgressData,
   InstrumentClass,
-  MarketCapabilities,
   Strategy,
   StrategyParam,
 } from '../../types/backtest';
@@ -47,7 +46,17 @@ import { pollBacktestProgress } from '../../api/backtest';
 import PageContainer from '@/components/PageContainer';
 import { usePageBack } from '@/hooks/usePageBack';
 import { setPageTitle } from '@/utils/pageTitle';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import {
+  findAssetClass,
+  getMarketEntry,
+  getSelectionDisabledReason,
+  instrumentClassForInstrumentId,
+  isSelectionReady,
+} from '@/market/selection';
+import { useMarketCatalog } from '@/market/useMarketCatalog';
+import type { MarketSelection } from '@/market/types';
 import InstrumentParamOverrides from '../../components/strategyParams/InstrumentParamOverrides';
 import {
   buildMarginSpecsPayload,
@@ -55,13 +64,6 @@ import {
   type MarginSpecRow,
 } from './marginSpecs';
 import { cnAFormPayload, cryptoFormPayload, validateCnAForm } from './cnAConfig';
-import {
-  getAssetSpec,
-  getInstrumentSpec,
-  isPerpInstrumentId,
-  loadMarketCapabilities,
-  validateSelection,
-} from './marketCapabilities';
 import { formatCashGrouped, formatFeePercent } from './bcFormat';
 import type { Dayjs } from 'dayjs';
 import {
@@ -233,15 +235,21 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
   const [factorOptions, setFactorOptions] = useState<FactorDetail[]>([]);
   // 资产类别/合约类别/Venue 全部来自后端描述符；加载失败时不允许瞎猜。
-  const [capabilities, setCapabilities] = useState<MarketCapabilities | null>(null);
-  const [capabilitiesError, setCapabilitiesError] = useState(false);
+  const { catalog } = useMarketCatalog();
   const [stockSymbols, setStockSymbols] = useState<string[]>([]);
   const [stockSymbolsLoading, setStockSymbolsLoading] = useState(false);
   const [stockPools, setStockPools] = useState<Array<{ id: string | number; name: string; color?: string; symbols: string[] }>>([]);
-  const activeAssetSpec = getAssetSpec(capabilities, watchedAssetClass);
-  const activeInstrumentSpec = getInstrumentSpec(activeAssetSpec, watchedInstrumentClass);
-  const allowedIntervals = activeInstrumentSpec?.intervals ?? [];
-  const allowedCapitalModes = activeInstrumentSpec?.capital_modes ?? ['per_symbol'];
+  const activeMarket = getMarketEntry(catalog ?? undefined, 'backtest', {
+    assetClass: watchedAssetClass,
+    venue: watchedVenue,
+    instrumentClass: watchedInstrumentClass,
+  });
+  const allowedIntervals = activeMarket?.intervals ?? [];
+  const allowedCapitalModes = activeMarket?.capital_modes ?? ['per_symbol'];
+  const supportsMargin =
+    findAssetClass(catalog ?? undefined, watchedAssetClass)?.instrument_classes.find(
+      (item) => item.key === watchedInstrumentClass,
+    )?.supports_margin ?? false;
   // 股票自选组按当前 VENUE/主板边界过滤；不支持或属于其它 Venue 的成分不渲染，
   // 只提示忽略数量，绝不静默转换成一个看似合法的 ID。
   const stockPoolSymbols = stockPools.map((pool) => {
@@ -450,33 +458,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       .listDetail()
       .then((r) => setFactorOptions(r.factors.filter((f) => f.supported)))
       .catch(() => setFactorOptions([]));
-  }, []);
-
-  // 能力描述符是表单的唯一真相：资产类别可用性、Venue、合约类别都从这里来。
-  useEffect(() => {
-    let alive = true;
-    loadMarketCapabilities()
-      .then((caps) => {
-        if (!alive) return;
-        setCapabilities(caps);
-        // 恢复的 v2 草稿可能属于已禁用类别；不静默改写，交给用户重新选择。
-        const current = form.getFieldValue('assetClass') as AssetClass | undefined;
-        const spec = caps.asset_classes.find((item) => item.key === current);
-        if (!spec || spec.status !== 'ready') {
-          form.setFieldsValue({ assetClass: undefined, venue: undefined, instrumentClass: undefined });
-        }
-      })
-      .catch((error) => {
-        console.error('[BacktestConfig] Failed to load market capabilities:', error);
-        if (alive) {
-          setCapabilitiesError(true);
-          message.error(t('backtest_capabilities_load_failed'));
-        }
-      });
-    return () => {
-      alive = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时一次；失败由用户刷新重试
   }, []);
 
   // A 股自选组必须按 stock 类型取；跨市场组不在这里硬塞给 A 股表单。
@@ -932,43 +913,41 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     setParamsByInstrument({});
   };
 
-  // 切换资产类别：清空标的与市场专属字段，避免 USDT/杠杆/A 股费率残留。
-  const handleAssetClassChange = (assetClass: AssetClass) => {
-    const spec = getAssetSpec(capabilities, assetClass);
-    if (!spec || spec.status !== 'ready') return;
-    const firstInstrument = spec.instrument_classes[0];
-    const nextInterval = firstInstrument?.intervals[0] ?? '15m';
-    form.setFieldsValue({
-      assetClass,
-      venue: undefined,
-      instrumentClass: firstInstrument?.key,
-      interval: nextInterval,
-      capitalMode: 'per_symbol',
-    });
-    clearInstrumentSelection();
-    if (assetClass === 'stock') {
-      form.setFieldsValue({
-        commissionRate: 0.00025,
-        stampDutyRate: 0.0005,
-        transferFeeRate: 0.00001,
-      });
-    } else {
-      form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0 });
+  // 市场字段组只负责三元组；页面在用户改动时清理依赖字段与费率，catalog 回填不动草稿。
+  const prevSelectionRef = useRef<Partial<MarketSelection>>({});
+  const handleMarketSelectionChange = (
+    next: Partial<MarketSelection>,
+    reason: 'user' | 'catalog',
+  ) => {
+    const prev = prevSelectionRef.current;
+    prevSelectionRef.current = next;
+    if (reason !== 'user') return;
+
+    const assetChanged = next.assetClass !== prev.assetClass;
+    const classChanged = next.instrumentClass !== prev.instrumentClass;
+    const venueChanged = next.venue !== prev.venue;
+
+    if (assetChanged) {
+      clearInstrumentSelection();
+      form.setFieldsValue({ capitalMode: 'per_symbol' });
+      if (next.assetClass === 'stock') {
+        form.setFieldsValue({
+          commissionRate: 0.00025,
+          stampDutyRate: 0.0005,
+          transferFeeRate: 0.00001,
+        });
+      } else {
+        form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0 });
+      }
+    } else if (classChanged || venueChanged) {
+      // 切换 venue/class 后旧完整 ID 可能指向另一交易所或另一品种，不做静默改写。
+      clearInstrumentSelection();
     }
-  };
 
-  const handleVenueChange = () => {
-    // 切换 venue 后旧完整 ID 可能指向另一交易所，不做静默改写。
-    clearInstrumentSelection();
-  };
-
-  const handleInstrumentClassChange = (instrumentClass: InstrumentClass) => {
-    const spec = getInstrumentSpec(activeAssetSpec, instrumentClass);
-    form.setFieldsValue({
-      instrumentClass,
-      interval: spec?.intervals[0],
-    });
-    clearInstrumentSelection();
+    if (classChanged && next.instrumentClass) {
+      const entry = getMarketEntry(catalog ?? undefined, 'backtest', next);
+      form.setFieldsValue({ interval: entry?.intervals?.[0] ?? '15m' });
+    }
   };
 
   /** 预检弹窗：下载缺失数据，完成后自动回测（跳过下载失败的品种）。 */
@@ -1032,7 +1011,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         start: cfg.start_time,
         end: cfg.end_time,
         exchange: missingVenues[0].toLowerCase(),
-        candle_type: (cfg.instrument_ids ?? []).some((id: string) => isPerpInstrumentId(id)) ? 'future' : 'spot',
+        candle_type: (cfg.instrument_ids ?? []).some(
+          (id: string) => instrumentClassForInstrumentId(id) === 'swap',
+        )
+          ? 'future'
+          : 'spot',
       });
       const taskId = downloadRes?.task_id || downloadRes?.data?.task_id;
       if (!taskId) {
@@ -1145,7 +1128,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         return;
       }
 
-      // 自选组已由 SymbolSelect 按当前 exchange/market_type 展开为完整 ID。
+      // 自选组已由 InstrumentSelect 按当前市场三元组展开为完整 ID。
       const instrumentIds: InstrumentId[] = values.instrumentIds || [];
 
       if (instrumentIds.length === 0) {
@@ -1153,15 +1136,33 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         setLoading(false);
         return;
       }
-      const selectionError = validateSelection({
-        capabilities,
+      const marketReason = (code?: string) =>
+        code ? t(`market_reason_${code}`, { defaultValue: code }) : t('market_not_ready');
+      const selection = {
         assetClass: values.assetClass,
         venue: values.venue,
         instrumentClass: values.instrumentClass,
-        instrumentIds,
-      });
-      if (selectionError) {
-        message.error(t(selectionError));
+      };
+      if (!catalog) {
+        message.error(t('market_load_failed'));
+        setLoading(false);
+        return;
+      }
+      if (!isSelectionReady(catalog, 'backtest', selection)) {
+        message.error(marketReason(getSelectionDisabledReason(catalog, 'backtest', selection)));
+        setLoading(false);
+        return;
+      }
+      if (instrumentIds.some((id) => instrumentIdVenue(id) !== values.venue)) {
+        message.error(t('backtest_instrument_venue_mismatch'));
+        setLoading(false);
+        return;
+      }
+      if (
+        values.assetClass === 'crypto' &&
+        instrumentIds.some((id) => instrumentClassForInstrumentId(id) !== values.instrumentClass)
+      ) {
+        message.error(t('backtest_instrument_class_mismatch'));
         setLoading(false);
         return;
       }
@@ -1394,89 +1395,15 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             capitalMode: 'per_symbol',
           }}
         >
-          {/* assetClass 由资产类别卡片写入；hidden 字段只负责注册进 Form store/onFinish。 */}
-          <Form.Item name="assetClass" hidden>
-            <Input />
-          </Form.Item>
           <div className="bc-grid">
             {/* 卡 1 · 回测范围 */}
             <Card title={t('backtest_scope')} className="qc-card bc-card">
-              <Form.Item label={t('backtest_asset_class')} required>
-                {capabilities ? (
-                  <div className="bc-asset-classes" role="radiogroup" aria-label={t('backtest_asset_class')}>
-                    {capabilities.asset_classes.map((spec) => {
-                      const disabled = spec.status !== 'ready';
-                      const selected = watchedAssetClass === spec.key;
-                      return (
-                        <button
-                          key={spec.key}
-                          type="button"
-                          role="radio"
-                          aria-checked={selected}
-                          aria-disabled={disabled}
-                          disabled={disabled}
-                          className={`bc-asset-card${selected ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}`}
-                          onClick={() => handleAssetClassChange(spec.key)}
-                        >
-                          <span className="bc-asset-name">{spec.label}</span>
-                          <span className="bc-asset-meta">
-                            {disabled
-                              ? spec.disabled_reason === 'futures_backtest_not_ready'
-                                ? t('backtest_futures_not_ready')
-                                : t('backtest_asset_unavailable')
-                              : spec.venues.join(' · ')}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <Spin size="small" />
-                )}
-                {capabilitiesError && (
-                  <div className="bc-est-bars" style={{ marginTop: 6 }}>{t('backtest_capabilities_load_failed')}</div>
-                )}
-              </Form.Item>
-
-              <Form.Item
-                name="venue"
-                label={t('backtest_venue')}
-                rules={[{ required: true, message: t('backtest_venue_required') }]}
-              >
-                <Select
-                  placeholder={t('backtest_venue_required')}
-                  options={(activeAssetSpec?.venues ?? []).map((venue) => ({ value: venue, label: venue }))}
-                  onChange={handleVenueChange}
-                  disabled={!activeAssetSpec}
-                />
-              </Form.Item>
-
-              {isCrypto && (
-                <Form.Item
-                  name="instrumentClass"
-                  label={t('backtest_instrument_class')}
-                  rules={[{ required: true, message: t('backtest_instrument_class_required') }]}
-                >
-                  <Segmented
-                    options={(activeAssetSpec?.instrument_classes ?? []).map((item) => ({
-                      value: item.key,
-                      label: item.key === 'swap' ? t('backtest_contract_swap') : t('backtest_contract_spot'),
-                    }))}
-                    onChange={(value) => handleInstrumentClassChange(value as InstrumentClass)}
-                  />
-                </Form.Item>
-              )}
-
-              {isCnA && (
-                <>
-                  <Form.Item name="instrumentClass" hidden>
-                    <Input />
-                  </Form.Item>
-                  <div className="bc-asset-readonly">
-                    {t('backtest_instrument_class')}：{t('backtest_contract_equity')} · {t('backtest_stock_board_main')}
-                  </div>
-                </>
-              )}
+              <MarketSelectionFields
+                feature="backtest"
+                assetClassVariant="cards"
+                fieldNames={{ assetClass: 'assetClass', venue: 'venue', instrumentClass: 'instrumentClass' }}
+                onSelectionChange={handleMarketSelectionChange}
+              />
 
               <Form.Item
                 name="strategy"
@@ -1542,8 +1469,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 label={t('backtest_instruments')}
                 rules={[{ required: true, message: t('backtest_instruments_required') }]}
               >
-                <SymbolSelect
+                <InstrumentSelect
                   mode="multiple"
+                  assetClass={watchedAssetClass ?? 'crypto'}
+                  venue={watchedVenue}
+                  instrumentClass={watchedInstrumentClass}
                   placeholder={
                     isCnA
                       ? stockSymbols.length > 0
@@ -1558,12 +1488,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                     type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
                     exchange: watchedVenue,
                   } : undefined}
-                  instrumentMode={{
-                    exchange: isCnA ? undefined : watchedVenue,
-                    // SymbolSelect 的历史口径用 futures 表示加 -PERP；新契约叫 swap。
-                    marketType: isCnA ? undefined : watchedInstrumentClass === 'swap' ? 'futures' : 'spot',
-                    market: isCnA ? 'cn_a' : 'crypto',
-                  }}
                   maxTagCount={3}
                   maxTagPlaceholder={(omittedValues) => t('backtest_max_tags_more', { num: omittedValues.length })}
                   notFoundContent={isCnA && stockSymbolsLoading ? <Spin size="small" /> : undefined}
@@ -1708,7 +1632,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
               </Form.Item>
 
               {/* 仅永续合约出现；Space.Compact / noStyle 的历史坑见下方注释，结构逻辑不动 */}
-              {isCrypto && watchedInstrumentClass === 'swap' && activeInstrumentSpec?.supports_margin && (
+              {isCrypto && watchedInstrumentClass === 'swap' && supportsMargin && (
                 <Form.Item
                   label={t('backtest_margin_specs')}
                   extra={t('backtest_margin_specs_extra')}

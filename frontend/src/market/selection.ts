@@ -27,11 +27,11 @@ export function findAssetClass(
 }
 
 export function getMarketEntry(
-  catalog: MarketCatalog,
+  catalog: MarketCatalog | undefined,
   feature: MarketFeature,
   selection: Partial<MarketSelection>,
 ): MarketCapability | undefined {
-  if (!selection.assetClass || !selection.venue || !selection.instrumentClass) return undefined;
+  if (!catalog || !selection.assetClass || !selection.venue || !selection.instrumentClass) return undefined;
   return getFeatureMarkets(catalog, feature).find(
     (item) =>
       item.asset_class === selection.assetClass &&
@@ -159,4 +159,10 @@ export function defaultSelectionFor(
     venue: [...venues][0],
     instrumentClass: [...classes][0],
   };
+}
+
+/** 完整 ID 的市场类别：canonical 的 -PERP 后缀即加密永续，其余按现货。 */
+export function instrumentClassForInstrumentId(instrumentId: string): 'spot' | 'swap' {
+  const code = String(instrumentId ?? '').split('.', 1)[0].toUpperCase();
+  return code.endsWith('-PERP') ? 'swap' : 'spot';
 }
