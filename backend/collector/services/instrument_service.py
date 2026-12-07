@@ -87,6 +87,7 @@ def _asset_query(
     board: str | None,
     product: str | None,
     quote: str | None,
+    instrument_ids: list[str] | None = None,
 ):
     query = db.query(model)
     if venue:
@@ -104,6 +105,8 @@ def _asset_query(
         query = query.filter(model.underlying == product)
     if quote:
         query = query.filter(model.quote == quote.upper())
+    if instrument_ids:
+        query = query.filter(model.instrument_id.in_(instrument_ids))
     return query
 
 
@@ -118,6 +121,7 @@ def list_instruments(
     board: str | None = None,
     product: str | None = None,
     quote: str | None = None,
+    instrument_ids: list[str] | None = None,
     limit: int = 100,
     offset: int = 0,
 ) -> tuple[list[dict[str, Any]], int]:
@@ -133,6 +137,7 @@ def list_instruments(
             board=board,
             product=product,
             quote=quote,
+            instrument_ids=instrument_ids,
         )
         total = query.count()
         rows = query.offset(offset).limit(limit).all()

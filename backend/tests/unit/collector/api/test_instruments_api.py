@@ -86,3 +86,21 @@ def test_detail_invalid_400(client):
 def test_board_without_stock_400(client):
     response = client.get("/data/instruments", params={"board": "主板"})
     assert response.status_code == 400
+
+
+def test_list_stock_filtered_by_instrument_ids(client):
+    """自选组过滤：只返回白名单里的 instrument_id，且 total 按白名单算。"""
+    response = client.get(
+        "/data/instruments",
+        params={"asset_class": "stock", "instrument_ids": "600519.XSHG,999999.XSHG"},
+    )
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["total"] == 1
+    assert [item["instrument_id"] for item in body["items"]] == ["600519.XSHG"]
+
+
+def test_list_instrument_ids_empty_string_is_ignored(client):
+    response = client.get("/data/instruments", params={"asset_class": "stock", "instrument_ids": ""})
+    assert response.status_code == 200
+    assert response.json()["data"]["total"] >= 1

@@ -4227,5 +4227,13 @@
   "dm_futures_empty_title": "No futures contracts",
   "dm_futures_empty_desc": "Catalog is empty: import futures_instruments with import_instruments.py, then refresh.",
   "dm_futures_empty_filtered": "No contracts match the current filters",
-  "dm_futures_footnote": "Catalog comes from futures_instruments. Prices, open interest and volume stay hidden until futures K-line collection lands."
+  "dm_futures_footnote": "Catalog comes from futures_instruments. Prices, open interest and volume stay hidden until futures K-line collection lands.",
+  "dm_all_symbols": "All instruments",
+  "dm_group_empty_hint": "No watchlists yet: type a name and pick a color below. Groups are isolated per asset class.",
+  "dm_group_name_ph": "New group name",
+  "dm_batch_confirm": "Apply",
+  "dm_batch_hint": "{{n}} candidate instruments; the right list is the group membership.",
+  "dm_batch_source": "Available",
+  "dm_batch_target": "In group",
+  "dm_color_gold": "Gold"
 }

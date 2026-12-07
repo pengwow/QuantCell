@@ -4227,5 +4227,13 @@
   "dm_futures_empty_title": "暂无期货合约",
   "dm_futures_empty_desc": "目录为空：先用 import_instruments.py 导入 futures_instruments，再刷新本页。",
   "dm_futures_empty_filtered": "没有匹配当前筛选的合约",
-  "dm_futures_footnote": "目录来自 futures_instruments；K 线采集接入前，本页不展示行情价 / 持仓量 / 成交量。"
+  "dm_futures_footnote": "目录来自 futures_instruments；K 线采集接入前，本页不展示行情价 / 持仓量 / 成交量。",
+  "dm_all_symbols": "全部标的",
+  "dm_group_empty_hint": "还没有自选组：底部输入名称 + 取色即可新建；组按资产类别隔离。",
+  "dm_group_name_ph": "新组名称",
+  "dm_batch_confirm": "确认添加",
+  "dm_batch_hint": "共 {{n}} 个候选标的；右侧为该组成员。",
+  "dm_batch_source": "可选标的",
+  "dm_batch_target": "组内标的",
+  "dm_color_gold": "金色"
 }

@@ -69,6 +69,8 @@ export interface InstrumentQuery {
   board?: string;
   product?: string;
   quote?: string;
+  /** 逗号分隔的 instrument_id 白名单（自选组过滤） */
+  instrument_ids?: string;
   limit?: number;
   offset?: number;
 }

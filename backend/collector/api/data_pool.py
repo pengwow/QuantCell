@@ -53,7 +53,7 @@ def get_all_pools(
         default=None,
         description="数据池类型过滤",
         examples=["crypto"],
-        pattern="^(stock|crypto)$",
+        pattern="^(stock|crypto|futures)$",
     ),
 ):
     """获取所有数据池
@@ -61,7 +61,7 @@ def get_all_pools(
     返回系统中所有数据池的列表，可以通过type参数过滤特定类型的数据池
 
     Args:
-        type: 数据池类型过滤（stock/crypto）
+        type: 数据池类型过滤（stock/crypto/futures）
 
     Returns:
         ApiResponse: 包含所有数据池的响应

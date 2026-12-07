@@ -7,6 +7,7 @@ import { dataApi } from '@/api/dataApi';
 import type { InstrumentItem } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
 import PageToolbar from '@/components/ui/PageToolbar';
+import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
 const PAGE_SIZE_OPTIONS = ['20', '50', '100'];
 const VENUES = ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'];
@@ -38,7 +39,25 @@ export default function FuturesSymbolsPane() {
   const [status, setStatus] = useState<InstrumentItem['status'] | 'all'>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [candidates, setCandidates] = useState<string[]>([]);
   const requestId = useRef(0);
+
+  // 自选组按资产类别隔离（data_pools.type = futures）
+  const { groups, activeGroupId, setActiveGroupId, reload: reloadGroups } = useFavoriteGroups('futures');
+  const activeGroup = groups.find((group) => group.id === activeGroupId);
+
+  const loadCandidates = useCallback(async () => {
+    try {
+      const data = await dataApi.getInstruments({ asset_class: 'futures', limit: 1000 });
+      setCandidates((data?.items ?? []).map((item) => item.instrument_id));
+    } catch (error) {
+      console.warn('Load futures candidates failed:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCandidates();
+  }, [loadCandidates, groups.length]);
 
   // 搜索防抖：输入 250ms 后才发请求；回车/清空立即生效
   useEffect(() => {
@@ -68,12 +87,18 @@ export default function FuturesSymbolsPane() {
     const id = ++requestId.current;
     try {
       setLoading(true);
+      if (activeGroup && activeGroup.symbolIds.length === 0) {
+        setItems([]);
+        setTotal(0);
+        return;
+      }
       const data = await dataApi.getInstruments({
         asset_class: 'futures',
         venue: venue === 'all' ? undefined : venue,
         product: product === 'all' ? undefined : product,
         status: status === 'all' ? undefined : status,
         q: query || undefined,
+        instrument_ids: activeGroup ? activeGroup.symbolIds.join(',') : undefined,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -90,7 +115,7 @@ export default function FuturesSymbolsPane() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [message, page, pageSize, product, query, status, t, venue]);
+  }, [activeGroup, message, page, pageSize, product, query, status, t, venue]);
 
   useEffect(() => {
     void fetchInstruments();
@@ -103,7 +128,7 @@ export default function FuturesSymbolsPane() {
   // 筛选/搜索变化后页码归 1（分页联动）
   useEffect(() => {
     setPage(1);
-  }, [query, venue, product, status, pageSize]);
+  }, [query, venue, product, status, pageSize, activeGroupId]);
 
   const resetFilters = () => {
     setSearch('');
@@ -177,7 +202,19 @@ export default function FuturesSymbolsPane() {
       });
 
   return (
-    <>
+    <div className="dm-split">
+      <aside className="dm-split-side" aria-label={t('favorite_group')}>
+        <FavoriteGroupPanel
+          asset="futures"
+          groups={groups}
+          activeGroupId={activeGroupId}
+          totalCount={candidates.length}
+          onSelectGroup={setActiveGroupId}
+          onReload={() => reloadGroups()}
+          candidates={candidates}
+        />
+      </aside>
+      <div className="dm-split-main">
       <PageToolbar
         className="mb-4"
         search={{
@@ -310,6 +347,7 @@ export default function FuturesSymbolsPane() {
       <div className="qc-footnote" style={{ marginTop: 10 }}>
         <span>{t('dm_futures_footnote')}</span>
       </div>
-    </>
+      </div>
+    </div>
   );
 }

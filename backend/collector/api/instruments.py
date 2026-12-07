@@ -25,6 +25,7 @@ def list_instrument_catalog(
     board: str | None = Query(None, description="股票板块；仅 asset_class=stock"),
     product: str | None = Query(None, description="期货品种（underlying）；仅 asset_class=futures"),
     quote: str | None = Query(None, description="加密计价币；仅 asset_class=crypto"),
+    instrument_ids: str | None = Query(None, description="逗号分隔的 instrument_id 白名单（自选组过滤）"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -50,6 +51,7 @@ def list_instrument_catalog(
         board=board,
         product=product,
         quote=quote,
+        instrument_ids=[value for value in instrument_ids.split(",") if value] if instrument_ids else None,
         limit=limit,
         offset=offset,
     )

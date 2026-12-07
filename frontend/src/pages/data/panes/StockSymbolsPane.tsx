@@ -8,6 +8,7 @@ import type { InstrumentItem } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
 import PageToolbar from '@/components/ui/PageToolbar';
 import { STOCK_BOARD_LABEL_KEY, STOCK_BOARDS } from '@/constants/instruments';
+import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
 const PAGE_SIZE_OPTIONS = ['20', '50', '100'];
 
@@ -35,7 +36,26 @@ export default function StockSymbolsPane() {
   const [status, setStatus] = useState<InstrumentItem['status'] | 'all'>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [candidates, setCandidates] = useState<string[]>([]);
   const requestId = useRef(0);
+
+  // 自选组按资产类别隔离（data_pools.type = stock）
+  const { groups, activeGroupId, setActiveGroupId, reload: reloadGroups } = useFavoriteGroups('stock');
+  const activeGroup = groups.find((group) => group.id === activeGroupId);
+
+  // 批量添加的候选 = 目录里全部 instrument_id（组内成员存的也是 instrument_id）
+  const loadCandidates = useCallback(async () => {
+    try {
+      const data = await dataApi.getInstruments({ asset_class: 'stock', limit: 1000 });
+      setCandidates((data?.items ?? []).map((item) => item.instrument_id));
+    } catch (error) {
+      console.warn('Load stock candidates failed:', error);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadCandidates();
+  }, [loadCandidates, groups.length]);
 
   // 搜索防抖：输入 250ms 后才发请求；回车/清空立即生效
   useEffect(() => {
@@ -47,12 +67,19 @@ export default function StockSymbolsPane() {
     const id = ++requestId.current;
     try {
       setLoading(true);
+      // 选中自选组 = 服务端按 instrument_id 白名单过滤（不是只筛当前页）
+      if (activeGroup && activeGroup.symbolIds.length === 0) {
+        setItems([]);
+        setTotal(0);
+        return;
+      }
       const data = await dataApi.getInstruments({
         asset_class: 'stock',
         venue: venue === 'all' ? undefined : venue,
         board: board === 'all' ? undefined : board,
         status: status === 'all' ? undefined : status,
         q: query || undefined,
+        instrument_ids: activeGroup ? activeGroup.symbolIds.join(',') : undefined,
         limit: pageSize,
         offset: (page - 1) * pageSize,
       });
@@ -69,7 +96,7 @@ export default function StockSymbolsPane() {
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [board, message, page, pageSize, query, status, t, venue]);
+  }, [activeGroup, board, message, page, pageSize, query, status, t, venue]);
 
   useEffect(() => {
     void fetchInstruments();
@@ -78,7 +105,7 @@ export default function StockSymbolsPane() {
   // 筛选/搜索变化后页码归 1（分页联动）
   useEffect(() => {
     setPage(1);
-  }, [query, venue, board, status, pageSize]);
+  }, [query, venue, board, status, pageSize, activeGroupId]);
 
   const resetFilters = () => {
     setSearch('');
@@ -153,7 +180,19 @@ export default function StockSymbolsPane() {
       });
 
   return (
-    <>
+    <div className="dm-split">
+      <aside className="dm-split-side" aria-label={t('favorite_group')}>
+        <FavoriteGroupPanel
+          asset="stock"
+          groups={groups}
+          activeGroupId={activeGroupId}
+          totalCount={candidates.length}
+          onSelectGroup={setActiveGroupId}
+          onReload={() => reloadGroups()}
+          candidates={candidates}
+        />
+      </aside>
+      <div className="dm-split-main">
       <PageToolbar
         className="mb-4"
         search={{
@@ -271,6 +310,7 @@ export default function StockSymbolsPane() {
       <div className="qc-footnote" style={{ marginTop: 10 }}>
         <span>{t('dm_stock_footnote')}</span>
       </div>
-    </>
+      </div>
+    </div>
   );
 }
