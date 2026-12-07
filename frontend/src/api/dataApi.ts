@@ -305,12 +305,16 @@ export const dataApi = {
    * @returns 下载结果
    */
   // 统一采集入口：asset_class 决定路由；股票 / 期货适配器未接时后端回 501 adapter_not_ready
-  downloadData: (data: Record<string, unknown> & { asset_class?: 'crypto' | 'stock' | 'futures' }): Promise<{
+  /**
+   * 统一采集入口。只收 `instrument_ids`：Venue/市场/raw 由后端按标的目录反解，
+   * 传 symbols / exchange / market / candle_type 会 422。
+   */
+  downloadData: (data: Record<string, unknown>): Promise<{
     task_id?: string;
     status?: string;
     message?: string;
   }> => {
-    return apiRequest.post('/data/download', { asset_class: 'crypto', ...data });
+    return apiRequest.post('/data/download', data);
   },
 
   /**

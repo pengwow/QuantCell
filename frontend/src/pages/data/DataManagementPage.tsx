@@ -331,7 +331,7 @@ const DataManagementPage = () => {
                 {
                   key: 'collection',
                   label: t('data_collection'),
-                  children: <div style={{ padding: '0 14px 14px' }}><CollectionPane ref={collectionRef} symbols={symbols} favoriteGroups={favoriteGroups} /></div>,
+                  children: <div style={{ padding: '0 14px 14px' }}><CollectionPane ref={collectionRef} /></div>,
                 },
                 {
                   key: 'quality',

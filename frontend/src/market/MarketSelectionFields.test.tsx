@@ -76,6 +76,17 @@ const catalog: MarketCatalog = {
     },
     research: { label: 'research', markets: [market('crypto', 'BINANCE', 'spot')] },
     ensemble: { label: 'ensemble', markets: [market('crypto', 'BINANCE', 'spot')] },
+    collection: {
+      label: 'collection',
+      markets: [
+        market('crypto', 'BINANCE', 'spot'),
+        market('crypto', 'BINANCE', 'swap'),
+        market('crypto', 'OKX', 'spot'),
+        market('crypto', 'OKX', 'swap'),
+        market('stock', 'XSHG', 'equity'),
+        market('stock', 'XSHE', 'equity'),
+      ],
+    },
   },
 };
 

@@ -7,7 +7,6 @@ import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import InstrumentSelect from '@/components/InstrumentSelect';
-import { instrumentIdToRawSymbol } from '@/utils/instrumentId';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
 import type { FavoriteGroup } from '../dataTypes';
 
@@ -111,20 +110,19 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
     try {
       const values = await form.validateFields();
       const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
-      // 采集接口仍收 raw 六位代码；完整 ID 只做表单身份。
-      const symbols: string[] = (values.instrumentIds ?? []).map(instrumentIdToRawSymbol);
+      // 采集入口只收完整 ID；raw 由后端按标的目录反解
+      const instrumentIds: string[] = values.instrumentIds ?? [];
       setSubmitting(true);
       const response = await dataApi.downloadData({
-        asset_class: 'stock',
+        instrument_ids: instrumentIds,
         data_type: 'kline',
         interval: ['1d'],
-        symbols,
         start: range[0].format('YYYY-MM-DD'),
         end: range[1].format('YYYY-MM-DD'),
       });
       if (response?.task_id) {
         setCurrentTaskId(response.task_id);
-        message.success(t('dm_stock_task_started', { n: symbols.length }));
+        message.success(t('dm_stock_task_started', { n: instrumentIds.length }));
       } else {
         message.error(t('dm_stock_task_failed'));
       }

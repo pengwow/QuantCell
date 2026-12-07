@@ -23,7 +23,9 @@ import type { DataKind } from '@/types/data';
 import { FUTURES_ONLY_KINDS, INTERVAL_REQUIRED_KINDS, DATA_KIND_LABEL } from '@/types/data';
 import DataTable, { QcEmpty } from '@/components/ui/DataTable';
 import PageToolbar from '@/components/ui/PageToolbar';
-import RawSymbolSelect from '@/components/RawSymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { buildInstrumentIdForMarket } from '@/utils/instrumentId';
 import { wsService } from '@/services/websocketService';
 import { useDataKindOptions } from '../dataKinds';
 import { SYSTEM_CONFIG } from '../dataConfig';
@@ -57,8 +59,10 @@ export interface CollectionPaneHandle {
  * 任务生命周期全在本组件；页面壳通过 ref 调 beginTask / startSingle，
  * 不再持有 currentTask / taskProgress 等状态。
  */
-export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favoriteGroups: FavoriteGroup[] }>(
-  function CollectionPane({ symbols, favoriteGroups }, ref) {
+export default forwardRef<
+  CollectionPaneHandle,
+  { symbols?: SymbolData[]; favoriteGroups?: FavoriteGroup[] }
+>(function CollectionPane(_props, ref) {
     const { t } = useTranslation();
     const { message } = App.useApp();
     const dataTypeOptions = useDataKindOptions();
@@ -67,6 +71,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
   const [collectionForm] = Form.useForm();
   // 监听采集表单中的 dataType 变化，用于动态控制 intervals / market 字段
   const collectionDataType = Form.useWatch('dataType', collectionForm) ?? 'kline';
+  const collectionInstrumentClass = Form.useWatch('instrument_class', collectionForm);
   const [collectionTasks, setCollectionTasks] = useState<Task[]>([]);
   // 服务端分页状态（每页 20 条，与后端 page_size 对齐；页码切换重拉）
   const [tasksPage, setTasksPage] = useState(1);
@@ -269,19 +274,24 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
       const endDate = dayjs();
       const startDate = dayjs().subtract(1, 'month');
 
+      // 行情标的列表给的是 raw；采集只收完整 ID，类目按当前系统的现货/合约口径
+      const instrumentClass = SYSTEM_CONFIG.crypto_trading_mode === 'spot' ? 'spot' : 'swap';
+      const instrumentId = buildInstrumentIdForMarket(
+        symbol,
+        'crypto',
+        SYSTEM_CONFIG.exchange,
+        instrumentClass,
+      );
       const requestPayload = {
-        symbols: [symbol],
+        instrument_ids: [instrumentId],
         interval: ['15m', '1h', '1d'],
         start: startDate.format('YYYY-MM-DD'),
         end: endDate.format('YYYY-MM-DD'),
-        exchange: SYSTEM_CONFIG.exchange,
         max_workers: 1,
         data_type: 'kline',
-        market: SYSTEM_CONFIG.crypto_trading_mode,
-        candle_type: SYSTEM_CONFIG.crypto_trading_mode,
       };
 
-      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
+      const response = await dataApi.downloadData(requestPayload);
 
       if (response.task_id) {
         setCurrentTaskId(response.task_id);
@@ -291,7 +301,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
         setTaskProgress(0);
         // 重置并预填充子任务明细行：开始前就展示全部 货币对×周期（0%），
         // 下载过程中 WS 按 task_key 就地更新对应行
-        setTaskProgressList(buildProgressPlaceholders([symbol], ['15m', '1h', '1d']));
+        setTaskProgressList(buildProgressPlaceholders([instrumentId], ['15m', '1h', '1d']));
         // 订阅已移至全局，此处不再需要
         fetchCollectionTasks();
         message.success(t('dm_msg_collect_started', { symbol }));
@@ -322,58 +332,62 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
   const handleBatchCollection = async () => {
     try {
       const values = await collectionForm.validateFields();
-      const selectedSymbols = values.symbols || [];
-      // 新增：数据类型（默认 kline，与旧行为一致）
+      const instrumentIds: string[] = values.instrument_ids || [];
       const dataType: string = values.dataType || 'kline';
-      // 新增：市场（spot/um/cm）。kline 的 candle_type 与该值保持一致
-      const market: string = values.market || SYSTEM_CONFIG.crypto_trading_mode || 'spot';
+      const instrumentClass: 'spot' | 'swap' = values.instrument_class === 'swap' ? 'swap' : 'spot';
 
-      if (selectedSymbols.length === 0) {
+      // 股票有独立 pane（资产条切换），这里只处理加密；误选时明确提示而不是下发错任务
+      if (values.asset_class !== 'crypto') {
+        message.warning(t('dm_msg_stock_use_stock_pane'));
+        return;
+      }
+      if (instrumentIds.length === 0) {
         message.warning(t('dm_msg_select_one_symbol'));
         return;
       }
 
       // 仅 K 线类 & 特殊 K 线类（mark/index/premium Klines）需要 interval
       const KLINE_TYPES = new Set(['kline', 'markPriceKlines', 'indexPriceKlines', 'premiumIndexKlines']);
-      const interval = KLINE_TYPES.has(dataType)
-        ? (values.intervals || ['15m'])
-        : [];
+      const interval = KLINE_TYPES.has(dataType) ? values.intervals || ['15m'] : [];
 
-      // 期货专属数据（标记/指数/溢价 K线 + fundingRate/openInterest）仅支持 um/cm（Binance 约定）
-      if (FUTURES_ONLY_KINDS.includes(dataType as DataKind) && market === 'spot') {
+      // 期货专属数据（标记/指数/溢价 K线 + fundingRate/openInterest）仅支持合约标的
+      if (FUTURES_ONLY_KINDS.includes(dataType as DataKind) && instrumentClass === 'spot') {
         message.warning(t('dm_msg_futures_only', { type: DATA_KIND_LABEL[dataType as DataKind] ?? dataType }));
         return;
       }
 
+      // 衍生数据的 um/cm：ID 只能区分 spot/swap，结算口径由用户显式选，缺省 U 本位
+      const settle = !KLINE_TYPES.has(dataType) && instrumentClass === 'swap' ? values.settle || 'um' : undefined;
+
       const requestPayload = {
-        symbols: selectedSymbols,
-        // data_type + market: 新统一入口的两个核心参数
+        instrument_ids: instrumentIds,
         data_type: dataType,
-        market,
         // 增量按水位续传 / 全量重置区间（后端 mode，默认 inc）
         mode: (values.mode as string) || 'inc',
         interval,
         start: values.dateRange?.[0]?.format('YYYY-MM-DD') || dayjs().subtract(1, 'month').format('YYYY-MM-DD'),
         end: values.dateRange?.[1]?.format('YYYY-MM-DD') || dayjs().format('YYYY-MM-DD'),
-        exchange: SYSTEM_CONFIG.exchange,
         max_workers: values.maxWorkers ?? 4,
-        // 兼容旧字段：K 线时保留 candle_type 以便原有逻辑继续工作
-        candle_type: KLINE_TYPES.has(dataType) ? market : undefined,
+        ...(settle ? { settle } : {}),
       };
 
-      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
+      const response = await dataApi.downloadData(requestPayload);
 
       if (response.task_id) {
         setCurrentTaskId(response.task_id);
-        // 当前任务卡在列表刷新前就能显示正确的类型/市场标签
-        setCurrentTaskParams(requestPayload);
+        // 当前任务卡在列表刷新前就能显示正确的类型/市场标签（身份仍是 instrument_ids）
+        setCurrentTaskParams({
+          ...requestPayload,
+          symbols: instrumentIds,
+          markets: [instrumentClass === 'spot' ? 'spot' : 'future'],
+        });
         setTaskStatus('running');
         setTaskProgress(0);
-        // 重置并预填充子任务明细行：开始前就展示全部 货币对×周期（0%），
+        // 重置并预填充子任务明细行：开始前就展示全部 标的×周期（0%），
         // 下载过程中 WS 按 task_key 就地更新对应行
-        setTaskProgressList(buildProgressPlaceholders(selectedSymbols, interval));
+        setTaskProgressList(buildProgressPlaceholders(instrumentIds, interval));
         fetchCollectionTasks();
-        message.success(t('dm_msg_task_started', { type: dataType, market }));
+        message.success(t('dm_msg_task_started', { type: dataType, market: instrumentClass }));
       }
     } catch (error) {
       // antd validateFields reject 的 error.message 是表单 rule 文案（已翻译），
@@ -405,6 +419,8 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
 
   const taskSymListOf = (task: Task): string[] => {
     const p = taskParamsOf(task);
+    // 新任务存完整 ID；旧任务只有 raw symbols，按原样展示
+    if (Array.isArray(p.instrument_ids)) return p.instrument_ids.map(String);
     return Array.isArray(p.symbols) ? p.symbols.map(String) : [];
   };
 
@@ -482,7 +498,9 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
       const haystack = [
         task.task_id,
         String(p.data_type ?? ''),
-        String(p.market ?? ''),
+        Array.isArray(p.venues) ? p.venues.join(' ') : String(p.exchange ?? ''),
+        Array.isArray(p.markets) ? p.markets.join(' ') : String(p.market ?? ''),
+        Array.isArray(p.instrument_ids) ? p.instrument_ids.join(' ') : '',
         Array.isArray(p.symbols) ? p.symbols.join(' ') : '',
         Array.isArray(p.interval) ? p.interval.join(' ') : '',
       ].join(' ').toLowerCase();
@@ -504,12 +522,16 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
       render: (_, record: Task) => {
         const p = taskParamsOf(record);
         const dataType = String(p.data_type ?? 'kline');
-        const market = String(p.market ?? p.candle_type ?? 'spot');
+        // 新任务：venues/markets 是数组（多 Venue 任务可同时出现）；旧任务回退 exchange/market
+        const venueText = Array.isArray(p.venues) ? p.venues.join('/') : String(p.exchange ?? SYSTEM_CONFIG.exchange);
+        const market = Array.isArray(p.markets)
+          ? p.markets.join('/')
+          : String(p.market ?? p.candle_type ?? 'spot');
         return (
           <div style={{ minWidth: 0 }}>
             <span className="qc-row-chips" style={{ flexWrap: 'nowrap' }}>
               <span className="qc-cell-strat">{DATA_KIND_LABEL[dataType as keyof typeof DATA_KIND_LABEL] ?? dataType}</span>
-              <span className="qc-chip quiet qc-mono">{String(p.exchange ?? SYSTEM_CONFIG.exchange).toUpperCase()}</span>
+              <span className="qc-chip quiet qc-mono">{venueText.toUpperCase()}</span>
               <span className="qc-chip quiet qc-mono">{market.toUpperCase()}</span>
               {record.task_id === currentTaskId && <span className="qc-chip info">{t('dm_tag_current')}</span>}
             </span>
@@ -658,28 +680,14 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
     );
   };
 
-  // 渲染自选组侧边栏
   // 渲染数据采集
-  // 采集表单的标的下拉数据源：自选组 + 交易所标的（与全站同一个 RawSymbolSelect 形制）
-  const collectionSymbolSource = useMemo(
-    () => ({
-      dataPools: favoriteGroups.map((group) => ({
-        id: group.id,
-        name: group.name,
-        color: group.color,
-        symbols: group.symbolIds ?? [],
-      })),
-      directSymbols: symbols.map((s) => s.symbol),
-    }),
-    [favoriteGroups, symbols],
-  );
-
   const renderCollection = () => {
     // 判断当前 data_type 是否需要 interval
     const needInterval = INTERVAL_REQUIRED_KINDS.includes(collectionDataType as DataKind);
-    // 期货专属数据（标记/指数/溢价 K线 + fundingRate/openInterest）现货市场没有该数据，spot 选项禁用
-    const spotDisabled = FUTURES_ONLY_KINDS.includes(collectionDataType as DataKind);
-    // 当前默认 kline + spot，保持与旧行为一致
+    // 衍生数据的结算口径：ID 只能区分 spot/swap，um/cm 只能显式选
+    const needSettle =
+      (collectionDataType === 'fundingRate' || collectionDataType === 'openInterest') &&
+      collectionInstrumentClass === 'swap';
     return (
     // demo 数据采集页签是单列堆叠：批量采集表单卡 → 工具栏 → 采集任务卡
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -700,47 +708,21 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
             form={collectionForm}
             layout="vertical"
             className="qc-form"
-            onValuesChange={(changed) => {
-              // 切到期货专属数据类型时现货市场承载不了，自动纠正为 U本位，
-              // 避免用户先选好 spot 再切类型后旧值残留导致提交非法组合
-              if (
-                changed.dataType &&
-                FUTURES_ONLY_KINDS.includes(changed.dataType) &&
-                collectionForm.getFieldValue('market') === 'spot'
-              ) {
-                collectionForm.setFieldsValue({ market: 'um' });
-                message.info(t('dm_msg_auto_switch_um'));
-              }
-            }}
             initialValues={{
               dateRange: [dayjs().subtract(1, 'month'), dayjs()],
               intervals: ['15m'],
               dataType: 'kline',
-              market: 'spot',
+              asset_class: 'crypto',
+              venue: 'BINANCE',
+              instrument_class: 'spot',
               mode: 'inc',
             }}
           >
             {/* demo .dm-frm：字段排成可换行的横向表单，宽屏一行铺开、窄屏自然折行 */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 12px', alignItems: 'flex-start' }}>
-            {/* 0) 资产类别（只读 chip）：类别是一级维度，采集页签继承页面壳的 ?asset= */}
+            {/* 0) 市场三元组：能力矩阵过滤后的 Venue / 类别（资产类别由页面壳的资产条决定） */}
             <div className="dm-fld" style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 12, color: 'var(--qc-text-tertiary)', marginBottom: 4 }}>
-                {t('dm_form_asset_readonly')}
-              </div>
-              <span className="qc-chip quiet" style={{ height: 30, display: 'inline-flex', alignItems: 'center' }}>
-                {t(ASSET_CLASS_BY_KEY.crypto.labelKey)} · {ASSET_CLASS_BY_KEY.crypto.mark}
-              </span>
-            </div>
-            {/* 0b) 交易所（只读）：加密目前固定 Binance，OKX 未接入 —— 不给假下拉 */}
-            <div className="dm-fld" style={{ marginBottom: 12 }}>
-              <div style={{ fontSize: 12, color: 'var(--qc-text-tertiary)', marginBottom: 4 }}>
-                {t('dm_col_venue')}
-              </div>
-              <Tooltip title={t('dm_venue_okx_planned')}>
-                <span className="qc-chip quiet qc-mono" style={{ height: 30, display: 'inline-flex', alignItems: 'center' }}>
-                  {SYSTEM_CONFIG.exchange.toUpperCase()}
-                </span>
-              </Tooltip>
+              <MarketSelectionFields feature="collection" />
             </div>
             {/* 1) 数据类型（下拉选择，支持分组） */}
             <Form.Item
@@ -759,37 +741,60 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
               />
             </Form.Item>
 
-            {/* 2) 市场选择（spot / um / cm） */}
+            {/* 3) 标的：InstrumentSelect 返回完整 ID，raw 只存在于数据源边界 */}
             <Form.Item
-              name="market"
-              label={t('dm_form_market')}
-              style={{ width: 250, marginBottom: 12 }}
-              rules={[{ required: true, message: t('dm_msg_select_market') }]}
-              tooltip={spotDisabled ? t('dm_tooltip_futures_only') : undefined}
+              noStyle
+              shouldUpdate={(prev, next) =>
+                prev.asset_class !== next.asset_class ||
+                prev.venue !== next.venue ||
+                prev.instrument_class !== next.instrument_class
+              }
             >
-              <Segmented
-                className="qc-seg"
-                options={[
-                  { label: t('dm_mkt_spot'), value: 'spot', disabled: spotDisabled },
-                  { label: t('dm_mkt_um'), value: 'um' },
-                  { label: t('dm_mkt_cm'), value: 'cm' },
-                ]}
-              />
+              {({ getFieldValue }) => {
+                const assetClass = getFieldValue('asset_class') as 'crypto' | 'stock' | 'futures' | undefined;
+                const venue = getFieldValue('venue') as string | undefined;
+                const instrumentClass = getFieldValue('instrument_class') as 'spot' | 'swap' | undefined;
+                return (
+                  <Form.Item
+                    name="instrument_ids"
+                    label={t('select_symbol_or_group')}
+                    style={{ width: 340, marginBottom: 12 }}
+                    rules={[{ required: true, message: t('please_select_symbol_or_group') }]}
+                  >
+                    <InstrumentSelect
+                      mode="multiple"
+                      assetClass={assetClass ?? 'crypto'}
+                      venue={venue}
+                      instrumentClass={instrumentClass}
+                      placeholder={t('select_symbol_or_group_placeholder')}
+                      query={
+                        assetClass === 'crypto' && venue
+                          ? { type: instrumentClass === 'swap' ? 'future' : 'spot', exchange: venue }
+                          : undefined
+                      }
+                    />
+                  </Form.Item>
+                );
+              }}
             </Form.Item>
 
-            {/* 3) symbols 多选 */}
-            <Form.Item
-              name="symbols"
-              label={t('select_symbol_or_group')}
-              style={{ width: 340, marginBottom: 12 }}
-              rules={[{ required: true, message: t('please_select_symbol_or_group') }]}
-            >
-              <RawSymbolSelect
-                mode="multiple"
-                placeholder={t('select_symbol_or_group_placeholder')}
-                source={collectionSymbolSource}
-              />
-            </Form.Item>
+            {/* 3b) 衍生数据的结算口径（um / cm）：ID 无法区分，只在合约衍生时出现 */}
+            {needSettle && (
+              <Form.Item
+                name="settle"
+                label={t('dm_form_market')}
+                style={{ width: 220, marginBottom: 12 }}
+                initialValue="um"
+              >
+                <Segmented
+                  className="qc-seg"
+                  options={[
+                    { label: t('dm_mkt_um'), value: 'um' },
+                    { label: t('dm_mkt_cm'), value: 'cm' },
+                  ]}
+                />
+              </Form.Item>
+            )}
 
             {/* 4) 仅 K 线类显示 intervals */}
             {needInterval && (
