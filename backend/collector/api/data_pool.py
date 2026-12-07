@@ -548,20 +548,10 @@ def get_collection_symbols(
     try:
         logger.info(f"开始获取数据采集页面的品种选项数据，type={type}, exchange={exchange}")
 
-        # 1. 获取所有加密货币数据池
-        asset_pools = DataPool.get_all(type="crypto")
-
-        # 2. 构建数据池数据，包含数据池ID、名称和包含的资产列表
-        pool_data = []
-        for pool in asset_pools:
-            # 获取数据池包含的资产
-            assets = DataPool.get_assets(pool["id"])
-            pool_data.append({"id": pool["id"], "name": pool["name"], "color": pool.get("color"), "symbols": assets})
-
-        # 3. 获取直接货币对数据
-        # 从数据库中获取有效的加密货币符号
+        # 1. 先查标的目录：既是「直接标的」，也是数据池成员的合法性白名单
         from collector.db.database import SessionLocal, init_database_config
         from collector.db.models import CryptoInstrument
+        from vocab import normalize_symbol
 
         init_database_config()
         db = SessionLocal()
@@ -583,8 +573,21 @@ def get_collection_symbols(
             # 提取 raw symbol，去重并排序
             direct_symbols = list(set([item.raw_symbol for item in crypto_symbols if item.raw_symbol]))
             direct_symbols.sort()
+            # 该市场真实存在的 raw（归一化后比较，池子里的成员可能是 BTC/USDT 形态）
+            allowed = {normalize_symbol(item.raw_symbol) for item in crypto_symbols if item.raw_symbol}
         finally:
             db.close()
+
+        # 2. 构建数据池数据；指定市场时按目录过滤成员，避免把别的交易所/类别的 raw
+        #    映射成本市场不存在的 ID（选完提交会 422 instrument_not_found）
+        asset_pools = DataPool.get_all(type="crypto")
+        filter_by_market = bool(type or exchange)
+        pool_data = []
+        for pool in asset_pools:
+            assets = DataPool.get_assets(pool["id"])
+            if filter_by_market:
+                assets = [asset for asset in assets if normalize_symbol(asset) in allowed]
+            pool_data.append({"id": pool["id"], "name": pool["name"], "color": pool.get("color"), "symbols": assets})
 
         logger.info(
             f"成功获取数据采集页面的品种选项数据: "

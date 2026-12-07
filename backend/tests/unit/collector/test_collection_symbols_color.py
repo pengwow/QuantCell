@@ -40,3 +40,46 @@ def test_collection_symbols_returns_pool_color():
     assert pools[0].color == "#1890ff"
     assert pools[1].color is None
     assert pools[0].symbols == ["BTC/USDT"]
+
+
+def _catalog_row(raw_symbol: str):
+    return MagicMock(raw_symbol=raw_symbol)
+
+
+def _run_collection_symbols(*, pool_assets, catalog, type=None, exchange=None):
+    """跑一次接口，返回 (data_pools, direct_symbols)。"""
+    db = MagicMock()
+    mock_q = MagicMock()
+    mock_q.filter.return_value = mock_q  # 允许多次 filter 链式调用
+    mock_q.all.return_value = catalog
+    db.query.return_value = mock_q
+
+    with (
+        patch("collector.api.data_pool.DataPool.get_all", return_value=[{"id": 1, "name": "组", "color": None}]),
+        patch("collector.api.data_pool.DataPool.get_assets", return_value=pool_assets),
+        patch("collector.db.database.SessionLocal", return_value=db),
+        patch("collector.db.database.init_database_config"),
+    ):
+        res = get_collection_symbols(type=type, exchange=exchange)
+    return res.data.data_pools, res.data.direct_symbols
+
+
+def test_pool_members_filtered_to_requested_market():
+    """池子里别的交易所/未同步的 raw 不能透出：否则前端会映射出本市场不存在的 ID。"""
+    pools, direct = _run_collection_symbols(
+        pool_assets=["BTC/USDT", "SOL/USDT"],
+        catalog=[_catalog_row("BTCUSDT"), _catalog_row("ETHUSDT")],
+        type="spot",
+        exchange="binance",
+    )
+    assert pools[0].symbols == ["BTC/USDT"]
+    assert direct == ["BTCUSDT", "ETHUSDT"]
+
+
+def test_pool_members_unfiltered_without_market():
+    """不指定市场时保持旧行为（原样透传），不静默过滤。"""
+    pools, _ = _run_collection_symbols(
+        pool_assets=["BTC/USDT", "SOL/USDT"],
+        catalog=[_catalog_row("BTCUSDT")],
+    )
+    assert pools[0].symbols == ["BTC/USDT", "SOL/USDT"]
