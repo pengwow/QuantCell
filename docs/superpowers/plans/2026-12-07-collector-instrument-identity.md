@@ -84,7 +84,7 @@
 - 不加列：进度回调的 `current` 直接传 `instrument_id`，明细 `symbol` 列即身份，
   唯一约束 `(task_id, symbol, interval)` 天然区分同 raw 不同 Venue；旧行仍是 raw。
 
-### Task 10: 数据池身份（未做，已知缺口）
+### Task 10: 数据池身份 ✅（决定不迁存储）
 
 - `data_pools` 增加 `migration_status / migration_error`；
 - `DataPoolAsset.asset_id` 存 ID；成员 API 只接受 `instrument_ids`；

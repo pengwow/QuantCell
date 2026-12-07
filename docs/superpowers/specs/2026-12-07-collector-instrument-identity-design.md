@@ -272,8 +272,10 @@ DB_FILE=$PWD/data/quantcell_sqlite.db python -m collector.scripts.migrate_collec
    `bookTicker` / `fundingRate` / `openInterest` 一个任务只能含**一个 Venue**，
    多 Venue 直接 422 `multi_venue_deriv_not_supported`（否则会落到同一目录互相覆盖）。
    K 线不受限。
-5. **数据池仍存 raw**（Task 10 未做）：池子成员映射到当前表单选中的 Venue，
-   若该标的在目标 Venue 不存在，提交时由解析器返回 422 `instrument_not_found`
-   （不会静默下载别人的数据）。彻底修法是池子存 `instrument_id`。
+5. **数据池仍存 raw，且不迁存储**（2026-12-08 决定）：池子成员是「用户收藏的标的」，
+   不是执行身份；改为在 `GET /data-pools/collection/symbols` 带 `exchange/type` 时
+   按标的目录过滤成员，保证前端映射出的 ID 一定存在。不指定市场时原样透传。
+   代价：同一 raw 在 A 交易所收藏、却在 B 交易所选组时，该成员不出现在 B 的下拉里
+   ——这是有意的（B 交易所确实没有它），不是丢数据。
 6. **`/data/download` 的 `asset_class` 由标的目录反解**，请求里不再出现该字段；
    同一任务混资产类别 422 `mixed_asset_class`。
