@@ -565,7 +565,7 @@ class TestDataPrecheckAPI:
 
     def test_instrument_ids_are_converted_to_raw_symbols(self, client: TestClient, mocker):
         check = mocker.patch(
-            "backtest.routes.BacktestDataProvider.check_data_availability",
+            "backtest.data_provider.BacktestDataProvider.check_data_availability",
             return_value={"all_available": True, "missing": [], "available": []},
         )
         response = client.get(
@@ -578,7 +578,7 @@ class TestDataPrecheckAPI:
 
     def test_raw_symbols_are_preserved_for_factor_research(self, client: TestClient, mocker):
         check = mocker.patch(
-            "backtest.routes.BacktestDataProvider.check_data_availability",
+            "backtest.data_provider.BacktestDataProvider.check_data_availability",
             return_value={"all_available": True, "missing": [], "available": []},
         )
         response = client.get(

@@ -59,6 +59,8 @@ def client(db_session, monkeypatch):
     monkeypatch.setattr("backtest.routes.get_db_session", fake_db_session)
     # run_backtest 在函数内延迟 import 同名上下文，必须同时 patch 源模块。
     monkeypatch.setattr("utils.db_session.get_db_session", fake_db_session)
+    # precheck_service 顶部 import get_db_session，需要单独 patch 其命名空间绑定。
+    monkeypatch.setattr("backtest.precheck_service.get_db_session", fake_db_session)
     app = FastAPI()
     app.include_router(router)
     return TestClient(app)
@@ -124,7 +126,9 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
         "market.cn_a.akshare_provider.fetch_cn_trading_calendar",
         lambda: calendar_payload["trade_dates"],
     )
-    monkeypatch.setattr(routes_module, "BacktestDataProvider", fail_provider)
+    # patch 原始类：A 股预检走 PrecheckService._check_cn_a，不 import BacktestDataProvider。
+    # 若未来有人在 stock 分支加了加密 Parquet provider 调用，这里会立刻触发 AssertionError。
+    monkeypatch.setattr("backtest.data_provider.BacktestDataProvider", fail_provider)
     response = client.get(
         "/api/v1/backtest/precheck-data",
         params={"instrument_ids": CN_ID, "intervals": "1d", "candle_type": "stock"},

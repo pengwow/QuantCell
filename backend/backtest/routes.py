@@ -51,7 +51,7 @@ from utils.logger import LogType, get_logger
 from utils.rbac import is_guest_user
 
 from .async_runner import run_backtest_task
-from .data_provider import BacktestDataProvider
+from .precheck_service import PrecheckService
 from .progress_tracker import StageStatus, get_progress_tracker
 from .report_service import render_backtest_report, report_filename
 from .schemas import (
@@ -355,10 +355,10 @@ def get_strategy_list() -> ApiResponse:
     "/precheck-data",
     response_model=ApiResponse,
     summary="回测前数据预检",
-    description="检查给定品种×周期的 Parquet 文件是否存在，返回缺失列表。只读文件系统，不加载数据。",
+    description="检查给定品种×周期的数据可用性，返回缺失列表。A 股预检查专用 MarketDataDataset，其余查 Parquet。",
 )
 def precheck_data(
-    instrument_ids: str | None = Query(None, description="完整 instrument_id 逗号分隔；数据层内部转 raw symbol"),
+    instrument_ids: str | None = Query(None, description="完整 instrument_id 逗号分隔；A 股预检必需"),
     raw_symbols: str | None = Query(None, description="采集/研究等 raw 行情代码逗号分隔；与 instrument_ids 二选一"),
     intervals: str = Query(..., description='K线周期，逗号分隔，如 "15m,1h"（canonical 参数名）'),
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
@@ -368,141 +368,35 @@ def precheck_data(
 ) -> ApiResponse:
     """回测前预检哪些品种缺少本地数据。
 
-    Args:
-        instrument_ids: 逗号分隔的完整标的 ID，如 "BTCUSDT.BINANCE,ETHUSDT.BINANCE"
-        intervals: 逗号分隔的周期列表，如 "15m,1h"（旧名 timeframes 仍被接受）
-        candle_type: 市场类型 spot/future
-
-    Returns:
-        ApiResponse: data 包含 all_available / missing / available
+    路由层只做参数拆解和异常映射，业务逻辑下沉 PrecheckService。
     """
     try:
-        from instrument_ids import to_raw_symbol
-
-        if candle_type == "stock":
-            # A 股预检不能查加密 Parquet：即使存在同名 600000 文件，也不是
-            # 本轮授权的数据集。传入日期时还必须核对下载区间是否覆盖本次请求，
-            # 否则“曾下载过一小段”会被误报为 all_available=true。
-            # 函数内 import：该分支仅 A 股预检进入；market 层依赖 pandas/akshare
-            # 重依赖，避免路由模块加载时就拉起。
-            from collector.db.models import MarketDataDataset
-            from market.cn_a.data import ns_to_cn_date
-            from market.cn_a.gate import (
-                CnDataGateError,
-                load_cn_trading_calendar,
-                strict_cn_date,
-            )
-
-            if not instrument_ids:
-                raise HTTPException(status_code=400, detail="A 股预检必须提供完整 instrument_ids")
-            try:
-                cn_ids = [str(InstrumentId(s.strip())) for s in instrument_ids.split(",") if s.strip()]
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"instrument_ids 非法: {exc}") from exc
-            required_days: list[str] | None = None
-            if start_date or end_date:
-                try:
-                    if not start_date or not end_date:
-                        raise CnDataGateError("A 股预检必须同时提供 start_date 和 end_date")
-                    start_day = strict_cn_date(start_date, field="预检开始日", raw_symbol="A 股")
-                    end_day = strict_cn_date(end_date, field="预检结束日", raw_symbol="A 股")
-                    if start_day > end_day:
-                        raise CnDataGateError(f"预检开始日 {start_day} 不能晚于结束日 {end_day}")
-                except CnDataGateError as exc:
-                    raise HTTPException(status_code=400, detail=str(exc)) from exc
-                from market.cn_a.akshare_provider import fetch_cn_trading_calendar
-
-                calendar = load_cn_trading_calendar(fetch_cn_trading_calendar())
-                if not calendar.covers(start_day, end_day):
-                    raise HTTPException(
-                        status_code=400,
-                        detail=(
-                            f"交易日历未覆盖请求区间 {start_day} ~ {end_day}"
-                            f"（可用范围 {calendar.first} ~ {calendar.last}）"
-                        ),
-                    )
-                required_days = calendar.trade_days_between(start_day, end_day)
-                if not required_days:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"请求区间 {start_day} ~ {end_day} 内没有交易日",
-                    )
-            available: list[dict] = []
-            missing: list[dict] = []
-            with get_db_session() as db:
-                for instrument_id in cn_ids:
-                    spec = cn_a_share_spec(instrument_id)
-                    datasets = (
-                        db.query(MarketDataDataset)
-                        .filter_by(
-                            instrument_id=spec.instrument_id,
-                            source="akshare_tx",
-                            data_type="kline",
-                            interval="1d",
-                            adjust="raw",
-                        )
-                        .all()
-                    )
-                    dataset = datasets[0] if len(datasets) == 1 else None
-                    item = {"symbol": spec.raw_symbol, "interval": "1d"}
-                    # 零条或重复绑定都不算可用；重复绑定留给引擎门禁明确拒绝。
-                    covered = dataset is not None
-                    if covered and required_days is not None:
-                        if dataset.start_ts is None or dataset.end_ts is None:
-                            covered = False
-                        else:
-                            covered = (
-                                ns_to_cn_date(dataset.start_ts) <= required_days[0]
-                                and ns_to_cn_date(dataset.end_ts) >= required_days[-1]
-                            )
-                        if not covered:
-                            item["requested_start"] = required_days[0]
-                            item["requested_end"] = required_days[-1]
-                    (available if covered else missing).append(item)
-            return ApiResponse(
-                code=0,
-                message="A 股数据预检完成",
-                data={
-                    "all_available": not missing,
-                    "missing": [{**item, "expected_path": "cn_a_daily_klines"} for item in missing],
-                    "available": available,
-                },
-            )
-
-        if bool(instrument_ids) == bool(raw_symbols):
-            raise HTTPException(status_code=400, detail="instrument_ids 与 raw_symbols 必须且只能提供一个")
-        if instrument_ids:
-            try:
-                id_list = [str(InstrumentId(s.strip())) for s in instrument_ids.split(",") if s.strip()]
-                symbols_to_check = [to_raw_symbol(value) for value in id_list]
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"instrument_ids 非法: {exc}") from exc
-        else:
-            # raw_symbols 仅用于因子/研究等尚未形成统一身份的行情预检，不做 venue 猜测。
-            symbols_to_check = [s.strip() for s in (raw_symbols or "").split(",") if s.strip()]
-        if len(set(symbols_to_check)) != len(symbols_to_check):
-            raise HTTPException(status_code=400, detail="预检列表包含同 raw symbol 的重复标的")
         # 旧参数名 timeframes 仍接受（interval 优先），过渡期后移除
         effective_intervals = intervals or timeframes or ""
-        timeframe_list = [t.strip() for t in effective_intervals.split(",") if t.strip()]
+        interval_list = [t.strip() for t in effective_intervals.split(",") if t.strip()]
+        id_list = [s.strip() for s in instrument_ids.split(",") if s.strip()] if instrument_ids else None
+        raw_list = [s.strip() for s in raw_symbols.split(",") if s.strip()] if raw_symbols else None
 
-        if not symbols_to_check or not timeframe_list:
-            return ApiResponse(
-                code=0,
-                message="参数为空，无需检查",
-                data={"all_available": True, "missing": [], "available": []},
+        try:
+            result = PrecheckService().precheck(
+                instrument_ids=id_list,
+                raw_symbols=raw_list,
+                intervals=interval_list,
+                candle_type=candle_type,
+                start_date=start_date,
+                end_date=end_date,
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-        provider = BacktestDataProvider()
-        result = provider.check_data_availability(
-            symbols=symbols_to_check,
-            timeframes=timeframe_list,
-            candle_type=candle_type,
+        return ApiResponse(
+            code=0,
+            message=("A 股数据预检完成" if candle_type == "stock" else "数据预检完成"),
+            data=result,
         )
-
-        return ApiResponse(code=0, message="数据预检完成", data=result)
     except HTTPException:
-        # 参数冲突/非法 ID 是客户端错误，不能被下面的兜底统一包装成 500。
         raise
     except Exception as e:
         logger.error(f"数据预检失败: {e}")
