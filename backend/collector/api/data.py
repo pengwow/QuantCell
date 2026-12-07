@@ -523,6 +523,23 @@ def get_symbol_features(symbol: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@router.post("/download", response_model=ApiResponse)
+def download_data(request: DownloadCryptoRequest, background_tasks: BackgroundTasks):
+    """统一采集入口：按 `asset_class` 路由。
+
+    - crypto：与 `/download/crypto` 完全同一条路径（任务落 `tasks.params.asset_class`）；
+    - stock / futures：适配器未接，返回 501 `adapter_not_ready`，**不建假任务**。
+
+    保留旧端点 `/download/crypto` 供存量调用方，新调用方走这里。
+    """
+    if request.asset_class != "crypto":
+        raise HTTPException(
+            status_code=501,
+            detail=f"adapter_not_ready: {request.asset_class}",
+        )
+    return download_crypto(request, background_tasks)
+
+
 @router.post("/download/crypto", response_model=ApiResponse)
 def download_crypto(request: DownloadCryptoRequest, background_tasks: BackgroundTasks):
     """下载加密货币数据（异步）

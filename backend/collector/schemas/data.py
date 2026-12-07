@@ -1,7 +1,7 @@
 # 数据相关的Pydantic模型定义
 
 
-from typing import TYPE_CHECKING
+from typing import Literal, TYPE_CHECKING
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -152,6 +152,10 @@ class DownloadCryptoRequest(BaseModel):
         description="数据类型：kline/aggTrades/trades/bookDepth/bookTicker/markPriceKlines/indexPriceKlines/premiumIndexKlines/fundingRate/openInterest",
     )
     market: str = Field(default="spot", description="市场类型：spot/um/cm")
+    asset_class: Literal["crypto", "stock", "futures"] = Field(
+        default="crypto",
+        description="资产类别：统一采集入口按此路由；股票/期货适配器未接时统一入口返回 501",
+    )
 
     @model_validator(mode="after")
     def validate_data_type_market(self):

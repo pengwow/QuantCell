@@ -637,6 +637,8 @@ class DataService:
             save_dir=request.save_dir,
             data_type=request.data_type,
             market=request.market,
+            # 统一入口的类别标签：任务列表按类别过滤靠它，别只靠 data_type 猜
+            asset_class=request.asset_class,
         )
 
         logger.info(f"创建下载任务成功，任务ID: {task_id}")

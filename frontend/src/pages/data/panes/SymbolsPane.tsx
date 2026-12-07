@@ -1111,7 +1111,7 @@ export default function SymbolsPane({
       candle_type: KLINE_TYPES.has(quickDataType) ? market : undefined,
     };
     try {
-      const response = await dataApi.downloadCryptoData(requestPayload);
+      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
       if (response.task_id) {
         onBeginTask(response.task_id, requestPayload, selectedSymbols, interval);
         message.success(t('dm_msg_task_started', { type: quickDataType, market }));

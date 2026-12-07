@@ -281,7 +281,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
         candle_type: SYSTEM_CONFIG.crypto_trading_mode,
       };
 
-      const response = await dataApi.downloadCryptoData(requestPayload);
+      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
 
       if (response.task_id) {
         setCurrentTaskId(response.task_id);
@@ -361,7 +361,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
         candle_type: KLINE_TYPES.has(dataType) ? market : undefined,
       };
 
-      const response = await dataApi.downloadCryptoData(requestPayload);
+      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
 
       if (response.task_id) {
         setCurrentTaskId(response.task_id);

@@ -277,6 +277,19 @@ export const dataApi = {
    * @param data 下载参数
    * @returns 下载结果
    */
+  // 统一采集入口：asset_class 决定路由；股票 / 期货适配器未接时后端回 501 adapter_not_ready
+  downloadData: (data: Record<string, unknown> & { asset_class?: 'crypto' | 'stock' | 'futures' }): Promise<{
+    task_id?: string;
+    status?: string;
+    message?: string;
+  }> => {
+    return apiRequest.post('/data/download', { asset_class: 'crypto', ...data });
+  },
+
+  /**
+   * @deprecated 走旧端点 /data/download/crypto 的存量调用方；新代码用 downloadData
+   * （它带 asset_class，股票/期货接入后同一入口不用改调用形状）。
+   */
   downloadCryptoData: (data: Record<string, unknown>): Promise<{
     task_id?: string;
     status?: string;
