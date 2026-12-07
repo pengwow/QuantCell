@@ -808,6 +808,8 @@ class ResultFormatterService:
                 "margin_specs_effective": margin_specs_effective,
                 "liquidation_count": liquidation_count,
                 "shortfall_count": shortfall_count,
+                **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
+                **({"cn_a_metadata": results["cn_a_metadata"]} if results.get("cn_a_metadata") else {}),
                 # 稳健性指标组（P1-04 起；值为 None 表示数据不足或内核缺位）
                 "robustness": {
                     "deflated_sharpe": robustness_value,
@@ -822,6 +824,7 @@ class ResultFormatterService:
         # 全局账户信息
         formatted["account"] = {
             "starting_balance": initial_capital,
+            **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
             "final_nav": final_nav,
             "total_pnl": total_pnl,
             "liquidation_events": liquidation_events,
@@ -836,6 +839,7 @@ class ResultFormatterService:
         # 投资组合汇总
         formatted["portfolio"] = {
             "metrics": metrics_list,
+            **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
             "trades": trades,
             "equity_curve": results.get("equity_curve", []),
             "liquidation_events": liquidation_events,

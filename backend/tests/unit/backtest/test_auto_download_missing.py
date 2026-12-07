@@ -55,3 +55,11 @@ def test_kline_missing_triggers_download(svc, downloader):
 def test_download_failure_does_not_raise(svc, downloader):
     downloader.ensure_data_complete.side_effect = RuntimeError("network down")
     svc._ensure_kline_data("t1", _task())  # 不抛异常即通过：交由引擎数据加载口径收尾
+
+
+def test_cn_a_never_calls_crypto_downloader(svc, downloader):
+    """600000 不能进入 CCXT 下载路径；缺数据由 A 股专用表门禁报错。"""
+    task = _task(trading_mode="equity", market="cn_a")
+    task["instrument_ids"] = ["600000.XSHG"]
+    svc._ensure_kline_data("t1", task)
+    downloader.ensure_data_complete.assert_not_called()

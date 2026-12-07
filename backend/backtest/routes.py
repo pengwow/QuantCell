@@ -41,6 +41,7 @@ from common.notifications.task_notices import (
 from instrument_ids import InstrumentId, crypto_instrument_id
 from jobs.backtest_manager import backtest_job_manager
 from jobs.pool import JobPoolFullError, pool_enabled
+from market.cn_a_share import cn_a_share_instrument_id, cn_a_share_spec
 from strategy.decision_recording import default_replay_dir, load_record_by_seq
 from strategy.llm_replay import resolve_replay_path
 from strategy.schemas import StrategyUploadRequest
@@ -164,10 +165,11 @@ def compensate_interrupted_tasks() -> int:
 
 
 def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
-    """数据池 raw 成分 → 完整 ID；venue 只能来自 CryptoSymbol.exchange。
+    """数据池成分 → 完整 ID；加密 venue 来自 CryptoSymbol，A 股按代码段映射。
 
-    数据池目前没有 venue/合约类别字段。查不到唯一交易所或同一 raw 跨交易所
-    存在时，不能默认 BINANCE，也不能按下标猜测，直接要求用户改用显式 ID。
+    数据池目前没有 venue/合约类别字段。加密 raw 查不到唯一交易所或同一 raw
+    跨交易所存在时，不能默认 BINANCE；A 股只接受沪深主板六位代码，完整 ID
+    会再次校验 venue 与代码段一致。
     """
     from collector.db.models import CryptoSymbol
     from utils.db_session import get_db_session
@@ -179,17 +181,30 @@ def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
     if not raw_symbols:
         raise HTTPException(status_code=400, detail=f"自选组 {pool_id} 当前没有成分，无法发起回测")
 
+    is_cn_a = trading_mode == "equity"
     instrument_class = "swap" if trading_mode == "futures" else "spot"
     resolved: list[str] = []
     with get_db_session() as db:
         for raw in raw_symbols:
             try:
-                # 已经是完整 ID 的池成分直接保留，不查 raw 表。
+                # 已经是完整 ID 的池成分直接保留；A 股随后统一做主板规格校验。
                 instrument_id = str(InstrumentId(raw))
+                if is_cn_a:
+                    cn_a_share_spec(instrument_id)
                 resolved.append(instrument_id)
                 continue
-            except ValueError:
-                pass
+            except ValueError as exc:
+                if is_cn_a and "." in str(raw):
+                    # 形如 600000.XSHG 但 venue/板块非法：保留具体拒因，
+                    # 不能继续走加密 raw 查表并报出误导性的“无法确定 venue”。
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                if is_cn_a:
+                    try:
+                        instrument_id = str(cn_a_share_instrument_id(str(raw).strip()))
+                    except ValueError as cn_exc:
+                        raise HTTPException(status_code=400, detail=str(cn_exc)) from cn_exc
+                    resolved.append(instrument_id)
+                    continue
             normalized = normalize_symbol(raw)
             # 数据池可能保存 BTC_USDT/BTC-USDT，而采集表保存 BTCUSDT；
             # 在本次少量成分集合内按 normalize_symbol 对齐，不做交易所默认猜测。
@@ -348,6 +363,8 @@ def precheck_data(
     intervals: str = Query(..., description='K线周期，逗号分隔，如 "15m,1h"（canonical 参数名）'),
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
     candle_type: str = "spot",
+    start_date: str | None = Query(None, description="A 股预检请求开始日（ISO 日期/时间）"),
+    end_date: str | None = Query(None, description="A 股预检请求结束日（ISO 日期/时间）"),
 ) -> ApiResponse:
     """回测前预检哪些品种缺少本地数据。
 
@@ -361,6 +378,96 @@ def precheck_data(
     """
     try:
         from instrument_ids import to_raw_symbol
+
+        if candle_type == "stock":
+            # A 股预检不能查加密 Parquet：即使存在同名 600000 文件，也不是
+            # 本轮授权的数据集。传入日期时还必须核对下载区间是否覆盖本次请求，
+            # 否则“曾下载过一小段”会被误报为 all_available=true。
+            # 函数内 import：该分支仅 A 股预检进入；market 层依赖 pandas/akshare
+            # 重依赖，避免路由模块加载时就拉起。
+            from collector.db.models import MarketDataDataset
+            from market.cn_data import ns_to_cn_date
+            from market.cn_gate import (
+                CnDataGateError,
+                load_cn_trading_calendar,
+                strict_cn_date,
+            )
+
+            if not instrument_ids:
+                raise HTTPException(status_code=400, detail="A 股预检必须提供完整 instrument_ids")
+            try:
+                cn_ids = [str(InstrumentId(s.strip())) for s in instrument_ids.split(",") if s.strip()]
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"instrument_ids 非法: {exc}") from exc
+            required_days: list[str] | None = None
+            if start_date or end_date:
+                try:
+                    if not start_date or not end_date:
+                        raise CnDataGateError("A 股预检必须同时提供 start_date 和 end_date")
+                    start_day = strict_cn_date(start_date, field="预检开始日", raw_symbol="A 股")
+                    end_day = strict_cn_date(end_date, field="预检结束日", raw_symbol="A 股")
+                    if start_day > end_day:
+                        raise CnDataGateError(f"预检开始日 {start_day} 不能晚于结束日 {end_day}")
+                except CnDataGateError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
+                from market.akshare_provider import fetch_cn_trading_calendar
+
+                calendar = load_cn_trading_calendar(fetch_cn_trading_calendar())
+                if not calendar.covers(start_day, end_day):
+                    raise HTTPException(
+                        status_code=400,
+                        detail=(
+                            f"交易日历未覆盖请求区间 {start_day} ~ {end_day}"
+                            f"（可用范围 {calendar.first} ~ {calendar.last}）"
+                        ),
+                    )
+                required_days = calendar.trade_days_between(start_day, end_day)
+                if not required_days:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"请求区间 {start_day} ~ {end_day} 内没有交易日",
+                    )
+            available: list[dict] = []
+            missing: list[dict] = []
+            with get_db_session() as db:
+                for instrument_id in cn_ids:
+                    spec = cn_a_share_spec(instrument_id)
+                    datasets = (
+                        db.query(MarketDataDataset)
+                        .filter_by(
+                            instrument_id=spec.instrument_id,
+                            source="akshare_tx",
+                            data_type="kline",
+                            interval="1d",
+                            adjust="raw",
+                        )
+                        .all()
+                    )
+                    dataset = datasets[0] if len(datasets) == 1 else None
+                    item = {"symbol": spec.raw_symbol, "interval": "1d"}
+                    # 零条或重复绑定都不算可用；重复绑定留给引擎门禁明确拒绝。
+                    covered = dataset is not None
+                    if covered and required_days is not None:
+                        if dataset.start_ts is None or dataset.end_ts is None:
+                            covered = False
+                        else:
+                            covered = (
+                                ns_to_cn_date(dataset.start_ts) <= required_days[0]
+                                and ns_to_cn_date(dataset.end_ts) >= required_days[-1]
+                            )
+                        if not covered:
+                            item["requested_start"] = required_days[0]
+                            item["requested_end"] = required_days[-1]
+                    (available if covered else missing).append(item)
+            return ApiResponse(
+                code=0,
+                message="A 股数据预检完成",
+                data={
+                    "all_available": not missing,
+                    "missing": [{**item, "expected_path": "cn_a_daily_klines"} for item in missing],
+                    "available": available,
+                },
+            )
 
         if bool(instrument_ids) == bool(raw_symbols):
             raise HTTPException(status_code=400, detail="instrument_ids 与 raw_symbols 必须且只能提供一个")
@@ -468,6 +575,16 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
             )
         # pool_id 保留原值入库便于详情页溯源；请求模型不接受旧 symbols 别名。
         request.backtest_config.instrument_ids = resolved_instrument_ids
+        if request.backtest_config.trading_mode == "equity":
+            try:
+                venues = {cn_a_share_spec(value).venue for value in resolved_instrument_ids}
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if len(venues) > 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）",
+                )
 
     try:
         logger.info("=" * 80)
@@ -955,6 +1072,10 @@ def get_backtest_detail(
             equity_curve: list = []
             positions: list = []
             factors: dict = {}
+            # A 股来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
+            cn_a_metadata = None
+            fee_model = None
+            currency = None
             skipped_instrument_ids: dict = {}
             # 保证金模拟结果：旧结果 JSON 无这些键时保持空值，前端按「无强平」降级
             liquidation_events: list = []
@@ -974,6 +1095,8 @@ def get_backtest_detail(
             if isinstance(json_result, dict):
                 status = json_result.get("status") or status
                 results = json_result.get("results") or {}
+                fee_model = results.get("fee_model")
+                currency = results.get("currency")
                 # 决策记录在 results 顶层（任务级），不随品种视图切换
                 decisions = results.get("decisions") or []
                 # 无数据被跳过的标的（完整 ID → 原因）
@@ -991,6 +1114,12 @@ def get_backtest_detail(
                     equity_curve = view["equity_curve"]
                     positions = view["positions"]
                     factors = {}
+                    cn_a_metadata = {
+                        entry_id: entry["cn_a_metadata"]
+                        for entry_id, entry in entries.items()
+                        if isinstance(entry, dict) and entry.get("cn_a_metadata")
+                    } or None
+                    currency = currency or view.get("currency")
                     liquidation_events = view.get("liquidation_events") or []
                     insurance_fund_loss = view.get("insurance_fund_loss") or 0.0
                     price_basis = view.get("price_basis") or "close"
@@ -1017,6 +1146,8 @@ def get_backtest_detail(
                     equity_curve = entry.get("equity_curve") or []
                     positions = entry.get("positions") or []
                     factors = entry.get("factors") or {}
+                    cn_a_metadata = entry.get("cn_a_metadata") or results.get("cn_a_metadata")
+                    currency = entry.get("currency") or currency
                     # 强平事件随品种条目走；旧结果无该键时保持空列表
                     liquidation_events = entry.get("liquidation_events") or []
                     insurance_fund_loss = entry.get("insurance_fund_loss") or 0.0
@@ -1039,6 +1170,11 @@ def get_backtest_detail(
                 "unclosed_fills": unclosed_fills,
                 "positions": positions,
                 "factors": factors,
+                # A 股可解释性元数据：单品种为 dict，组合视图为 {ID: metadata}；
+                # 旧结果无这些键时为 null，不影响加密详情。
+                "cn_a_metadata": cn_a_metadata,
+                "fee_model": fee_model,
+                "currency": currency,
                 # 保证金模拟结果（逐档强平审计视图 + 穿仓损失），前端据此渲染强平卡片
                 "liquidation_events": liquidation_events,
                 "insurance_fund_loss": insurance_fund_loss,

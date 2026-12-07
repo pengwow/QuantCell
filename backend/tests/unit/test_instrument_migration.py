@@ -589,6 +589,21 @@ def test_task_top_level_futures_inherited_by_child_config() -> None:
     assert migrated["config"]["instrument_ids"] == ids
 
 
+def test_task_existing_cn_equity_id_passes_mode_validation() -> None:
+    task = {
+        "trading_mode": "equity",
+        "instrument_ids": ["600000.XSHG"],
+        "config": {
+            "trading_mode": "equity",
+            "market": "cn_a",
+            "instrument_ids": ["600000.XSHG"],
+        },
+    }
+    migrated, ids = migrate_backtest_task_file(task, location="task:cn-a", default_venue=None, overrides=None)
+    assert ids == ["600000.XSHG"]
+    assert migrated["config"]["instrument_ids"] == ids
+
+
 def test_task_existing_id_venue_must_match_recorded_exchange() -> None:
     task = {
         "exchange": "okx",

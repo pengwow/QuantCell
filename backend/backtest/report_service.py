@@ -138,6 +138,14 @@ def _collect_report_data(backtest_id: str, instrument_id: str | None) -> dict:
         "trades_truncated": len(contract_trades) > _TRADES_LIMIT,
         "instruments_summary": instruments_summary if is_multi else [],
         "skipped_instrument_ids": results.get("skipped_instrument_ids") or {},
+        # A 股可解释性：报告导出同样保留来源、费用和限制，不能只在页面可见。
+        "cn_a_metadata": (
+            {instrument_id: e.get("cn_a_metadata") for instrument_id, e in entries.items() if e.get("cn_a_metadata")}
+            if use_portfolio
+            else (entries.get(view_instrument_id) or {}).get("cn_a_metadata")
+        ),
+        "fee_model": results.get("fee_model"),
+        "currency": results.get("currency") or (view.get("currency") if use_portfolio else entry.get("currency")),
     }
 
 
@@ -251,12 +259,23 @@ def build_config_rows(backtest_config: dict, view_instrument_id: str, capital_mo
         ("交易标的", "、".join(instrument_ids) or "—"),
         ("K线周期", cfg.get("interval") or "—"),
         ("时间范围", f"{cfg.get('start_time') or '—'} ~ {cfg.get('end_time') or '—'}"),
-        ("初始资金", cfg.get("initial_cash", "—")),
+        ("初始资金", f"{cfg.get('initial_cash', '—')} {cfg.get('base_currency') or ''}".strip()),
         ("资金使用方式", mode_label),
     ]
     for extra in ("candle_type", "market_type"):
         if cfg.get(extra):
             rows.append((extra, cfg[extra]))
+    if cfg.get("trading_mode") == "equity":
+        rows.append(("市场", "cn_a（沪深主板 A 股）"))
+        rows.append(("币种", cfg.get("base_currency") or "CNY"))
+        rows.append(
+            (
+                "佣金/印花税/过户费",
+                f"{cfg.get('commission_rate', cfg.get('commission'))} / "
+                f"{cfg.get('stamp_duty_rate', 0)}（仅卖出） / "
+                f"{cfg.get('transfer_fee_rate', 0)}（买卖双向）",
+            )
+        )
     return rows
 
 

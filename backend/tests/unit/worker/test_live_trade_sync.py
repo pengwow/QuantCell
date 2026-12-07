@@ -89,6 +89,17 @@ def test_symbol_contract_and_since(fake_adapter):
     assert s._since > 0
 
 
+def test_duplicate_raw_symbol_identity_is_rejected(fake_adapter):
+    """同一 raw 对应多个完整身份时不能静默覆盖，否则成交/仓位可能记错标的。"""
+    with pytest.raises(ValueError, match="raw symbol BTCUSDT 同时映射到"):
+        LiveTradeSync(
+            worker_id=7,
+            api_key="k",
+            api_secret="s",
+            instrument_ids=["BTCUSDT-PERP.BINANCE", "BTCUSDT.BINANCE"],
+        )
+
+
 def test_to_trade_data_mapping(fake_adapter):
     s = _make_sync()
     trade = _rust_trade("373270969", side="buy", qty=0.5, price=60000.0, realized_pnl="12.5", order_type="MARKET")

@@ -120,6 +120,10 @@ class BacktestService:
         config = task.get("config", {}) or {}
         if config.get("data_type", "kline") != "kline":
             return
+        if config.get("trading_mode") == "equity" and config.get("market") == "cn_a":
+            # A 股只允许 market adapter 的完整 ID 下载；绝不能把 600000 当
+            # Binance raw symbol 交给 CCXT。是否缺数据由 engine 的专用表门禁判定。
+            return
         start_raw, end_raw = config.get("start_time"), config.get("end_time")
         if not start_raw or not end_raw:
             return
@@ -500,6 +504,7 @@ class BacktestService:
         portfolio = results.get("portfolio") if isinstance(results, dict) else None
         metrics = portfolio.get("metrics") if isinstance(portfolio, dict) else None
         metrics = metrics if isinstance(metrics, list) else []
+        currency = portfolio.get("currency") if isinstance(portfolio, dict) else None
 
         # 交易/持仓拼接：交易 timestamp 为秒级，直接按其排序
         all_trades: list[dict[str, Any]] = []
@@ -545,6 +550,7 @@ class BacktestService:
 
         return {
             "metrics": metrics,
+            "currency": currency,
             "trades": all_trades,
             "equity_curve": merged_curve,
             "positions": all_positions,

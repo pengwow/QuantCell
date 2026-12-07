@@ -113,7 +113,7 @@ class BacktestConfig(BaseSchema):
         default=0.001,
         ge=0,
         le=1,
-        description="手续费率",
+        description="手续费率（兼容字段；A 股未单独配置 commission_rate 时作为券商佣金）",
         json_schema_extra={"example": 0.001},
     )
     exclusive_orders: bool = Field(
@@ -164,8 +164,38 @@ class BacktestConfig(BaseSchema):
     )
     trading_mode: str = Field(
         default="spot",
-        description="交易模式: spot 现货 / futures 永续合约（永续模式会构造 swap 品种并结算资金费）",
+        description="交易模式: spot 现货 / futures 永续合约（永续模式会构造 swap 品种并结算资金费）/ equity 股票",
         json_schema_extra={"example": "spot"},
+    )
+    market: str = Field(
+        default="",
+        description="市场域：加密留空或 spot/um/cm；A 股必须为 cn_a（与 trading_mode=equity 配套）",
+        json_schema_extra={"example": "cn_a"},
+    )
+    commission_rate: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="A 股券商佣金率（买卖双向）；None 时回退 commission",
+        json_schema_extra={"example": 0.00025},
+    )
+    runner: Literal["kernel", "legacy", "rust", "python"] = Field(
+        default="kernel",
+        description="回测执行路径；A 股仅支持 kernel，legacy/rust/python 缺少 T+1/整手语义",
+    )
+    stamp_duty_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="A 股卖出印花税率（仅卖出收取；由调用方按历史区间显式配置，不硬编码）",
+        json_schema_extra={"example": 0.0005},
+    )
+    transfer_fee_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="A 股过户费率（买卖双向；由调用方按历史区间显式配置）",
+        json_schema_extra={"example": 0.00001},
     )
     margin_specs: list[InstrumentMarginSpec] = Field(
         default_factory=list,
@@ -185,8 +215,50 @@ class BacktestConfig(BaseSchema):
             raise ValueError("instrument_ids 与 pool_id 必须提供其一")
         # 入口即拒绝缺少 venue 的旧代码，避免后续把它误当完整身份。
         self.instrument_ids = [str(InstrumentId(value)) for value in self.instrument_ids]
-        if self.instrument_ids:
+        if self.instrument_ids and self.trading_mode != "equity":
             validate_instrument_ids_for_trading_mode(self.instrument_ids, self.trading_mode)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cn_a_equity(self) -> BacktestConfig:
+        """A 股回测的严格组合约束（spec FR-7）。
+
+        equity/cn_a/1d/CNY/per_symbol 必须配套；不支持共享资金、混合币种、
+        杠杆保证金与加密 ID。自选组（pool_id）成分在 routes 展开后还会再校验。
+        """
+        if self.trading_mode != "equity":
+            if self.market == "cn_a":
+                raise ValueError("market=cn_a 必须与 trading_mode=equity 配套")
+            return self
+        if self.market != "cn_a":
+            raise ValueError("trading_mode=equity 当前仅支持 market=cn_a（沪深主板 A 股）")
+        if self.interval != "1d":
+            raise ValueError("A 股回测当前仅支持 interval=1d（日线）")
+        if self.base_currency.upper() != "CNY":
+            raise ValueError("A 股回测必须使用 base_currency=CNY（单币种，不支持 USDT 混合）")
+        if self.capital_mode != "per_symbol":
+            raise ValueError("A 股回测当前仅支持 capital_mode=per_symbol（各标的独立现金池）")
+        if self.margin_specs:
+            raise ValueError("A 股回测不支持杠杆/保证金配置")
+        if self.runner != "kernel":
+            raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
+        # 函数内 import：market.cn_gate 依赖 pandas 等重依赖，schemas 是 API
+        # 契约层，后端启动/CLI 解析阶段就会被加载，顶层 import 会拖慢冷启动。
+        from market.cn_a_share import cn_a_share_spec
+        from market.cn_gate import strict_cn_date
+
+        start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
+        end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")
+        if start_date > end_date:
+            raise ValueError(f"start_time {start_date} 不能晚于 end_time {end_date}")
+
+        venues = set()
+        for instrument_id in self.instrument_ids:
+            spec = cn_a_share_spec(instrument_id)  # 非 XSHG/XSHE、非主板代码在此明确拒绝
+            venues.add(spec.venue)
+        if len(venues) > 1:
+            # 引擎按完整 ID 隔离账本，但首轮不提供跨交易日历/多场所组合口径。
+            raise ValueError("A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）")
         return self
 
     @model_validator(mode="after")

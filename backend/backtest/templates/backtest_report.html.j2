@@ -101,6 +101,28 @@
     </p>
   </section>
 
+  {% if cn_a_metadata %}
+  <section>
+    <h2>A 股数据与费用</h2>
+    {% set cn_items = cn_a_metadata.values() if cn_a_metadata is mapping and 'instrument_id' not in cn_a_metadata else [cn_a_metadata] %}
+    {% for item in cn_items %}
+      {% if item %}
+      <table class="kv" style="margin-bottom: 12px">
+        <tr><th>标的</th><td>{{ item.instrument_id }}</td></tr>
+        <tr><th>数据来源</th><td>{{ item.source }} · provider {{ item.provider_version or "—" }} · {{ item.adjust }} · {{ item.row_count }} bars</td></tr>
+        <tr><th>数据区间</th><td>{{ item.start_date }} ~ {{ item.end_date }}</td></tr>
+        <tr><th>规格版本</th><td>{{ item.spec_version }} · lot={{ item.lot_size }} · T+1={{ item.t_plus_one }}</td></tr>
+        <tr><th>公司行为</th><td>{{ item.corporate_actions.status }}（{{ item.corporate_actions.source }}）；仅表示本次查询未发现事件，不代表已完整处理公司行为</td></tr>
+        <tr><th>已知限制</th><td>{{ item.limitations | join("；") }}</td></tr>
+      </table>
+      {% endif %}
+    {% endfor %}
+    {% if fee_model %}
+    <p>费用模型：佣金 {{ fee_model.commission_rate }}（买卖双向）；印花税 {{ fee_model.stamp_duty_rate }}（仅卖出）；过户费 {{ fee_model.transfer_fee_rate }}（买卖双向）。币种 {{ currency or "CNY" }}，固定费率作用于整个回测区间。</p>
+    {% endif %}
+  </section>
+  {% endif %}
+
   {% if instruments_summary %}
   <section>
     <h2>多品种摘要</h2>

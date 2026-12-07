@@ -171,7 +171,7 @@ class LiveTradeSync:
             instrument_ids: 完整统一标的 ID；交易所请求由 to_raw_symbol 转换
             testnet: 与 LiveDriver v1 边界一致，默认 Binance 合约测试网
         """
-        from instrument_ids import InstrumentId, to_raw_symbol
+        from instrument_ids import InstrumentId, raw_instrument_map, to_raw_symbol
 
         if not instrument_ids:
             raise ValueError("LiveTradeSync 至少需要一个 instrument_id")
@@ -184,7 +184,8 @@ class LiveTradeSync:
         self.raw_symbols = [to_raw_symbol(value) for value in parsed_ids]
         self.raw_symbol = self.raw_symbols[0]
         self._instrument_id_set = frozenset(parsed_ids)
-        self._instrument_by_raw = dict(zip(self.raw_symbols, parsed_ids, strict=True))
+        # 同 raw 多身份必须在启动时拒绝：交易所回报只有 raw symbol，静默 dict 覆盖会记错账。
+        self._instrument_by_raw = raw_instrument_map(parsed_ids)
 
         # 成交广播信封的 strategy_id：worker↔strategy 绑定运行期不变，
         # 惰性解析一次并缓存（构造期不查库，纯逻辑测试无需 DB 也能构造）

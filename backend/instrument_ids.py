@@ -80,14 +80,21 @@ def to_raw_symbol(instrument_id: str | InstrumentId) -> str:
 
 
 def validate_instrument_ids_for_trading_mode(instrument_ids: list[str] | tuple[str, ...], trading_mode: str) -> None:
-    """回测/运行模式必须与每个加密 ID 的合约类别一致，禁止spot 配置跑永续。
+    """回测/运行模式必须与每个 ID 的市场/合约类别一致。
 
-    当前 ``-PERP`` 是唯一已实现的衍生身份标记；股票/期货不能仅凭这个后缀猜测，
-    因此这里只检查已知加密永续，其他非 PERP ID 暂按现货口径由对应适配器负责。
+    加密检查 ``-PERP`` 后缀；A 股委托给 ``market.cn_a_share`` 的显式主板规格，
+    不能走加密 quote 推断。其他市场不能仅凭后缀猜测，由对应适配器负责。
     """
     mode = str(trading_mode or "spot").lower()
+    if mode == "equity":
+        # 函数内 import：cn_a_share 反向依赖本模块，顶部导入会形成循环。
+        from market.cn_a_share import cn_a_share_spec
+
+        for value in instrument_ids:
+            cn_a_share_spec(value)
+        return
     if mode not in {"spot", "futures"}:
-        raise ValueError(f"不支持的 trading_mode={trading_mode!r}，可选 spot/futures")
+        raise ValueError(f"不支持的 trading_mode={trading_mode!r}，可选 spot/futures/equity")
     expected_perp = mode == "futures"
     for value in instrument_ids:
         parsed = InstrumentId(value)
