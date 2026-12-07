@@ -32,6 +32,7 @@ import DecisionDetailDrawer, { fmtDecisionTs, humanizeFallbackReason } from './D
 import type { MetricColor } from './metricCards';
 import { formatMetricValue, visibleMetricCards } from './metricCards';
 import TradeTable, { type Trade } from '../../components/TradeTable';
+import CnAResultPanel from './CnAResultPanel';
 import {
   buildLeverageMap,
   type BacktestFill,
@@ -211,6 +212,9 @@ interface BacktestResponse {
   insurance_fund_loss?: number;
   // cascade 策略决策记录（回测结束后从录制 JSONL 采集；非 cascade 策略无此字段）
   decisions?: CascadeDecisionRecord[];
+  cn_a_metadata?: import('@/types/backtest').CnAMetadata | Record<string, import('@/types/backtest').CnAMetadata> | null;
+  fee_model?: import('@/types/backtest').CnAFeeModel | null;
+  currency?: string | null;
   status: string;
   created_at: string;
 }
@@ -523,7 +527,8 @@ const BacktestDetail = () => {
         </>
       }
     >
-      <div className="space-y-3">
+      {/* antd v6 下 Tailwind space-y 的 margin 可能被 CSS-in-JS 覆盖，统一用 Flex gap */}
+      <Flex vertical gap="middle">
         {/* 失败原因：放页首，避免 failed 任务（KPI 全空）看起来像空壳；原文 mono 可换行 */}
         {failMessage && (
           <div className="bt-fail-block">
@@ -731,6 +736,10 @@ const BacktestDetail = () => {
             </div>
           </Flex>
         </Card>
+
+        {backtestData.cn_a_metadata && (
+          <CnAResultPanel metadata={backtestData.cn_a_metadata} feeModel={backtestData.fee_model} />
+        )}
 
         {/* 绩效分析图表 */}
         <Card title={t('backtest_equity_curve')} className="qc-card">
@@ -1126,7 +1135,7 @@ const BacktestDetail = () => {
           record={detailRecord}
           onClose={() => setDetailRecord(null)}
         />
-      </div>
+      </Flex>
 
       {/* 全部交易标的弹窗（标的过多时点开查看） */}
       <Modal

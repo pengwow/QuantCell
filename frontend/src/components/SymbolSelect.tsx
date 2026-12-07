@@ -21,6 +21,7 @@ import type { DataPoolRecord } from '@/api/dataApi';
 import { QUANT_COLORS } from '@/utils/colors';
 import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
 import {
+  buildCnAInstrumentId,
   buildCryptoInstrumentId,
   InstrumentIdError,
   isInstrumentId,
@@ -50,6 +51,8 @@ export interface SymbolSelectProps extends Omit<SelectProps, 'options'> {
   instrumentMode?: {
     exchange?: string;
     marketType?: string;
+    /** cn_a 时按六位代码推导 XSHG/XSHE，绝不走加密 ID/交易所推断。 */
+    market?: 'crypto' | 'cn_a';
   };
   /** 交易所未确定时选择 raw 标的/自选组的提示；缺省使用通用 i18n 文案。 */
   venueRequiredMessage?: string;
@@ -106,10 +109,13 @@ export default function SymbolSelect({
   const instrumentMarketType = instrumentMode?.marketType;
 
   const toOptionValue = (symbol: string): string => {
-    if (instrumentMode && isInstrumentId(symbol)) return normalizeInstrumentId(symbol);
+    if (instrumentMode && isInstrumentId(symbol)) {
+      return instrumentMode.market === 'cn_a' ? buildCnAInstrumentId(symbol) : normalizeInstrumentId(symbol);
+    }
     const raw = valueFormat === 'compact' ? toCompact(symbol) : symbol;
     if (!instrumentMode) return raw;
     try {
+      if (instrumentMode.market === 'cn_a') return buildCnAInstrumentId(raw);
       return buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
     } catch (error) {
       // 未选交易所时保留 raw 仅用于展示；onChange 会阻止提交并提示，不猜测 venue。
@@ -122,14 +128,19 @@ export default function SymbolSelect({
     if (!instrumentMode) {
       return valueFormat === 'compact' ? toCompact(value) : value;
     }
-    if (isInstrumentId(value)) return normalizeInstrumentId(value);
+    if (isInstrumentId(value)) {
+      return instrumentMode.market === 'cn_a' ? buildCnAInstrumentId(value) : normalizeInstrumentId(value);
+    }
+    if (instrumentMode.market === 'cn_a') return buildCnAInstrumentId(value);
     if (!instrumentExchange?.trim()) throw new InstrumentIdError('VENUE_REQUIRED', value);
     // 已选交易所时，手动输入的非 pool 值仍必须是完整 ID，不静默补 venue。
     throw new InstrumentIdError('INVALID_INSTRUMENT_ID', value);
   };
 
   const poolRawToInstrument = (raw: string): string =>
-    buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
+    instrumentMode?.market === 'cn_a'
+      ? buildCnAInstrumentId(raw)
+      : buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
 
   useEffect(() => {
     if (source) return undefined;
@@ -192,7 +203,7 @@ export default function SymbolSelect({
     if (!groups.length) return picked;
     // 组内已列的标的从平铺段去掉（同一 symbol 在组里和平铺里出现两次会让用户以为有两个）
     return [...groups, ...picked.filter((option) => !seen.has(option.value))];
-  }, [loaded, withPools, valueFormat, instrumentMode, instrumentExchange, instrumentMarketType, t]);
+  }, [loaded, withPools, valueFormat, instrumentMode, instrumentExchange, instrumentMarketType, instrumentMode?.market, t]);
 
   // 多选：pool_<id> 当场展开成组内 raw 成分，再按当前 exchange/market_type
   // 映射成完整 instrument_id，去重保序；缺 venue 时拒绝本次选择。

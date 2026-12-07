@@ -742,18 +742,37 @@ export const backtestApi = {
     raw_symbols?: string[];
     intervals: string[];
     candle_type?: string;
+    /** A 股按请求区间核对数据集覆盖；加密预检保持原有文件存在性语义。 */
+    start_date?: string;
+    end_date?: string;
   }) =>
     apiRequest.get('/backtest/precheck-data', {
       instrument_ids: params.instrument_ids?.join(','),
       raw_symbols: params.raw_symbols?.join(','),
       intervals: params.intervals.join(','),
       candle_type: params.candle_type || 'spot',
+      start_date: params.start_date,
+      end_date: params.end_date,
     }) as Promise<{
       all_available: boolean;
       /** 数据层返回 raw symbol；调用方必须用本次完整 ID 列表精确反查后再展示/下载。 */
       missing: Array<{ symbol: string; interval: string; expected_path: string }>;
       available: Array<{ symbol: string; interval: string }>;
     }>,
+
+  /** A 股日线独立下载入口（完整 ID + YYYY-MM-DD），不得复用加密采集任务。 */
+  downloadCnADaily: (params: {
+    instrument_id: string;
+    start_date: string;
+    end_date: string;
+  }): Promise<{
+    instrument_id: string;
+    rows_fetched: number;
+    rows_added: number;
+    source: string;
+    adjust: string;
+    currency: string;
+  }> => apiRequest.post('/market/cn-a/daily-klines/download', params),
 
   runBacktest: <T>(data: T, signal?: AbortSignal): Promise<{
     status: string;

@@ -69,6 +69,47 @@ export interface BacktestMetric {
   value: number | string;
 }
 
+export interface CnACorporateActionMetadata {
+  status: 'none_detected' | string;
+  source: string;
+  coverage_start?: string | null;
+  coverage_end?: string | null;
+}
+
+export interface CnAMetadata {
+  instrument_id: InstrumentId;
+  venue: 'XSHG' | 'XSHE';
+  raw_symbol: string;
+  currency: 'CNY';
+  market: 'cn_a';
+  instrument_class: 'equity';
+  spec_version: string;
+  multiplier: string;
+  lot_size: number;
+  price_tick: string;
+  t_plus_one: boolean;
+  source: string;
+  adjust: 'raw' | string;
+  interval: '1d' | string;
+  row_count: number;
+  start_date: string;
+  end_date: string;
+  provider_version?: string | null;
+  corporate_actions: CnACorporateActionMetadata;
+  limitations: string[];
+}
+
+export interface CnAFeeModel {
+  currency: 'CNY';
+  commission_rate: number;
+  commission_sides: 'buy_and_sell';
+  stamp_duty_rate: number;
+  stamp_duty_sides: 'sell_only';
+  transfer_fee_rate: number;
+  transfer_fee_sides: 'buy_and_sell';
+  scope: string;
+}
+
 // 回测配置接口
 export interface BacktestConfig {
   instrument_ids: InstrumentId[];
@@ -77,6 +118,12 @@ export interface BacktestConfig {
   interval: string;
   initial_cash: number;
   commission: number;
+  trading_mode?: 'spot' | 'futures' | 'equity' | string;
+  market?: string;
+  base_currency?: string;
+  commission_rate?: number | null;
+  stamp_duty_rate?: number;
+  transfer_fee_rate?: number;
   capital_mode?: 'per_symbol' | 'shared';   // 资金使用方式：各品种独立资金池 / 组合共享资金池
 }
 
@@ -193,6 +240,10 @@ export interface BacktestDetailData {
   unclosed_fills?: BacktestFill[];
   status: string;
   created_at: string;
+  /** 单品种为对象，组合视图为 {instrument_id: CnAMetadata}；旧结果缺省 */
+  cn_a_metadata?: CnAMetadata | Record<string, CnAMetadata> | null;
+  fee_model?: CnAFeeModel | null;
+  currency?: 'CNY' | string | null;
 }
 
 /** 逐笔成交展示行（后端 rl_service fill_rows 契约） */

@@ -65,6 +65,46 @@ export function buildCryptoInstrumentId(
   return `${compact}${suffix}.${venue}`;
 }
 
+const CN_A_SSE_PREFIXES = ['600', '601', '603', '605'] as const;
+const CN_A_SZSE_PREFIXES = ['000', '001', '002', '003'] as const;
+
+/** 沪深主板普通 A 股：与后端 market/cn_a_share.py 的代码段保持同一显式边界。 */
+export function buildCnAInstrumentId(rawSymbol: string): InstrumentId {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  if (raw.includes('.')) {
+    const normalized = normalizeInstrumentId(raw);
+    const [code, venue] = [
+      normalized.slice(0, normalized.lastIndexOf('.')),
+      instrumentIdVenue(normalized),
+    ];
+    const derived = cnAVenueForCode(code);
+    if (venue !== derived) {
+      throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    }
+    return normalized;
+  }
+  return `${raw}.${cnAVenueForCode(raw)}`;
+}
+
+export function cnAVenueForCode(code: string): 'XSHG' | 'XSHE' {
+  if (!/^\d{6}$/.test(code)) {
+    throw new InstrumentIdError('INVALID_INSTRUMENT_ID', code);
+  }
+  if (CN_A_SSE_PREFIXES.some((prefix) => code.startsWith(prefix))) return 'XSHG';
+  if (CN_A_SZSE_PREFIXES.some((prefix) => code.startsWith(prefix))) return 'XSHE';
+  throw new InstrumentIdError('INVALID_INSTRUMENT_ID', code);
+}
+
+export function isCnAInstrumentId(value: string | null | undefined): boolean {
+  if (!value || !isInstrumentId(value)) return false;
+  try {
+    buildCnAInstrumentId(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 用数据层 raw symbol 在“本次已选择的完整 ID 列表”中反查对应身份。
  * 只做候选内匹配，绝不根据 raw 猜测 venue；找不到时返回 null。
