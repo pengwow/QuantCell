@@ -4300,5 +4300,6 @@
   "dm_stock_quality_calendar_note": "连续性按工作日近似校验，交易所节假日会被算作缺口（接入交易日历后消除）。",
   "dm_stock_quality_empty": "该标的暂无日线数据，先到「数据采集」跑一次日线采集。",
   "dm_stock_quality_missing_dates": "缺失交易日",
-  "dm_stock_quality_abnormal": "异常涨跌 / 量"
+  "dm_stock_quality_abnormal": "异常涨跌 / 量",
+  "dm_stock_quality_failed": "质量检查失败"
 }

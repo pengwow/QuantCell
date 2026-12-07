@@ -4300,5 +4300,6 @@
   "dm_stock_quality_calendar_note": "Continuity uses a weekday approximation; exchange holidays count as gaps until a trading calendar is wired in.",
   "dm_stock_quality_empty": "No daily bars for this instrument yet — run a daily collection on the Collection tab first.",
   "dm_stock_quality_missing_dates": "Missing days",
-  "dm_stock_quality_abnormal": "Abnormal price / volume"
+  "dm_stock_quality_abnormal": "Abnormal price / volume",
+  "dm_stock_quality_failed": "Quality check failed"
 }

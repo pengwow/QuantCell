@@ -44,6 +44,8 @@ export default function StockQualityPane() {
   const [range, setRange] = useState<[string, string] | null>(null);
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<KlineQualityReport | null>(null);
+  // 400 的业务原因（如创业板 / 科创板暂不支持）要显示出来，不能只丢 console
+  const [error, setError] = useState<string | null>(null);
 
   const loadInstruments = useCallback(async () => {
     try {
@@ -64,6 +66,7 @@ export default function StockQualityPane() {
     const active = target ?? symbol;
     if (!active) return;
     setLoading(true);
+    setError(null);
     try {
       const response = await dataApi.checkKlineQuality({
         symbol: active,
@@ -73,12 +76,15 @@ export default function StockQualityPane() {
         end: range?.[1],
       });
       setReport(response);
-    } catch (error) {
-      console.error('Stock quality check failed:', error);
+    } catch (err) {
+      // axios 拦截器把 FastAPI 的 detail 包进 ApiError.message
+      const detail = err instanceof Error ? err.message : '';
+      setError(detail || t('dm_stock_quality_failed'));
+      console.error('Stock quality check failed:', err);
     } finally {
       setLoading(false);
     }
-  }, [range, symbol]);
+  }, [range, symbol, t]);
 
   const details = report?.details;
   const continuity = details?.continuity;
@@ -147,7 +153,16 @@ export default function StockQualityPane() {
           description={t('dm_stock_quality_consistency_desc')}
         />
 
-        {!report && !loading && (
+        {error && (
+          <Alert
+            type="warning"
+            showIcon
+            title={t('dm_stock_quality_failed')}
+            description={error}
+          />
+        )}
+
+        {!report && !loading && !error && (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}
             description={t('dm_empty_pick_check')}
