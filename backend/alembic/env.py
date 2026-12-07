@@ -33,6 +33,7 @@ init_database_config()
 # 否则空库 bootstrap 的 create_all 会漏建这三张表
 import research.models  # 副作用导入：把 research 模型注册进 Base.metadata
 from collector.db.database import engine
+from collector.db.instrument_catalog import ensure_instrument_view
 
 # 设置target_metadata
 target_metadata = Base.metadata
@@ -79,6 +80,7 @@ def _bootstrap_empty_database(connection) -> bool:
     """
     if not inspect(connection).get_table_names():
         Base.metadata.create_all(bind=connection)
+        ensure_instrument_view(connection)
         head = ScriptDirectory.from_config(config).get_current_head()
         if head is None:
             raise RuntimeError("alembic 没有可用的 head，无法初始化空库")

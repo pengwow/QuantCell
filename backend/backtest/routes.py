@@ -38,7 +38,7 @@ from common.notifications.task_notices import (
     TASK_STATUS_SUCCEEDED,
     notify_task_event,
 )
-from instrument_ids import InstrumentId, crypto_instrument_id
+from instrument_ids import InstrumentId
 from jobs.backtest_manager import backtest_job_manager
 from jobs.pool import JobPoolFullError, pool_enabled
 from strategy.decision_recording import default_replay_dir, load_record_by_seq
@@ -164,12 +164,12 @@ def compensate_interrupted_tasks() -> int:
 
 
 def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
-    """数据池 raw 成分 → 完整 ID；venue 只能来自 CryptoSymbol.exchange。
+    """数据池 raw 成分 → 完整 ID；venue/类别只能来自 crypto_instruments。
 
     数据池目前没有 venue/合约类别字段。查不到唯一交易所或同一 raw 跨交易所
     存在时，不能默认 BINANCE，也不能按下标猜测，直接要求用户改用显式 ID。
     """
-    from collector.db.models import CryptoSymbol
+    from collector.db.models import CryptoInstrument
     from utils.db_session import get_db_session
     from vocab import normalize_symbol
 
@@ -191,24 +191,27 @@ def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
             except ValueError:
                 pass
             normalized = normalize_symbol(raw)
-            # 数据池可能保存 BTC_USDT/BTC-USDT，而采集表保存 BTCUSDT；
+            # 数据池可能保存 BTC_USDT/BTC-USDT，而目录保存 BTCUSDT；
             # 在本次少量成分集合内按 normalize_symbol 对齐，不做交易所默认猜测。
-            candidate_rows = db.query(CryptoSymbol.symbol, CryptoSymbol.exchange, CryptoSymbol.type).all()
-            rows = [
-                (exchange, market_type)
-                for stored_symbol, exchange, market_type in candidate_rows
-                if normalize_symbol(stored_symbol) == normalized
-            ]
-            venues = {str(exchange).upper() for exchange, _market_type in rows if exchange}
-            if len(venues) != 1:
+            candidate_rows = db.query(
+                CryptoInstrument.instrument_id,
+                CryptoInstrument.raw_symbol,
+                CryptoInstrument.instrument_class,
+            ).all()
+            candidates = {
+                instrument_id
+                for instrument_id, stored_symbol, stored_class in candidate_rows
+                if normalize_symbol(stored_symbol) == normalized and stored_class == instrument_class
+            }
+            if len(candidates) != 1:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"自选组成分 {raw} 无法确定唯一 venue（候选: {sorted(venues)}）；"
+                        f"自选组成分 {raw} 无法确定唯一 instrument_id（候选: {sorted(candidates)}）；"
                         "请在 instrument_ids 中显式提供 SYMBOL.VENUE"
                     ),
                 )
-            resolved.append(str(crypto_instrument_id(normalized, next(iter(venues)), instrument_class)))
+            resolved.append(next(iter(candidates)))
     return resolved
 
 

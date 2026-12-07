@@ -8,7 +8,7 @@
   get_task_status / fetch_symbols_from_exchange / get_crypto_symbols /
   get_all_tasks / get_kline_data / get_product_list / async_download_crypto /
   _async_download_kline / _async_download_other / export_crypto_data
-- CryptoSymbolService: sync_symbols / sync_all_exchanges 委托
+- CryptoInstrumentService: sync_symbols / sync_all_exchanges 委托
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # Worker.relationship("Strategy") 是字符串引用，两个 mapper 模块都注册后 configure 才能通过，
-# 否则在真实构造 CryptoSymbol 时触发 SQLAlchemy mapper 配置失败
+# 否则在真实构造 CryptoInstrument 时触发 SQLAlchemy mapper 配置失败
 import strategy.models
 import worker.models
 from collector.services.data_service import (
-    CryptoSymbolService,
+    CryptoInstrumentService,
     DataService,
     ExportData,
     GetData,
@@ -157,9 +157,9 @@ class TestGetData:
 # =================== sync_crypto_symbols ===================
 
 
-class TestSyncCryptoSymbols:
+class TestSyncCryptoInstruments:
     def test_sync_upserts_new_deactivates_missing(self):
-        existing = [MagicMock(symbol="BTCUSDT"), MagicMock(symbol="OLDUSDT")]
+        existing = [MagicMock(instrument_id="BTCUSDT.BINANCE"), MagicMock(instrument_id="OLDUSDT.BINANCE")]
         ex_patch, db_patch, _mock_exchange, mock_db = patch_ccxt_and_db(make_markets(), existing)
         with ex_patch, db_patch, patch("collector.services.data_service.init_database_config"):
             result = sync_crypto_symbols(exchange="binance")
@@ -169,9 +169,8 @@ class TestSyncCryptoSymbols:
         assert result["updated_count"] == 1  # BTCUSDT 走更新
         assert result["inserted_count"] == 1  # ETHUSDT 走插入
         assert result["deleted_count"] == 1  # OLDUSDT 标记删除
-        # 旧 symbol 被标记失效
-        assert existing[1].is_deleted is True
-        assert existing[1].active is False
+        # 旧标的被标记 delisted
+        assert existing[1].status == "delisted"
         # 新 symbol 入库并提交
         mock_db.add.assert_called_once()
         mock_db.commit.assert_called_once()
@@ -222,7 +221,7 @@ class TestSyncCryptoSymbols:
         ctx1 = MagicMock()
         ctx1.__enter__.return_value = first_db
 
-        second_symbols = [MagicMock(symbol="BTCUSDT")]
+        second_symbols = [MagicMock(instrument_id="BTCUSDT.BINANCE")]
         second_db = MagicMock()
         second_db.query.return_value.filter_by.return_value.all.return_value = second_symbols
         ctx2 = MagicMock()
@@ -414,13 +413,14 @@ class TestDataService:
         mock_q.filter.return_value = mock_q  # 允许多次 filter 链式调用
         mock_q.offset.return_value.limit.return_value.all.return_value = [
             MagicMock(
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
+                raw_symbol="BTCUSDT",
                 base="BTC",
                 quote="USDT",
-                active=True,
+                status="active",
+                instrument_class="spot",
                 precision='{"amount": 8}',
                 limits='{"min": 0.001}',
-                type="spot",
             )
         ]
         mock_db = MagicMock()
@@ -463,12 +463,12 @@ class TestDataService:
 
     def test_get_crypto_symbols_quote_specific_filters_that_quote(self):
         conds = self._collect_quote_filters(quote="btc")
-        assert any("crypto_symbols.quote" in c for c in conds), conds
+        assert any("crypto_instruments.quote" in c for c in conds), conds
 
     def test_get_crypto_symbols_quote_absent_keeps_config_quote(self):
         """不传 quote 时保持旧口径（系统配置计价货币），其它调用方依赖此行为。"""
         conds = self._collect_quote_filters()
-        assert any("crypto_symbols.quote" in c for c in conds), conds
+        assert any("crypto_instruments.quote" in c for c in conds), conds
 
     def test_get_crypto_symbols_failure(self):
         svc = DataService(db=MagicMock())
@@ -693,14 +693,14 @@ class TestDataService:
         assert "disk full" in result["message"]
 
 
-# =================== CryptoSymbolService ===================
+# =================== CryptoInstrumentService ===================
 
 
-class TestCryptoSymbolService:
+class TestCryptoInstrumentService:
     def test_sync_symbols_delegates(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.return_value = {"success": True}
-            result = CryptoSymbolService.sync_symbols(exchange="binance")
+            result = CryptoInstrumentService.sync_symbols(exchange="binance")
 
         assert result == {"success": True}
         mock_sync.assert_called_once_with(
@@ -714,7 +714,7 @@ class TestCryptoSymbolService:
     def test_sync_all_exchanges_aggregates_partial_failure(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.side_effect = [{"success": True, "symbol_count": 1}, {"success": False}]
-            result = CryptoSymbolService.sync_all_exchanges(["binance", "okx"])
+            result = CryptoInstrumentService.sync_all_exchanges(["binance", "okx"])
 
         assert result["success"] is False  # 一个成功一个失败
         assert set(result["results"]) == {"binance", "okx"}
@@ -722,5 +722,5 @@ class TestCryptoSymbolService:
     def test_sync_all_exchanges_defaults_binance(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.return_value = {"success": True}
-            CryptoSymbolService.sync_all_exchanges()
+            CryptoInstrumentService.sync_all_exchanges()
         mock_sync.assert_called_once()

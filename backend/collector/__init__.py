@@ -56,7 +56,7 @@ __author__ = "QuantCell Team"
 
 from .routes import router
 from .services import (
-    CryptoSymbolService,
+    CryptoInstrumentService,
     DataService,
     KlineDataFactory,
     KlineHealthChecker,
@@ -65,7 +65,7 @@ from .services import (
 )
 
 __all__ = [
-    "CryptoSymbolService",
+    "CryptoInstrumentService",
     # 服务
     "DataService",
     "KlineDataFactory",

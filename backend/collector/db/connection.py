@@ -194,6 +194,13 @@ def init_db():
         logger.info("使用SQLAlchemy创建数据库表...")
         # 创建所有表
         Base.metadata.create_all(bind=engine)
+        # 旧 crypto_symbols → crypto_instruments 的数据搬迁 + 跨资产视图补建。
+        # 新库 create_all 已建表、旧表不存在，两个 helper 都幂等跳过。
+        from .instrument_catalog import ensure_instrument_view, migrate_legacy_crypto
+
+        with engine.begin() as connection:
+            migrate_legacy_crypto(connection)
+            ensure_instrument_view(connection)
         logger.info("数据库表创建成功")
 
         # 运行数据库迁移脚本，更新表结构
