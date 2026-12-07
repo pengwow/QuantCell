@@ -143,7 +143,8 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     labelKey: 'dm_asset_stock',
     mark: 'ST',
     status: 'wip',
-    statusKey: 'dm_asset_wip',
+    // 目录已真实可用（能搜能翻页），只有采集没接；标成「接入中」会让人以为整页没通
+    statusKey: 'dm_asset_catalog_ready',
     chipClass: 'warn',
     subKey: 'dm_asset_stock_sub',
     scopeKey: 'dm_scope_stock',
@@ -181,7 +182,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     labelKey: 'dm_asset_futures',
     mark: 'FU',
     status: 'wip',
-    statusKey: 'dm_asset_wip',
+    statusKey: 'dm_asset_catalog_ready',
     chipClass: 'warn',
     subKey: 'dm_asset_futures_sub',
     scopeKey: 'dm_scope_futures',

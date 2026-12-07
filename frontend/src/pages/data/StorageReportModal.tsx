@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { App, Button, Modal, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
+import { ASSET_CLASS_BY_KEY, type AssetClass } from './assetCatalog';
 import type { ArchiveStorageItem, ArchiveWatermarkResponse } from '@/api/dataApi';
 
 const { Text } = Typography;
@@ -73,22 +74,38 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
         </span>
       </div>
 
-      {loading ? (
-        <div className="qc-empty">{t('loading')}</div>
-      ) : rows.length === 0 ? (
-        <div className="qc-empty">{t('dm_storage_report_empty')}</div>
-      ) : (
-        <table className="qc-kvtab">
-          <tbody>
-            {rows.map((row) => (
-              <tr key={row.kind}>
-                <td className="k">{t(`dm_opt_${row.kind}`) === `dm_opt_${row.kind}` ? row.kind : t(`dm_opt_${row.kind}`)}</td>
-                <td className="v qc-mono" style={{ textAlign: 'right' }}>{formatBytes(row.bytes)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
+      {(['crypto', 'stock', 'futures'] as AssetClass[]).map((asset) => {
+        const spec = ASSET_CLASS_BY_KEY[asset];
+        return (
+          <div key={asset} style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <span className="qc-chip quiet qc-mono">{spec.mark}</span>
+              <span style={{ fontWeight: 550 }}>{t(spec.labelKey)}</span>
+              {/* 只有加密有归档；股票 / 期货明说未接入，不摆 0 行 */}
+              {asset !== 'crypto' && (
+                <span className="qc-card-sub">{t('dm_storage_class_not_wired')}</span>
+              )}
+            </div>
+            {asset === 'crypto' &&
+              (loading ? (
+                <div className="qc-empty">{t('loading')}</div>
+              ) : rows.length === 0 ? (
+                <div className="qc-empty">{t('dm_storage_report_empty')}</div>
+              ) : (
+                <table className="qc-kvtab">
+                  <tbody>
+                    {rows.map((row) => (
+                      <tr key={row.kind}>
+                        <td className="k">{t(`dm_opt_${row.kind}`) === `dm_opt_${row.kind}` ? row.kind : t(`dm_opt_${row.kind}`)}</td>
+                        <td className="v qc-mono" style={{ textAlign: 'right' }}>{formatBytes(row.bytes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ))}
+          </div>
+        );
+      })}
 
       <div className="qc-footnote" style={{ marginTop: 12 }}>
         <span>{t('dm_storage_report_footnote')}</span>

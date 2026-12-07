@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { App, Button, Select } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { App, Button, Card, Dropdown, Pagination, Select } from 'antd';
+import type { MenuProps } from 'antd';
+import { CheckCircleOutlined, ReloadOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
 import type { TableProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { InstrumentItem } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
+import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
+import { useViewType } from '@/hooks/useViewType';
 import PageToolbar from '@/components/ui/PageToolbar';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
@@ -40,6 +43,8 @@ export default function FuturesSymbolsPane() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [candidates, setCandidates] = useState<string[]>([]);
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const viewType = useViewType();
   const requestId = useRef(0);
 
   // 自选组按资产类别隔离（data_pools.type = futures）
@@ -130,6 +135,42 @@ export default function FuturesSymbolsPane() {
     setPage(1);
   }, [query, venue, product, status, pageSize, activeGroupId]);
 
+  // 行内 ★：加入 / 移出自选组（demo 每行都有），组=当前资产类别的 data_pools
+  const toggleGroupMembership = async (instrumentId: string, groupId: number) => {
+    const group = groups.find((item) => item.id === groupId);
+    if (!group) return;
+    const isMember = group.symbolIds.includes(instrumentId);
+    const next = isMember
+      ? group.symbolIds.filter((id) => id !== instrumentId)
+      : [...group.symbolIds, instrumentId];
+    try {
+      await dataApi.addDataPoolAssets(groupId, { assets: next, asset_type: 'futures' });
+      message.success(t(isMember ? 'dm_msg_removed_from_group' : 'dm_msg_added_to_group'));
+      await reloadGroups();
+    } catch (error) {
+      message.error(t(isMember ? 'dm_msg_remove_from_group_failed' : 'dm_msg_add_to_group_failed'));
+      console.error('Toggle group membership failed:', error);
+    }
+  };
+
+  const groupMenuItems = (instrumentId: string): MenuProps['items'] => [
+    ...(groups.length === 0
+      ? [{ key: 'empty', label: t('dm_group_empty_hint'), disabled: true }]
+      : groups.map((group) => ({
+          key: String(group.id),
+          label: (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <span style={{ width: 8, height: 8, borderRadius: 4, background: group.color }} />
+              <span>{group.name}</span>
+              {group.symbolIds.includes(instrumentId) && (
+                <CheckCircleOutlined style={{ color: 'var(--qc-success)' }} />
+              )}
+            </span>
+          ),
+          onClick: () => void toggleGroupMembership(instrumentId, group.id),
+        }))),
+  ];
+
   const resetFilters = () => {
     setSearch('');
     setQuery('');
@@ -191,6 +232,26 @@ export default function FuturesSymbolsPane() {
         </span>
       ),
     },
+    {
+      title: '',
+      key: 'star',
+      width: 44,
+      render: (_: unknown, record) => {
+        const starred = groups.some((group) => group.symbolIds.includes(record.instrument_id));
+        return (
+          <Dropdown menu={{ items: groupMenuItems(record.instrument_id) }} trigger={['click']} placement="bottomRight">
+            <button
+              type="button"
+              className="qc-mini-btn qc-icon-only"
+              aria-label={t('favorite_group')}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {starred ? <StarFilled style={{ color: 'var(--qc-warn)' }} /> : <StarOutlined />}
+            </button>
+          </Dropdown>
+        );
+      },
+    },
   ];
 
   const count = total === 0
@@ -201,118 +262,9 @@ export default function FuturesSymbolsPane() {
         total,
       });
 
-  return (
-    <div className="dm-split">
-      <aside className="dm-split-side" aria-label={t('favorite_group')}>
-        <FavoriteGroupPanel
-          asset="futures"
-          groups={groups}
-          activeGroupId={activeGroupId}
-          totalCount={candidates.length}
-          onSelectGroup={setActiveGroupId}
-          onReload={() => reloadGroups()}
-          candidates={candidates}
-        />
-      </aside>
-      <div className="dm-split-main">
-      <PageToolbar
-        className="mb-4"
-        search={{
-          value: search,
-          onChange: setSearch,
-          onPressEnter: (value) => setQuery(value.trim()),
-          placeholder: t('dm_futures_search_ph'),
-        }}
-        filters={
-          <>
-            <span className="qc-card-sub">{t('dm_col_product')}</span>
-            <Select
-              aria-label={t('dm_col_product')}
-              value={product}
-              onChange={setProduct}
-              style={{ width: 130 }}
-              showSearch
-              options={[
-                { value: 'all', label: t('dm_all') },
-                ...products.map((value) => ({ value, label: value })),
-              ]}
-            />
-            <Select
-              aria-label={t('dm_col_venue')}
-              value={venue}
-              onChange={setVenue}
-              style={{ width: 130 }}
-              options={[
-                { value: 'all', label: `${t('dm_col_venue')} · ${t('dm_all')}` },
-                ...VENUES.map((value) => ({
-                  value,
-                  label: t(`dm_venue_${value.toLowerCase()}`),
-                })),
-              ]}
-            />
-            <Select
-              aria-label={t('dm_col_status')}
-              value={status}
-              onChange={(value) => setStatus(value)}
-              style={{ width: 120 }}
-              options={[
-                { value: 'all', label: t('dm_all') },
-                { value: 'active', label: t('dm_instrument_active') },
-                { value: 'suspended', label: t('dm_instrument_suspended') },
-                { value: 'delisted', label: t('dm_instrument_delisted') },
-              ]}
-            />
-            {filtersActive && (
-              <Button type="link" size="small" onClick={resetFilters}>
-                {t('dm_reset_filters')}
-              </Button>
-            )}
-          </>
-        }
-        count={count}
-        actions={
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => {
-              void fetchInstruments();
-              void loadProducts();
-            }}
-            loading={loading}
-          >
-            {t('refresh')}
-          </Button>
-        }
-      />
-
-      <DataTable<InstrumentItem>
-        columns={columns}
-        dataSource={items}
-        rowKey="instrument_id"
-        loading={loading}
-        remote
-        scroll={{ x: 690 }}
-        pagination={{
-          current: page,
-          pageSize,
-          total,
-          showSizeChanger: true,
-          pageSizeOptions: PAGE_SIZE_OPTIONS,
-          onChange: (nextPage, nextSize) => {
-            setPage(nextPage);
-            if (nextSize !== pageSize) setPageSize(nextSize);
-          },
-        }}
-        emptyTitle={filtersActive ? t('dm_futures_empty_filtered') : t('dm_futures_empty_title')}
-        emptyDescription={filtersActive ? undefined : t('dm_futures_empty_desc')}
-        emptyAction={
-          filtersActive ? (
-            <Button size="small" onClick={resetFilters}>{t('dm_reset_filters')}</Button>
-          ) : undefined
-        }
-        expandable={{
-          expandRowByClick: true,
-          expandedRowRender: (record) => (
-            <div className="qc-exp-panel">
+  // 合约详情面板：列表展开行与卡片展开共用同一份 JSX
+  const renderDetail = (record: InstrumentItem) => (
+<div className="qc-exp-panel">
               <table className="qc-kvtab">
                 <tbody>
                   <tr>
@@ -340,9 +292,170 @@ export default function FuturesSymbolsPane() {
                 </tbody>
               </table>
             </div>
-          ),
+  );
+
+  return (
+    <div className="dm-split">
+      <aside className="dm-split-side" aria-label={t('favorite_group')}>
+        <FavoriteGroupPanel
+          asset="futures"
+          groups={groups}
+          activeGroupId={activeGroupId}
+          totalCount={candidates.length}
+          onSelectGroup={setActiveGroupId}
+          onReload={() => reloadGroups()}
+          candidates={candidates}
+        />
+      </aside>
+      <div className="dm-split-main">
+      <PageToolbar
+        className="mb-4"
+        search={{
+          value: search,
+          onChange: setSearch,
+          onPressEnter: (value) => setQuery(value.trim()),
+          placeholder: t('dm_futures_search_ph'),
         }}
+        filters={
+          <>
+            <span className="qc-card-sub">{t('dm_col_product')}</span>
+            <div role="group" aria-label={t('dm_col_product')} style={{ display: 'contents' }}>
+              {[{ value: 'all', label: t('dm_all') }, ...products.map((value) => ({ value, label: value }))].map((chip) => (
+                <button
+                  key={chip.value}
+                  type="button"
+                  className={`qc-ichip${product === chip.value ? ' qc-ichip-on' : ''}`}
+                  aria-pressed={product === chip.value}
+                  onClick={() => setProduct(chip.value)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+            <span className="qc-card-sub">{t('dm_col_status')}</span>
+            <div role="group" aria-label={t('dm_col_status')} style={{ display: 'contents' }}>
+              {([
+                { value: 'all', label: t('dm_all') },
+                { value: 'active', label: t('dm_instrument_active') },
+                { value: 'suspended', label: t('dm_instrument_suspended') },
+                { value: 'delisted', label: t('dm_instrument_delisted') },
+              ] as const).map((chip) => (
+                <button
+                  key={chip.value}
+                  type="button"
+                  className={`qc-ichip${status === chip.value ? ' qc-ichip-on' : ''}`}
+                  aria-pressed={status === chip.value}
+                  onClick={() => setStatus(chip.value)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+            <Select
+              aria-label={t('dm_col_venue')}
+              value={venue}
+              onChange={setVenue}
+              style={{ width: 130 }}
+              options={[
+                { value: 'all', label: `${t('dm_col_venue')} · ${t('dm_all')}` },
+                ...VENUES.map((value) => ({ value, label: t(`dm_venue_${value.toLowerCase()}`) })),
+              ]}
+            />
+            {filtersActive && (
+              <Button type="link" size="small" onClick={resetFilters}>
+                {t('dm_reset_filters')}
+              </Button>
+            )}
+          </>
+        }
+        count={count}
+        actions={
+          <Button
+            icon={<ReloadOutlined />}
+            onClick={() => {
+              void fetchInstruments();
+              void loadProducts();
+            }}
+            loading={loading}
+          >
+            {t('refresh')}
+          </Button>
+        }
       />
+
+      {viewType === 'card' ? (
+        <>
+          <ExpandableCardGrid<InstrumentItem>
+            items={items}
+            getKey={(item) => item.instrument_id}
+            expandedKey={expandedKey}
+            renderExpanded={renderDetail}
+            renderCard={(item) => (
+              <Card
+                size="small"
+                className={`qc-card${expandedKey === item.instrument_id ? ' qc-card-selected' : ''}`}
+                onClick={() => setExpandedKey(expandedKey === item.instrument_id ? null : item.instrument_id)}
+                style={{ cursor: 'pointer' }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+                  <span className="qc-mono" style={{ fontWeight: 600 }}>{item.raw_symbol}</span>
+                  <span className={`qc-chip ${statusChipClass(item.status)}`}>{t(`dm_instrument_${item.status}`)}</span>
+                </div>
+                <div className="qc-cell-time">{item.name || '—'}</div>
+                <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
+                  <span className="qc-chip quiet qc-mono">{item.venue}</span>
+                  {item.attributes?.underlying && <span className="qc-chip quiet qc-mono">{item.attributes.underlying}</span>}
+                  {item.attributes?.multiplier != null && <span className="qc-chip quiet qc-mono">×{item.attributes.multiplier}</span>}
+                  {item.attributes?.is_main && <span className="qc-chip warn">{t('dm_col_is_main')}</span>}
+                </div>
+              </Card>
+            )}
+          />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>
+            <Pagination
+              size="small"
+              current={page}
+              pageSize={pageSize}
+              total={total}
+              showSizeChanger
+              pageSizeOptions={PAGE_SIZE_OPTIONS}
+              showTotal={(n) => t('dm_total_n', { n })}
+              onChange={(nextPage, nextSize) => {
+                setPage(nextPage);
+                if (nextSize !== pageSize) setPageSize(nextSize);
+              }}
+            />
+          </div>
+        </>
+      ) : (
+      <DataTable<InstrumentItem>
+        columns={columns}
+        dataSource={items}
+        rowKey="instrument_id"
+        loading={loading}
+        remote
+        scroll={{ x: 690 }}
+        pagination={{
+          current: page,
+          pageSize,
+          total,
+          showSizeChanger: true,
+          pageSizeOptions: PAGE_SIZE_OPTIONS,
+          onChange: (nextPage, nextSize) => {
+            setPage(nextPage);
+            if (nextSize !== pageSize) setPageSize(nextSize);
+          },
+        }}
+        emptyTitle={filtersActive ? t('dm_futures_empty_filtered') : t('dm_futures_empty_title')}
+        emptyDescription={filtersActive ? undefined : t('dm_futures_empty_desc')}
+        emptyAction={
+          filtersActive ? (
+            <Button size="small" onClick={resetFilters}>{t('dm_reset_filters')}</Button>
+          ) : undefined
+        }
+        expandable={{ expandRowByClick: true, expandedRowRender: renderDetail }}
+      />
+      )}
 
       <div className="qc-footnote" style={{ marginTop: 10 }}>
         <span>{t('dm_futures_footnote')}</span>
