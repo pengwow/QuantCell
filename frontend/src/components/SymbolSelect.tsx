@@ -11,13 +11,11 @@
  *
  * 标的增删只需改数据池/交易所标的表，所有引用点自动跟随。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { message, Select, Spin } from 'antd';
 import type { SelectProps } from 'antd';
 import { useTranslation } from 'react-i18next';
-import { dataApi } from '@/api/dataApi';
-import type { DataPoolRecord } from '@/api/dataApi';
 import { QUANT_COLORS } from '@/utils/colors';
 import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
 import {
@@ -27,11 +25,10 @@ import {
   isInstrumentId,
   normalizeInstrumentId,
 } from '@/utils/instrumentId';
+import { useSymbolSource } from '@/components/useSymbolSource';
+import type { SymbolSource } from '@/components/useSymbolSource';
 
-export interface SymbolSource {
-  dataPools?: DataPoolRecord[];
-  directSymbols?: string[];
-}
+export type { SymbolSource };
 
 export interface SymbolSelectProps extends Omit<SelectProps, 'options'> {
   /** 多选；不传为单选 */
@@ -58,24 +55,6 @@ export interface SymbolSelectProps extends Omit<SelectProps, 'options'> {
   venueRequiredMessage?: string;
 }
 
-const sourceCache = new Map<string, Promise<SymbolSource>>();
-
-const loadSource = (key: string, query: Record<string, string>): Promise<SymbolSource> => {
-  const cached = sourceCache.get(key);
-  if (cached) return cached;
-  const task = dataApi
-    .getCollectionSymbols(query)
-    .then((res) => ({ dataPools: res?.data_pools ?? [], directSymbols: res?.direct_symbols ?? [] }))
-    .catch((error) => {
-      // 失败不缓存：网络恢复后下一次挂载重试
-      console.error('[SymbolSelect] load symbols failed:', error);
-      sourceCache.delete(key);
-      return { dataPools: [], directSymbols: [] };
-    });
-  sourceCache.set(key, task);
-  return task;
-};
-
 const toCompact = (symbol: string): string =>
   symbol.replace(/[/_-]/g, '').toUpperCase();
 
@@ -95,15 +74,7 @@ export default function SymbolSelect({
 }: SymbolSelectProps) {
   const { t } = useTranslation();
   // 数据采集接口的 exchange 使用小写；完整 ID 的 venue 由 buildCryptoInstrumentId 统一大写。
-  // queryKey 是字符串：调用方传内联 query 对象时，effect 也不会因引用变化重复加载。
-  const queryKey = JSON.stringify(query.exchange
-    ? { ...query, exchange: query.exchange.toLowerCase() }
-    : query);
-  // 外部给了 source 就直接用（调用方常在 render 里现造对象，不进 state 就不存在自激）
-  const [remote, setRemote] = useState<SymbolSource | undefined>(undefined);
-  const loaded = source ?? remote;
-  // 还没拿到任何数据才算 loading（请求失败会落成空 source，不会永久转圈）
-  const loading = !loaded;
+  const { loaded, loading } = useSymbolSource({ source, query });
   const withPools = allowPools ?? mode === 'multiple';
   const instrumentExchange = instrumentMode?.exchange;
   const instrumentMarketType = instrumentMode?.marketType;
@@ -116,7 +87,7 @@ export default function SymbolSelect({
     if (!instrumentMode) return raw;
     try {
       if (instrumentMode.market === 'cn_a') return buildCnAInstrumentId(raw);
-      return buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
+      return buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType === 'futures' ? 'swap' : 'spot');
     } catch (error) {
       // 未选交易所时保留 raw 仅用于展示；onChange 会阻止提交并提示，不猜测 venue。
       if (error instanceof InstrumentIdError && error.code === 'VENUE_REQUIRED') return raw;
@@ -140,19 +111,7 @@ export default function SymbolSelect({
   const poolRawToInstrument = (raw: string): string =>
     instrumentMode?.market === 'cn_a'
       ? buildCnAInstrumentId(raw)
-      : buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType);
-
-  useEffect(() => {
-    if (source) return undefined;
-    let alive = true;
-    void loadSource(queryKey, JSON.parse(queryKey) as Record<string, string>).then((next) => {
-      if (!alive) return;
-      setRemote(next);
-    });
-    return () => {
-      alive = false;
-    };
-  }, [source, queryKey]);
+      : buildCryptoInstrumentId(raw, instrumentExchange, instrumentMarketType === 'futures' ? 'swap' : 'spot');
 
   const options = useMemo(() => {
     const directSymbols = (loaded?.directSymbols ?? []).map(toOptionValue);

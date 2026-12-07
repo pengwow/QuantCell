@@ -4365,5 +4365,6 @@
   "market_reason_worker_venue_not_supported": "该交易所暂不支持实盘",
   "market_reason_worker_asset_class_not_supported": "该资产类别暂不支持实盘",
   "market_reason_research_asset_class_not_ready": "该资产类别暂不支持研究",
-  "market_reason_ensemble_asset_class_not_ready": "该资产类别暂不支持组合回测"
+  "market_reason_ensemble_asset_class_not_ready": "该资产类别暂不支持组合回测",
+  "instrument_select_placeholder": "选择标的"
 }

@@ -175,7 +175,7 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
         // 表单校验已保证 venue；这里不再猜测默认交易所。
         const exchange = values.exchange as string;
         instrumentIds = values.symbols.map((symbol) =>
-          buildCryptoInstrumentId(symbol, exchange, values.candle_type === 'future' ? 'futures' : 'spot'));
+          buildCryptoInstrumentId(symbol, exchange, values.candle_type === 'future' ? 'swap' : 'spot'));
         if (new Set(instrumentIds.map(instrumentIdVenue)).size !== 1) {
           throw new Error(t('instrument_single_venue_backtest_required'));
         }
@@ -235,7 +235,7 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
       const precheckSymbols = values.scenario === 'factor'
         ? values.symbols
         : values.symbols.map((symbol) => buildCryptoInstrumentId(
-          symbol, values.exchange, values.candle_type === 'future' ? 'futures' : 'spot'));
+          symbol, values.exchange, values.candle_type === 'future' ? 'swap' : 'spot'));
       const ok = await ensureData(precheckSymbols, [values.interval], values.window, values.candle_type);
       if (!ok) {
         pendingRef.current = values;
