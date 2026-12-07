@@ -280,7 +280,7 @@ const DataManagementPage = () => {
       }
       actions={
         <Button icon={<DatabaseOutlined />} onClick={() => setStorageReportOpen(true)}>
-          {t('dm_storage_report_title')}
+          {t('dm_storage_usage_title')}
         </Button>
       }
     >

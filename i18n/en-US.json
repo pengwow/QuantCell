@@ -4315,5 +4315,6 @@
   "dm_asset_wm_stock_empty": "No collected A-share daily bars yet.",
   "dm_storage_sqlite_hint": "Stock bars live in SQLite (cn_a_daily_klines); parquet bytes are not counted.",
   "dm_asset_crypto_wm_extra": "Crypto · parquet archive",
-  "dm_asset_crypto_wm_footnote": "Source: aggregate of each kind's _meta.json (rows / latest date / symbols). Storage usage now lives in the top-right Storage report, listed by data type."
+  "dm_asset_crypto_wm_footnote": "Source: aggregate of each kind's _meta.json (rows / latest date / symbols). Storage usage now lives in the top-right Storage report, listed by data type.",
+  "dm_storage_usage_title": "Storage usage"
 }
