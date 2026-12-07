@@ -3,6 +3,7 @@
 ## 前置
 - 环境与 token 注入见 `../README.md` 第一节
 - 页面四个 tab 由 URL 驱动：`?tab=symbols|collection|quality|archive`（缺省/非法值回落 `symbols`）
+- 资产类别由 URL 驱动：`?asset=crypto|stock|futures`（缺省/非法值回落 `crypto`；crypto 全量可用，stock 的「行情标的」页签读 `stock_instruments` 目录，采集/质量/归档仍为「接入中」占位，futures 全占位）
 - 交易所实时行情（`POST /api/v1/data/crypto/market-data`）属**外部依赖**：浏览器预览链路无系统代理继承时可能失败，
   失败只弹「获取市场数据失败」，价格列显示 `-`，**不算页面缺陷**（如实记录）
 - 历史行情浏览/质量检测/行情回放都依赖**本地已采集数据**；没有采集过任何数据的空库只能验证"空态/表单渲染"，
@@ -58,6 +59,13 @@
 | D22a | 数据类型选「Spot / UM / CM 现货及合约K线」（K 线类），市场选 SPOT，点开「标的」下拉并选 `BTCUSDT` | 下拉能列出本地 `crypto/spot/klines/*` 下的标的（如 BNBUSDT/BNSOLUSDT/BTCUSDT/ETHUSDT/LTCUSDT，按 `kind=kline` 走 `/archive/symbols` 的本地 parquet 分支，**不报**「获取标的失败」）；选中后发 `GET /data/archive/meta/kline/spot/BTCUSDT?interval=1h`，摘要卡出数据起止 / 总行数 / 文件数（文件数 = 该 symbol 的周期文件个数），明细则按当前时间范围分页出 K 线行（`timestamp` / `close_time` 为**毫秒**，与 `/data/klines` 同口径，不是 1970 年的假日期）；切换「时间周期」为 15m 后摘要与明细按 15m 重新取数（不是只换 chip）；市场切到 `UM` 读 `crypto/future`，「删除该标的」只删当前周期文件 | L2 |
 | D24 | 数据采集表单「选择标的」下拉 | 与回测/训练同一个 `SymbolSelect`：上部自选组（组色圆点 + 组名 + 弱色『N 标的 · 自选组』计数）、下部交易所标的；选组当场展开为组内标的 chips（去重保序），清空/搜索行为与其它页一致；选完点「开始采集」时请求体 `symbols` 是展开后的标的列表（不再是 `pool_` 值） | L2 |
 
+| D25 | 打开 `/data-management`，点顶部资产类别条的「股票」「期货」，再点回「加密」 | 资产条三卡等宽（≤900px 纵排），选中态 = 主色 45% 边 + 6% tint + 左缘 3px；`aria-pressed` 同步，URL 依次为 `?asset=stock` / `?asset=futures` / 回到无 `asset` 参数，`tab` 保持不变；股票 = 自己的水位卡 + 四页签，其中「行情标的」显示真实目录表（见 D28），其余三个页签为「接入中」占位；期货 = 自己的水位卡 + 四页签，其中「行情标的」显示合约目录（见 D29），其余三个页签为「接入中」占位；**不出现**加密的水位卡 / 任务表；点「切回加密」或浏览器后退回到上一个类别并恢复原页面；两档宽度（1500 / 1024）无整页横向滚动、无 console error | L1 |
+
+| D26 | 目录 API：`GET /api/v1/data/instruments?asset_class=crypto`、`?asset_class=stock&board=主板`、`GET /api/v1/data/instruments/{instrument_id}` | crypto 返回的 spot 条数与旧 `GET /api/v1/data/crypto/symbols?crypto_type=spot&quote=all` 一致；`instrument_id` 形如 `BTCUSDT.BINANCE` / `BTCUSDT-PERP.BINANCE`；stock 过滤只返回该板块，`attributes.board` 正确；详情 200 带 `attributes`，非法 ID 400、不存在 404；不传 `asset_class` 时走 `instruments` 视图，跨资产结果无重复 ID；`GET /api/v1/data/products?market_type=stock` 返回 200 且含 `total`（不再 `KeyError: 'total'` 500） | L2（只读） |
+| D27 | 股票 CSV 导入：`cd backend && .venv/bin/python -m collector.scripts.import_instruments --asset-class stock --csv <2行文件>`，再导入一次 | 第一次输出「新增 2 行」，`GET /data/instruments?asset_class=stock` 返回 2 条；第二次输出「更新 2 行」，总行数仍为 2（按 `instrument_id` 幂等）；非法 venue / 板块 / 日期时整批不写、退出码非 0；`--dry-run` 不写库 | L2（写本地目录表） |
+| D28 | 股票「行情标的」页签：打开 `/data-management?asset=stock&tab=symbols`（先按 D27 导入 2 行以上股票） | 工具栏 = 搜索（占位「搜索代码或名称」）+ 板块 / 交易所 / 状态三个下拉 + 「显示 1-N / 共 N」+ 刷新；表格列「代码 / 名称 · 交易所 · 板块 · 上市日期 · 每手 · 状态」，代码 mono、名称作次行、状态 chip（正常绿 / 停牌黄 / 已退市灰）；分页每页 20/50/100，翻页发 `offset/limit`；点行展开出 `instrument_id` / 名称 / 币种 / 退市日期；搜索 `600519`、选「创业板」、选「停牌」分别只留匹配行；清空筛选恢复全量；目录为空时显示「暂无股票标的 + 先用 import_instruments.py 导入」，**不出现**伪造的价格 / 成交额 / 累计 bar；请求为 `GET /api/v1/data/instruments?asset_class=stock&...`，无 400/500、无 console error | L1（需先导入目录） |
+| D29 | 期货「行情标的」页签：打开 `/data-management?asset=futures&tab=symbols`（先按 `import_instruments.py --asset-class futures` 导入若干合约） | 工具栏 = 搜索 + 品种 / 交易所 / 状态三个下拉 + 「显示 1-N / 共 N」+ 刷新；**二级维度叫「品种」**（不叫板块 / 市场），选项取自目录 `underlying` 去重（如 IF / rb），选后请求带 `product=`；表格列「合约 / 名称 · 品种 · 交易所 · 乘数 · 最小变动 · 状态」；点行展开出 `instrument_id` / 品种 / 保证金率 / 到期日 / 主力；目录为空时显示「暂无期货合约 + 先用 import_instruments.py 导入 futures_instruments」，**不出现**伪造的价格 / 持仓量 / 成交量；请求为 `GET /api/v1/data/instruments?asset_class=futures&...`，无 400/500、无 console error | L1（需先导入目录） |
+
 ## 历史雷区
 - **A 股下载不能进加密采集任务**：`600000` 等六位代码只允许走 `/api/v1/market/cn-a/daily-klines/download` 并写入 `cn_a_daily_klines`（source=`akshare_tx`，raw 不复权）。若看到 `/data/download/crypto`、Binance venue 或旧 `stock_klines` 被写入，即为市场边界回退；重复下载按 (venue, raw, source, timestamp) 幂等，不得删除其他 source/venue。
 - **公司行为覆盖终点不是最后一条公告日（2026-12-07）**：长期不分红的公司最后公告日可能远早于回测结束日；在线查询必须把查询当天作为 `queried_through`。只有冻结样本/未提供查询时间时才保守回退到最后公告日。缺除权日、非法日期（斜杠/紧凑数字/不存在的日历日）、负事件数值、`-Inf` 与查询覆盖不足仍一律拒绝，不能按“区间外”或 0 静默跳过；数据集下载覆盖按请求区间首末交易日比较，周末/节假日端点不误拒。
@@ -68,6 +76,7 @@
 - **采集/K线源数据曾落临时目录（已根治）**：桌面 sidecar 的下载源数据此前写进 PyInstaller 临时解压目录，升级/重启即丢。现已统一落 `QUANTCELL_DATA_DIR/data/source`；桌面回归点：采集一批数据 → 重启后端 → 历史浏览应仍有该批数据
 - **行情列一直转圈/显示 `-`**：`POST /api/v1/data/crypto/market-data` 走交易所实时探测，分批（每批 100 个）请求，失败只弹「获取市场数据失败」。属环境类，先看请求是否发出、状态码是多少，再判断。
 - **WebSocket + 5s 轮询双通道**：采集任务进度靠全局 WS 推送，同时存在运行中任务时每 5s 刷新第一页任务列表。两者并行是设计（WS 断了轮询兜底），页面"数字在跳"不等于重复提交。
+- **`?asset=` 是派生值，不是 state**：`parseAssetClass` 白名单只认 `stock|futures`，其余一律 crypto；切换走 `setSearchParams` push（不要加 `{replace:true}`，否则浏览器后退会跳出页面）。S3 起股票「行情标的」读 `stock_instruments` 目录，但采集/质量/归档仍是占位；期货全占位。股票表格没有价格/成交额/累计 bar，是因为股票 K 线采集尚未接入，**不是**接口漏字段，别拿 demo 的 seed 数字补空
 - **`?tab=` 白名单**：非法/旧键名（如 `?tab=tasks`）会静默回落到「货币对」，看起来像"tab 点了没反应"。改 URL 验证时只用 `symbols/collection/quality/archive`。
 - **大文件/长任务**：采集是后端异步任务（并发数 1–8），历史行情浏览按块分页；页面本身不做整库加载。真正的超时/慢在 sidecar 侧，查 `sidecar.log` 对应时间窗。
 - **回放页「信号提醒」曾再现（已根治）**：这个入口原本靠 `indicatorScope !== 'builtin-local'` 顺带隐藏，后来回放页为支持自定义指标重算把 scope 改成 `all`，隐藏条件随之失效、按钮又冒出来。提醒规则只对实时行情触发，在历史回放里建规则既不会响也误导，故改用独立开关 `ChartShell/ChartPeriodBar` 的 `showAlerts`（回放页传 `false`）。**不要再拿 `indicatorScope` 兼作这个开关**

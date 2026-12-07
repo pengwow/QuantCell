@@ -47,70 +47,14 @@ class ProductListFetcher(ABC):
 
 
 class BaseProductListFetcher(ProductListFetcher):
-    """商品列表获取器基类，实现通用的数据库查询逻辑"""
+    """商品列表获取器基类。
 
-    def _fetch_from_database(
-        self,
-        db: Session,
-        table_name: str,
-        exchange: str | None = None,
-        filter: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
-    ) -> dict[str, Any]:
-        """从数据库获取商品列表的通用方法"""
-        logger.info(
-            f"从数据库获取商品列表: table={table_name}, exchange={exchange}, filter={filter}, limit={limit}, offset={offset}"
-        )
-
-        # 导入需要的模型
-        if table_name == "crypto_symbol":
-            from ..db.models import CryptoSymbol as ProductModel
-        else:
-            # 默认返回空列表
-            return {"success": True, "message": "查询商品列表成功", "products": []}
-
-        # 构建查询
-        query = db.query(ProductModel)
-
-        # 应用交易商过滤
-        if exchange:
-            query = query.filter(ProductModel.exchange == exchange)
-
-        # 应用通用过滤（支持 symbol 和 quote 字段）
-        if filter:
-            query = query.filter(ProductModel.symbol.contains(filter))
-
-        # 计算总数量
-        total = query.count()
-
-        # 应用分页
-        products = query.offset(offset).limit(limit).all()
-
-        # 转换为指定格式
-        product_list = []
-        for product in products:
-            product_list.append(
-                {
-                    "symbol": product.symbol,
-                    "name": product.symbol,
-                    "exchange": product.exchange,
-                    "icon": self._get_product_icon(product),
-                    "base": product.base,
-                    "quote": product.quote if hasattr(product, "quote") else None,
-                }
-            )
-
-        return {
-            "success": True,
-            "message": "查询商品列表成功",
-            "products": product_list,
-            "total": total,
-        }
+    目录查询已按资产拆表，子类各自查 `*_instruments`；不再保留
+    “table_name 猜表、非 crypto 返回空”的通用分支。
+    """
 
     def _get_product_icon(self, product: Any) -> str:
-        """获取商品图标"""
-        return "S"  # 默认返回股票图标
+        return "S"
 
 
 class StockProductListFetcher(BaseProductListFetcher):
@@ -124,26 +68,48 @@ class StockProductListFetcher(BaseProductListFetcher):
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """获取股票商品列表"""
+        """获取股票商品列表（stock_instruments）。"""
         logger.info(f"获取股票商品列表: exchange={exchange}, filter={filter}, limit={limit}, offset={offset}")
 
         if not db:
-            return {"success": False, "message": "数据库会话未初始化", "products": []}
+            return {"success": False, "message": "数据库会话未初始化", "products": [], "total": 0}
 
-        # 实现股票市场的商品列表获取逻辑
-        # 这里复用现有的数据库查询逻辑
-        return self._fetch_from_database(
-            db=db,
-            table_name="stock_symbol",
-            exchange=exchange,
-            filter=filter,
-            limit=limit,
-            offset=offset,
-        )
+        from sqlalchemy import or_
 
-    def _get_product_icon(self, product: Any) -> str:
-        """获取股票商品图标"""
-        return "S"  # 股票图标
+        from ..db.models import StockInstrument
+
+        query = db.query(StockInstrument)
+        if exchange:
+            query = query.filter(StockInstrument.venue == exchange.strip().upper())
+        if filter:
+            query = query.filter(
+                or_(
+                    StockInstrument.raw_symbol.contains(filter),
+                    StockInstrument.name.contains(filter),
+                )
+            )
+
+        total = query.count()
+        products = query.offset(offset).limit(limit).all()
+        product_list = [
+            {
+                "instrument_id": product.instrument_id,
+                "symbol": product.raw_symbol,
+                "name": product.name or product.raw_symbol,
+                "exchange": product.venue.lower(),
+                "icon": "S",
+                "base": None,
+                "quote": product.currency,
+                "board": product.board,
+            }
+            for product in products
+        ]
+        return {
+            "success": True,
+            "message": "查询商品列表成功",
+            "products": product_list,
+            "total": total,
+        }
 
 
 class FuturesProductListFetcher(BaseProductListFetcher):
@@ -157,27 +123,49 @@ class FuturesProductListFetcher(BaseProductListFetcher):
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
-        """获取期货商品列表"""
+        """获取期货商品列表（futures_instruments）。"""
         logger.info(f"获取期货商品列表: exchange={exchange}, filter={filter}, limit={limit}, offset={offset}")
 
         if not db:
-            return {"success": False, "message": "数据库会话未初始化", "products": []}
+            return {"success": False, "message": "数据库会话未初始化", "products": [], "total": 0}
 
-        # 实现期货市场的商品列表获取逻辑
-        # 这里复用现有的数据库查询逻辑
-        return self._fetch_from_database(
-            db=db,
-            table_name="futures_symbol",
-            exchange=exchange,
-            filter=filter,
-            limit=limit,
-            offset=offset,
-        )
+        from sqlalchemy import or_
 
-    def _get_product_icon(self, product: Any) -> str:
-        """获取期货商品图标"""
-        return "F"  # 期货图标
+        from ..db.models import FuturesInstrument
 
+        query = db.query(FuturesInstrument)
+        if exchange:
+            query = query.filter(FuturesInstrument.venue == exchange.strip().upper())
+        if filter:
+            query = query.filter(
+                or_(
+                    FuturesInstrument.raw_symbol.contains(filter),
+                    FuturesInstrument.name.contains(filter),
+                    FuturesInstrument.underlying.contains(filter),
+                )
+            )
+
+        total = query.count()
+        products = query.offset(offset).limit(limit).all()
+        product_list = [
+            {
+                "instrument_id": product.instrument_id,
+                "symbol": product.raw_symbol,
+                "name": product.name or product.raw_symbol,
+                "exchange": product.venue.lower(),
+                "icon": "F",
+                "base": product.underlying,
+                "quote": None,
+                "underlying": product.underlying,
+            }
+            for product in products
+        ]
+        return {
+            "success": True,
+            "message": "查询商品列表成功",
+            "products": product_list,
+            "total": total,
+        }
 
 class CryptoSpotProductListFetcher(BaseProductListFetcher):
     """加密货币现货商品列表获取器"""
@@ -203,27 +191,27 @@ class CryptoSpotProductListFetcher(BaseProductListFetcher):
         # 从系统配置获取计价货币
         from config import get_config
 
-        from ..db.models import CryptoSymbol
+        from ..db.models import CryptoInstrument
 
         quote_currency = get_config("quote", "USDT")
         logger.info(f"系统配置计价货币: quote={quote_currency}")
 
         # 构建查询
-        query = db.query(CryptoSymbol)
+        query = db.query(CryptoInstrument)
 
-        query = query.filter(CryptoSymbol.type == "spot")
+        query = query.filter(CryptoInstrument.instrument_class == "spot")
 
         # 应用交易商过滤
         if exchange:
-            query = query.filter(CryptoSymbol.exchange == exchange)
+            query = query.filter(CryptoInstrument.venue == exchange.strip().upper())
 
         # 应用计价货币过滤（使用数据库 quote 字段）
         if quote_currency:
-            query = query.filter(CryptoSymbol.quote == quote_currency)
+            query = query.filter(CryptoInstrument.quote == quote_currency)
 
         # 应用 symbol 过滤
         if filter:
-            query = query.filter(CryptoSymbol.symbol.contains(filter))
+            query = query.filter(CryptoInstrument.raw_symbol.contains(filter))
 
         # 计算总数量
         total = query.count()
@@ -236,9 +224,10 @@ class CryptoSpotProductListFetcher(BaseProductListFetcher):
         for product in products:
             product_list.append(
                 {
-                    "symbol": product.symbol,
-                    "name": product.symbol,
-                    "exchange": product.exchange,
+                    "instrument_id": product.instrument_id,
+                    "symbol": product.raw_symbol,
+                    "name": product.name or product.raw_symbol,
+                    "exchange": product.venue.lower(),
                     "icon": self._get_product_icon(product),
                     "base": product.base,
                     "quote": product.quote,
@@ -276,18 +265,18 @@ class CryptoFutureProductListFetcher(BaseProductListFetcher):
 
         # 实现加密货币合约的商品列表获取逻辑
         # 这里复用现有的数据库查询逻辑，但添加合约类型过滤
-        from ..db.models import CryptoSymbol as ProductModel
+        from ..db.models import CryptoInstrument as ProductModel
 
         # 构建查询
-        query = db.query(ProductModel).filter(ProductModel.type == "future")
+        query = db.query(ProductModel).filter(ProductModel.instrument_class == "swap")
 
         # 应用交易商过滤
         if exchange:
-            query = query.filter(ProductModel.exchange == exchange)
+            query = query.filter(ProductModel.venue == exchange.strip().upper())
 
         # 应用通用过滤
         if filter:
-            query = query.filter(ProductModel.symbol.contains(filter))
+            query = query.filter(ProductModel.raw_symbol.contains(filter))
 
         # 计算总数量
         total = query.count()
@@ -300,9 +289,10 @@ class CryptoFutureProductListFetcher(BaseProductListFetcher):
         for product in products:
             product_list.append(
                 {
-                    "symbol": product.symbol,
-                    "name": product.symbol,
-                    "exchange": product.exchange,
+                    "instrument_id": product.instrument_id,
+                    "symbol": product.raw_symbol,
+                    "name": product.name or product.raw_symbol,
+                    "exchange": product.venue.lower(),
                     "base": product.base,
                     "icon": "CF",  # 加密货币合约图标
                 }

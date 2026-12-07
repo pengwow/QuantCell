@@ -19,7 +19,7 @@ from utils.logger import LogType, get_logger
 # 获取模块日志器
 logger = get_logger(__name__, LogType.APPLICATION)
 from collector.db.database import SessionLocal, init_database_config
-from collector.db.models import CryptoSymbol
+from collector.db.models import CryptoInstrument
 from collector.services.data_service import sync_crypto_symbols
 
 if TYPE_CHECKING:
@@ -153,7 +153,7 @@ class SymbolSyncManager:
             db = SessionLocal()
             try:
                 # 检查是否存在任何货币对数据
-                count = db.query(CryptoSymbol).filter(not CryptoSymbol.is_deleted, CryptoSymbol.active).count()
+                count = db.query(CryptoInstrument).filter(CryptoInstrument.status == "active").count()
 
                 logger.info(f"当前有效货币对数量: {count}")
                 return count > 0

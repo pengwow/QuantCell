@@ -5,7 +5,7 @@
 
 服务列表:
     - DataService: 数据服务
-    - CryptoSymbolService: 加密货币币种服务
+    - CryptoInstrumentService: 加密标的目录服务
     - sync_crypto_symbols: 加密货币对同步函数
     - GetData: 数据下载工具
     - ExportData: 数据导出工具
@@ -19,7 +19,7 @@
 
 from .archive_service import ArchiveService
 from .data_service import (
-    CryptoSymbolService,
+    CryptoInstrumentService,
     DataService,
     ExportData,
     GetData,
@@ -50,7 +50,7 @@ __all__ = [
     "BybitMarketDataFetcher",
     "ConnectionStatus",
     "ConnectionTestResult",
-    "CryptoSymbolService",
+    "CryptoInstrumentService",
     "DataService",
     "ExchangeConnectionService",
     "KlineDataFactory",

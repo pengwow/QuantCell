@@ -249,30 +249,95 @@ class DataPoolSnapshot(TimezoneAwareBase):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
-class CryptoSymbol(TimezoneAwareBase):
-    """加密货币对SQLAlchemy模型
+class InstrumentBase(TimezoneAwareBase):
+    """标的目录公共列（三张 *_instruments 表共用）。
 
-    对应crypto_symbols表的SQLAlchemy模型定义，用于存储加密货币对信息
+    身份列 instrument_id = SYMBOL.VENUE，由 instrument_ids.InstrumentId 生成；
+    asset_class 与 instrument_class 正交：crypto 永续是 crypto + swap。
     """
 
-    __tablename__ = "crypto_symbols"
+    __abstract__ = True
 
-    # 使用autoincrement=True实现自增主键，兼容SQLite和DuckDB
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    symbol = Column(String, nullable=False, index=True)
-    base = Column(String, nullable=False, index=True)
-    quote = Column(String, nullable=False, index=True)
-    exchange = Column(String, nullable=False, index=True)
-    active = Column(Boolean, default=True)
-    is_deleted = Column(Boolean, default=False, index=True)  # 软删除标记
-    precision = Column(Text, nullable=True)  # JSON字符串，存储精度信息
-    limits = Column(Text, nullable=True)  # JSON字符串，存储限制信息
-    type = Column(String, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+    instrument_id = Column(String, primary_key=True)
+    asset_class = Column(String, nullable=False, index=True)
+    instrument_class = Column(String, nullable=False, index=True)
+    venue = Column(String, nullable=False, index=True)
+    raw_symbol = Column(String, nullable=False)
+    name = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="active", index=True)
+    listed_at = Column(sqlalchemy.Date, nullable=True)
+    delisted_at = Column(sqlalchemy.Date, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, onupdate=func.now(), server_default=func.now())
 
-    # 设置唯一约束，确保symbol + exchange的组合唯一
-    __table_args__ = (sqlalchemy.UniqueConstraint("symbol", "exchange", name="unique_symbol_exchange"),)
+
+class CryptoInstrument(InstrumentBase):
+    """加密货币市场（spot / swap），对应 crypto_instruments。"""
+
+    __tablename__ = "crypto_instruments"
+
+    base = Column(String, nullable=True)
+    quote = Column(String, nullable=True)
+    precision = Column(Text, nullable=True)  # JSON 字符串
+    limits = Column(Text, nullable=True)  # JSON 字符串
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "venue", "raw_symbol", "instrument_class", name="uq_crypto_instrument"
+        ),
+        sqlalchemy.CheckConstraint("asset_class = 'crypto'", name="ck_crypto_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class IN ('spot', 'swap')", name="ck_crypto_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_crypto_status"
+        ),
+    )
+
+
+class StockInstrument(InstrumentBase):
+    """A 股上市证券，对应 stock_instruments。"""
+
+    __tablename__ = "stock_instruments"
+
+    board = Column(String, nullable=True)
+    lot_size = Column(Integer, nullable=False, default=100)
+    currency = Column(String, nullable=False, default="CNY")
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", name="uq_stock_instrument"),
+        sqlalchemy.CheckConstraint("asset_class = 'stock'", name="ck_stock_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class = 'equity'", name="ck_stock_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_stock_status"
+        ),
+    )
+
+
+class FuturesInstrument(InstrumentBase):
+    """期货合约，对应 futures_instruments。"""
+
+    __tablename__ = "futures_instruments"
+
+    underlying = Column(String, nullable=True)
+    multiplier = Column(sqlalchemy.DECIMAL(20, 8), nullable=True)
+    tick_size = Column(sqlalchemy.DECIMAL(20, 8), nullable=True)
+    margin_rate = Column(sqlalchemy.DECIMAL(10, 6), nullable=True)
+    expiry = Column(sqlalchemy.Date, nullable=True)
+    is_main = Column(Boolean, nullable=False, default=False)
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", name="uq_futures_instrument"),
+        sqlalchemy.CheckConstraint("asset_class = 'futures'", name="ck_futures_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class = 'futures'", name="ck_futures_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_futures_status"
+        ),
+    )
 
 
 def decimal_or_zero(value: Any) -> Decimal:

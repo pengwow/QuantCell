@@ -20,11 +20,12 @@ from utils.logger import LogType, get_logger
 logger = get_logger(__name__, LogType.APPLICATION)
 
 from exchange import BinanceCollector, OKXCollector
+from instrument_ids import crypto_instrument_id
 from utils.timestamp_utils import convert_to_datetime
 
 from ..db import crud
 from ..db.database import SessionLocal, init_database_config
-from ..db.models import CryptoFutureKline, CryptoSpotKline, CryptoSymbol, StockKline
+from ..db.models import CryptoFutureKline, CryptoInstrument, CryptoSpotKline, StockKline
 from ..utils.task_manager import task_manager
 
 if TYPE_CHECKING:
@@ -396,50 +397,70 @@ def sync_crypto_symbols(
                 with get_db_session() as db:
                     logger.info(f"开始处理{exchange}的货币对数据...")
 
-                    logger.info(f"获取{exchange}的现有货币对数据...")
-                    existing_symbols = db.query(CryptoSymbol).filter_by(exchange=exchange).all()
-                    existing_symbol_map = {sym.symbol: sym for sym in existing_symbols}
-                    logger.info(f"已获取{exchange}的{len(existing_symbol_map)}条现有货币对数据")
+                    venue = exchange.strip().upper()
+                    logger.info(f"获取{venue}的现有标的目录...")
+                    existing_symbols = db.query(CryptoInstrument).filter_by(venue=venue).all()
+                    # 按 instrument_id 而不是 raw symbol 建 map：spot/swap 可共享
+                    # BTC/USDT 这类 raw，按 raw 覆盖会把另一类标成 deleted。
+                    existing_symbol_map = {item.instrument_id: item for item in existing_symbols}
+                    logger.info(f"已获取{venue}的{len(existing_symbol_map)}条现有标的目录")
 
-                    new_symbol_map = {sym["symbol"]: sym for sym in valid_symbols}
+                    def _to_instrument_id(symbol_info: dict[str, Any]) -> str:
+                        raw = str(symbol_info["symbol"]).split(":", 1)[0]
+                        instrument_class = (
+                            "swap"
+                            if str(symbol_info.get("type") or "").lower() in {"swap", "future"}
+                            else "spot"
+                        )
+                        return str(crypto_instrument_id(raw, venue, instrument_class))
 
-                    logger.info(f"标记不再存在的{exchange}货币对...")
+                    new_symbol_map = {_to_instrument_id(info): info for info in valid_symbols}
+
+                    logger.info(f"标记不再存在的{venue}标的...")
                     deleted_count = 0
-                    for symbol, existing_sym in existing_symbol_map.items():
-                        if symbol not in new_symbol_map:
-                            existing_sym.is_deleted = True
-                            existing_sym.active = False
+                    for instrument_id, existing_sym in existing_symbol_map.items():
+                        if instrument_id not in new_symbol_map:
+                            existing_sym.status = "delisted"
                             deleted_count += 1
                     if deleted_count > 0:
-                        logger.info(f"已标记{deleted_count}条{exchange}货币对为已删除")
+                        logger.info(f"已标记{deleted_count}条{venue}标的为 delisted")
 
-                    logger.info(f"更新和插入{exchange}货币对数据...")
+                    logger.info(f"更新和插入{venue}标的目录...")
                     updated_count = 0
                     inserted_count = 0
 
-                    for symbol, symbol_info in new_symbol_map.items():
+                    for instrument_id, symbol_info in new_symbol_map.items():
                         precision_str = json.dumps(symbol_info["precision"])
                         limits_str = json.dumps(symbol_info["limits"])
+                        instrument_class = (
+                            "swap"
+                            if str(symbol_info.get("type") or "").lower() in {"swap", "future"}
+                            else "spot"
+                        )
 
-                        if symbol in existing_symbol_map:
-                            existing_sym = existing_symbol_map[symbol]
-                            existing_sym.active = symbol_info["active"]
-                            existing_sym.is_deleted = False
+                        if instrument_id in existing_symbol_map:
+                            existing_sym = existing_symbol_map[instrument_id]
+                            existing_sym.status = "active"
+                            existing_sym.name = symbol_info["symbol"]
+                            existing_sym.base = symbol_info["base"]
+                            existing_sym.quote = symbol_info["quote"]
                             existing_sym.precision = precision_str
                             existing_sym.limits = limits_str
-                            existing_sym.type = symbol_info["type"]
+                            existing_sym.instrument_class = instrument_class
                             updated_count += 1
                         else:
-                            new_symbol = CryptoSymbol(
-                                symbol=symbol_info["symbol"],
+                            new_symbol = CryptoInstrument(
+                                instrument_id=instrument_id,
+                                asset_class="crypto",
+                                instrument_class=instrument_class,
+                                venue=venue,
+                                raw_symbol=symbol_info["symbol"],
+                                name=symbol_info["symbol"],
+                                status="active",
                                 base=symbol_info["base"],
                                 quote=symbol_info["quote"],
-                                exchange=symbol_info["exchange"],
-                                active=symbol_info["active"],
                                 precision=precision_str,
                                 limits=limits_str,
-                                type=symbol_info["type"],
-                                is_deleted=False,
                             )
                             db.add(new_symbol)
                             inserted_count += 1
@@ -760,31 +781,33 @@ class DataService:
             from config import get_config
             from utils.db_session import get_db_session
 
-            from ..db.models import CryptoSymbol
+            from ..db.models import CryptoInstrument
 
             # 计价货币过滤（使用数据库 quote 字段）
             # 显式传 all 表示不限；传具体值按该值过滤；不传才回落到系统配置的计价货币。
             # 配置口径会把列表锁死成 USDT，前端「计价货币」筛选 chips（BTC/ETH）因此永远为空。
             with get_db_session() as db:
                 # 查询数据库中的货币对
-                query = db.query(CryptoSymbol).filter(CryptoSymbol.exchange == exchange)
+                venue = exchange.strip().upper()
+                query = db.query(CryptoInstrument).filter(CryptoInstrument.venue == venue)
 
-                # 应用类型过滤条件
+                # 应用类型过滤条件（旧 API 用 future，新目录用 swap）
                 if crypto_type:
-                    query = query.filter(CryptoSymbol.type == crypto_type)
+                    instrument_class = "swap" if crypto_type == "future" else crypto_type
+                    query = query.filter(CryptoInstrument.instrument_class == instrument_class)
 
                 if quote:
                     if quote.lower() != "all":
-                        query = query.filter(CryptoSymbol.quote == quote.upper())
+                        query = query.filter(CryptoInstrument.quote == quote.upper())
                 else:
                     quote_currency = get_config("quote", "USDT")
                     logger.info(f"系统配置计价货币: quote={quote_currency}")
                     if quote_currency:
-                        query = query.filter(CryptoSymbol.quote == quote_currency)
+                        query = query.filter(CryptoInstrument.quote == quote_currency)
 
                 # 应用 symbol 过滤条件
                 if filter:
-                    query = query.filter(CryptoSymbol.symbol.contains(filter))
+                    query = query.filter(CryptoInstrument.raw_symbol.contains(filter))
 
                 # 获取总数量
                 total = query.count()
@@ -799,13 +822,13 @@ class DataService:
                 for symbol in paginated_symbols:
                     symbols_list.append(
                         {
-                            "symbol": symbol.symbol,
+                            "symbol": symbol.raw_symbol,
                             "base": symbol.base,
                             "quote": symbol.quote,
-                            "active": symbol.active,
-                            "precision": json.loads(symbol.precision),
-                            "limits": json.loads(symbol.limits),
-                            "type": symbol.type,
+                            "active": symbol.status == "active",
+                            "precision": json.loads(symbol.precision) if symbol.precision else {},
+                            "limits": json.loads(symbol.limits) if symbol.limits else {},
+                            "type": "future" if symbol.instrument_class == "swap" else symbol.instrument_class,
                         }
                     )
 
@@ -1343,7 +1366,7 @@ class DataService:
             }
 
 
-class CryptoSymbolService:
+class CryptoInstrumentService:
     """加密货币对同步服务类
 
     提供加密货币对同步相关的业务逻辑

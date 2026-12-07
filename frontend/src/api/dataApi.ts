@@ -25,6 +25,54 @@ export interface CryptoSymbol {
   quote?: string;
 }
 
+// 标的目录条目（GET /data/instruments，三张 *_instruments 的公共列 + 类型专属 attributes）
+export interface InstrumentAttributes {
+  board?: string | null;
+  lot_size?: number | null;
+  currency?: string | null;
+  base?: string | null;
+  quote?: string | null;
+  precision?: Record<string, unknown> | null;
+  limits?: Record<string, unknown> | null;
+  underlying?: string | null;
+  multiplier?: number | null;
+  tick_size?: number | null;
+  margin_rate?: number | null;
+  expiry?: string | null;
+  is_main?: boolean | null;
+}
+
+export interface InstrumentItem {
+  instrument_id: string;
+  asset_class: 'crypto' | 'stock' | 'futures';
+  instrument_class: string;
+  venue: string;
+  raw_symbol: string;
+  name?: string | null;
+  status: 'active' | 'suspended' | 'delisted';
+  listed_at?: string | null;
+  delisted_at?: string | null;
+  attributes?: InstrumentAttributes | null;
+}
+
+export interface InstrumentListData {
+  items: InstrumentItem[];
+  total: number;
+}
+
+export interface InstrumentQuery {
+  asset_class?: 'crypto' | 'stock' | 'futures';
+  venue?: string;
+  status?: InstrumentItem['status'];
+  q?: string;
+  instrument_class?: string;
+  board?: string;
+  product?: string;
+  quote?: string;
+  limit?: number;
+  offset?: number;
+}
+
 // 任务子任务详情条目（任务详情列表元素）
 export interface TaskDetailItem {
   task_key?: string;
@@ -271,6 +319,15 @@ export const dataApi = {
     exchange?: string;
   }> => {
     return apiRequest.get('/data/crypto/symbols', params);
+  },
+
+  /**
+   * 获取标的目录（加密 / 股票 / 期货通用）
+   * @param params 资产类别、交易所、板块、状态、搜索词、分页等
+   * @returns 标的列表 + 总数（服务端分页）
+   */
+  getInstruments: (params?: InstrumentQuery): Promise<InstrumentListData> => {
+    return apiRequest.get('/data/instruments', params);
   },
 
   /**

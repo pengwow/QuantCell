@@ -561,26 +561,27 @@ def get_collection_symbols(
         # 3. 获取直接货币对数据
         # 从数据库中获取有效的加密货币符号
         from collector.db.database import SessionLocal, init_database_config
-        from collector.db.models import CryptoSymbol
+        from collector.db.models import CryptoInstrument
 
         init_database_config()
         db = SessionLocal()
         try:
-            # 查询所有有效的加密货币符号
-            crypto_symbols = db.query(CryptoSymbol)
-            crypto_symbols = crypto_symbols.filter_by(active=True, is_deleted=False)
-            crypto_symbols = crypto_symbols.filter(CryptoSymbol.symbol.isnot(None))
+            # 查询所有有效的加密标的
+            crypto_symbols = db.query(CryptoInstrument)
+            crypto_symbols = crypto_symbols.filter(CryptoInstrument.status == "active")
+            crypto_symbols = crypto_symbols.filter(CryptoInstrument.raw_symbol.isnot(None))
 
-            # 添加类型和交易所过滤
+            # 添加类型和交易所过滤（旧 API 的 future 对应新目录的 swap）
             if type:
-                crypto_symbols = crypto_symbols.filter_by(type=type)
+                instrument_class = "swap" if type == "future" else type
+                crypto_symbols = crypto_symbols.filter(CryptoInstrument.instrument_class == instrument_class)
             if exchange:
-                crypto_symbols = crypto_symbols.filter_by(exchange=exchange)
+                crypto_symbols = crypto_symbols.filter(CryptoInstrument.venue == exchange.strip().upper())
 
             crypto_symbols = crypto_symbols.all()
 
-            # 提取symbol字段，去重并排序
-            direct_symbols = list(set([symbol.symbol for symbol in crypto_symbols if symbol.symbol]))
+            # 提取 raw symbol，去重并排序
+            direct_symbols = list(set([item.raw_symbol for item in crypto_symbols if item.raw_symbol]))
             direct_symbols.sort()
         finally:
             db.close()
