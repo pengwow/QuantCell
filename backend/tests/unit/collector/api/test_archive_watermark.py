@@ -1,17 +1,14 @@
-"""归档端点：asset_class 契约（supported 区分「没数据」「不支持」「SQLite 读路径」）。"""
+"""归档端点：asset_class 契约（parquet 读路径；unsupported 只留给未接入的期货）。"""
 
 from __future__ import annotations
 
 from datetime import datetime
 
+import pandas as pd
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
-import strategy.models  # 补齐 Worker→Strategy 关系，否则 mapper 配置报错
-import worker.models
 from collector.api import archive
-from collector.db.models import CnADailyKline
+from market.cn_a import parquet_store
 
 
 class _FakeService:
@@ -24,38 +21,36 @@ class _FakeService:
 
 
 @pytest.fixture()
-def db():
-    engine = create_engine("sqlite://")
-    CnADailyKline.__table__.create(engine)
-    session = sessionmaker(bind=engine)()
-    try:
-        yield session
-    finally:
-        session.close()
+def store(tmp_path, monkeypatch):
+    """把股票 parquet 根指到临时目录，测试不碰真实数据目录。"""
+    monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+    return tmp_path
 
 
-def _add_stock_day(session, day: str, instrument: str = "600519.XSHG", close: float = 100.0) -> None:
-    """落库口径：交易日 00:00 CST == 前一日 16:00 UTC。"""
+def _add_stock_day(day: str, instrument: str = "600519.XSHG", close: float = 100.0) -> None:
+    """按落盘口径写入：交易日 00:00 CST == 前一日 16:00 UTC。"""
     ts = int(datetime.fromisoformat(f"{day}T00:00:00+08:00").timestamp() * 1_000_000_000)
-    session.add(
-        CnADailyKline(
-            instrument_id=instrument,
-            venue=instrument.split(".")[-1],
-            raw_symbol=instrument.split(".")[0],
-            source="akshare_tx",
-            timestamp=ts,
-            open=close,
-            high=close,
-            low=close,
-            close=close,
-            volume=1000,
-            amount=1000 * close,
-        )
+    parquet_store.save_bars(
+        instrument,
+        pd.DataFrame(
+            [
+                {
+                    "timestamp": ts,
+                    "open": close,
+                    "high": close,
+                    "low": close,
+                    "close": close,
+                    "volume": 1000,
+                    "amount": 1000 * close,
+                    "source": "akshare_tx",
+                }
+            ]
+        ),
     )
 
 
 def test_futures_reports_unsupported():
-    payload = archive.get_watermark("futures", db=None)
+    payload = archive.get_watermark("futures")
     assert payload["supported"] is False
     assert payload["asset_class"] == "futures"
     assert payload["watermarks"] == []
@@ -65,72 +60,68 @@ def test_futures_reports_unsupported():
 
 def test_crypto_still_returns_real_watermark(monkeypatch):
     monkeypatch.setattr(archive, "_get_service", lambda: _FakeService())
-    payload = archive.get_watermark("crypto", db=None)
+    payload = archive.get_watermark("crypto")
     assert payload["supported"] is True
     assert payload["asset_class"] == "crypto"
     assert payload["total_bytes"] == 2048
     assert payload["watermarks"][0]["kind"] == "kline"
 
 
-def test_stock_watermark_reports_rows_but_not_bytes(db):
-    _add_stock_day(db, "2026-11-02")
-    _add_stock_day(db, "2026-11-03")
-    db.commit()
+def test_stock_watermark_reports_rows_and_bytes(store):
+    _add_stock_day("2026-11-02")
+    _add_stock_day("2026-11-03")
 
-    payload = archive.get_watermark("stock", db=db)
+    payload = archive.get_watermark("stock")
 
     assert payload["supported"] is True
     assert payload["asset_class"] == "stock"
-    assert payload["watermarks"] == [
-        {
-            "kind": "kline",
-            "symbol_count": 1,
-            "total_rows": 2,
-            "storage_type": "sqlite",
-            "earliest_date": "2026-11-02",
-            "latest_date": "2026-11-03",
-        }
-    ]
-    # SQLite 没有按 kind 分目录的字节数：不能给 0 B 让报告看起来「已统计」
+    wm = payload["watermarks"][0]
+    assert wm["kind"] == "kline"
+    assert wm["symbol_count"] == 1
+    assert wm["total_rows"] == 2
+    assert wm["storage_type"] == "parquet"
+    assert wm["earliest_date"] == "2026-11-02"
+    assert wm["latest_date"] == "2026-11-03"
+    # 股票已是 parquet：体积就是文件大小，不再有 SQLite 特例
+    assert payload["storage_supported"] is True
+    assert payload["storage"][0]["bytes"] > 0
+    assert payload["total_bytes"] == payload["storage"][0]["bytes"]
+
+
+def test_stock_watermark_empty_store(store):
+    payload = archive.get_watermark("stock")
+    assert payload["supported"] is True
+    assert payload["watermarks"] == []
     assert payload["storage"] == []
-    assert payload["storage_supported"] is False
     assert payload["total_bytes"] == 0
 
 
-def test_stock_watermark_empty_db_is_supported_but_empty(db):
-    payload = archive.get_watermark("stock", db=db)
-    assert payload["supported"] is True
-    assert payload["watermarks"] == []
+def test_stock_meta_reads_parquet(store):
+    _add_stock_day("2026-11-02")
+    _add_stock_day("2026-11-10")
 
-
-def test_stock_meta_reads_db(db):
-    _add_stock_day(db, "2026-11-02")
-    _add_stock_day(db, "2026-11-10")
-    db.commit()
-
-    payload = archive.get_meta(kind="kline", market="cn_a", symbol="600519.XSHG", asset_class="stock", db=db)
+    payload = archive.get_meta(kind="kline", market="cn_a", symbol="600519.XSHG", interval="1d", asset_class="stock")
 
     assert payload["supported"] is True
     meta = payload["meta"]
     assert meta["total_rows"] == 2
     assert meta["earliest_date"] == "2026-11-02"
     assert meta["latest_date"] == "2026-11-10"
-    assert meta["file_count"] == 0
-    assert meta["storage_type"] == "sqlite"
+    assert meta["file_count"] == 1
+    assert meta["storage_type"] == "parquet"
 
 
-def test_stock_meta_missing_symbol_is_supported_null(db):
-    payload = archive.get_meta(kind="kline", market="cn_a", symbol="600519.XSHG", asset_class="stock", db=db)
+def test_stock_meta_missing_symbol_is_supported_null(store):
+    payload = archive.get_meta(kind="kline", market="cn_a", symbol="600519.XSHG", interval="1d", asset_class="stock")
     assert payload["supported"] is True
     assert payload["meta"] is None
 
 
-def test_stock_symbols_and_data(db):
-    _add_stock_day(db, "2026-11-02")
-    _add_stock_day(db, "2026-11-03", instrument="300750.XSHE")
-    db.commit()
+def test_stock_symbols_and_data(store):
+    _add_stock_day("2026-11-02")
+    _add_stock_day("2026-11-03", instrument="300750.XSHE")
 
-    symbols = archive.get_symbols(kind="kline", market="cn_a", interval=None, asset_class="stock", db=db)
+    symbols = archive.get_symbols(kind="kline", market="cn_a", interval="1d", asset_class="stock")
     assert symbols["symbols"] == ["300750.XSHE", "600519.XSHG"]
 
     start_ms = int(datetime.fromisoformat("2026-11-01T00:00:00+08:00").timestamp() * 1000)
@@ -143,25 +134,24 @@ def test_stock_symbols_and_data(db):
         end_time=end_ms,
         limit=1000,
         offset=0,
-        interval=None,
+        interval="1d",
         asset_class="stock",
-        db=db,
     )
     assert data["total"] == 1
     row = data["rows"][0]
     assert row["close"] == 100.0
-    # 出参毫秒，与归档行同单位；落库 2026-11-02 00:00 CST
+    # 出参毫秒，与归档行同单位；落盘 2026-11-02 00:00 CST
     assert row["timestamp"] == start_ms + 86_400_000
     assert data["truncated"] is False
 
 
-def test_stock_rejects_non_kline_kind(db):
+def test_stock_rejects_non_kline_kind(store):
     with pytest.raises(archive.HTTPException) as exc:
-        archive.get_symbols(kind="aggTrades", market="cn_a", interval=None, asset_class="stock", db=db)
+        archive.get_symbols(kind="aggTrades", market="cn_a", interval=None, asset_class="stock")
     assert exc.value.status_code == 400
 
 
-def test_stock_market_must_be_cn_a(db):
+def test_stock_market_must_be_cn_a(store):
     with pytest.raises(archive.HTTPException) as exc:
         archive.get_data(
             kind="kline",
@@ -173,6 +163,5 @@ def test_stock_market_must_be_cn_a(db):
             offset=0,
             interval=None,
             asset_class="stock",
-            db=db,
         )
     assert exc.value.status_code == 400

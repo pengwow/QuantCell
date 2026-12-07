@@ -16,10 +16,10 @@ const INTERVAL = '1d';
 const PAGE_SIZE_OPTIONS = ['100', '200', '500', '1000'];
 
 /**
- * A 股「历史行情浏览」页签：数据在 SQLite（`cn_a_daily_klines`），不是 parquet。
+ * A 股「历史行情浏览」页签：数据存 parquet（`stock/{venue}/klines/1d/{code}.parquet`）。
  *
  * 复用归档三个端点（symbols / meta / data + `asset_class=stock`），列模板与加密共用
- * `useArchiveColumns`；这里不提供删除与「浏览回放」——删除会直接删库，且回放页只认
+ * `useArchiveColumns`；这里不提供删除与「浏览回放」——删除会直接删文件，回放页也只读
  * parquet，摆出来就是假入口。
  */
 export default function StockArchivePane() {
@@ -188,6 +188,7 @@ export default function StockArchivePane() {
               <Descriptions.Item label={t('dm_meta_start')}><span className="qc-mono">{meta.earliest_date}</span></Descriptions.Item>
               <Descriptions.Item label={t('dm_meta_end')}><span className="qc-mono">{meta.latest_date}</span></Descriptions.Item>
               <Descriptions.Item label={t('dm_meta_rows')}><span className="qc-mono">{meta.total_rows.toLocaleString()}</span></Descriptions.Item>
+              <Descriptions.Item label={t('dm_meta_files')}><span className="qc-mono">{meta.file_count}</span></Descriptions.Item>
               <Descriptions.Item label={t('dm_meta_source')}><span className="qc-mono">{t('dm_stock_archive_source_value')}</span></Descriptions.Item>
               <Descriptions.Item label={t('dm_meta_queried')}><span className="qc-mono">{total.toLocaleString()}</span></Descriptions.Item>
             </Descriptions>

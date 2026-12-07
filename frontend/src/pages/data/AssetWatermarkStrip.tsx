@@ -9,7 +9,7 @@ import { ASSET_CLASS_BY_KEY, type AssetClass } from './assetCatalog';
  * 非加密资产的水位卡。
  *
  * - stock：读真实 `GET /data/archive/watermark?asset_class=stock`（行数 / 标的数 / 交易日区间），
- *   K 线在 SQLite 里，没有 parquet 字节数 → 脚注明说不统计磁盘占用；
+ *   K 线已统一存 parquet，体积在「存储用量」按数据类型统计；
  * - futures：归档根未接，只展示目标路径，不补 0 行。
  */
 export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetClass, 'crypto'> }) {
@@ -44,7 +44,7 @@ export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetCla
       <Card
         className="qc-card"
         title={t('dm_asset_wm_title')}
-        extra={<span className="qc-card-sub">{t('dm_stock_archive_scope')} · SQLite</span>}
+        extra={<span className="qc-card-sub">{t('dm_stock_archive_scope')} · parquet</span>}
       >
         {loading ? (
           <div className="qc-empty">{t('loading')}</div>

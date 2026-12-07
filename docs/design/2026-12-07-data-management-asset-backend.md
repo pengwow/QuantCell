@@ -32,13 +32,13 @@
 
 - 加密（`market_type` 缺省 `crypto`）：读 parquet，7 维扫描器现状不变。
 - 股票（`market_type=stock`，`symbol=600519.XSHG`，只支持 `interval=1d`，其它周期 400）：
-  读 `cn_a_daily_klines`，复用 `KlineQualityService` 的完整性 / 有效性 / 唯一性；
+  读 parquet（`stock/{venue}/klines/1d/{code}.parquet`），复用 `KlineQualityService` 的完整性 / 有效性 / 唯一性；
   连续性按**工作日近似**（无交易日历，节假日会算缺口，`calendar=weekday_approx`）；
   一致性维显式 `status=skipped`（只有 raw 不复权，复权因子 / 公司行动未接），
   不参与 `checks_passed` / `checks_total`，`summary.skipped` 列出未评分维度。
   无数据返回 `status=empty`（前端引导先去采集），不渲染空表。
 - 期货：`supported=false` + `status=unsupported`，不产出假分数。
-- 时间口径：`cn_a_daily_klines.timestamp` 是「交易日 00:00 CST」的 UTC 纳秒；日期区间
+- 时间口径：parquet 的 `timestamp` 是「交易日 00:00 CST」的 UTC 纳秒；日期区间
   按市场时区（`Asia/Shanghai`）解释，避免边界被 8 小时偏移挤掉。
 
 ### 3. 归档（读路径）
@@ -47,7 +47,7 @@
 
 - `crypto`：现有 parquet 分支不变（`kind=kline` 走 `kline_browse_service`，7 种归档走
   `ArchiveService`）。
-- `stock`：数据在 SQLite（`cn_a_daily_klines`），新增 `collector/services/stock_archive_service.py`：
+- `stock`：数据在 parquet（`stock/{venue}/klines/1d/{code}.parquet`），`collector/services/stock_archive_service.py`：
   - `market` 固定 `cn_a`，`symbol` 用 `instrument_id`（`600519.XSHG`）；
   - 只支持 `kind=kline` + `interval=1d`（其它 kind 400、其它周期返回空集）；
   - symbols = 库里有日线的 `instrument_id`；meta 现算（`file_count:0`、`storage_type:'sqlite'`，
@@ -59,10 +59,9 @@
 `GET /api/v1/data/archive/watermark?asset_class=stock`
 
 - 返回行数 / 标的数 / 交易日区间（真实 DB 聚合）；
-- `storage: []` + `storage_supported:false` + `total_bytes:0`：SQLite 没有按 kind 分目录的
-  字节数，不给 0 B 让报告看起来「已统计」。
-- 归档根（`stock/{venue}/klines/{interval}/{code}.parquet`）仍是后续 parquet 导出约定，
-  未接入前不写入该目录。
+- `storage` 为真实 parquet 文件体积、`storage_supported:true`、`total_bytes>0`；
+  股票与加密同口径，不再有「SQLite 不统计字节」的特例。
+- K 线统一存 parquet 的整体约定见 `2026-12-07-kline-storage-parquet-unified.md`。
 
 ### 4. 存储报告
 

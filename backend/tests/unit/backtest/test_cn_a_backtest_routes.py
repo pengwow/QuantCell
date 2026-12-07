@@ -17,7 +17,8 @@ from sqlalchemy.pool import StaticPool
 import backtest.models  # 注册 backtest_tasks 表
 from backtest.routes import _resolve_pool_instrument_ids, router
 from collector.db.database import Base, _import_all_models
-from collector.db.models import CnADailyKline, DataPoolBusiness, MarketDataDataset
+from collector.db.models import DataPoolBusiness, MarketDataDataset
+from market.cn_a import parquet_store
 from market.cn_a.akshare_provider import cn_trade_date_to_utc_ns
 from market.cn_a.share import cn_a_share_spec, register_cn_a_spec
 
@@ -240,22 +241,26 @@ def test_real_service_kernel_result_end_to_end(client, db_session, monkeypatch, 
     """不 mock Kernel/数据门禁：服务 → 专用表 → 原生 Kernel → 结果 JSON/详情。"""
     days = ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04", "2025-12-05"]
     register_cn_a_spec(db_session, cn_a_share_spec(CN_ID))
-    for day in days:
-        db_session.add(
-            CnADailyKline(
-                instrument_id=CN_ID,
-                venue="XSHG",
-                raw_symbol="600000",
-                source="akshare_tx",
-                timestamp=cn_trade_date_to_utc_ns(day),
-                open=Decimal(10),
-                high=Decimal("10.2"),
-                low=Decimal("9.8"),
-                close=Decimal(10),
-                volume=Decimal(1_000_000),
-                amount=Decimal(10_000_000),
-            )
-        )
+    # 行情写临时 parquet 根（回测从 parquet 读，不再读专用表）
+    monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+    parquet_store.save_bars(
+        CN_ID,
+        pd.DataFrame(
+            [
+                {
+                    "timestamp": cn_trade_date_to_utc_ns(day),
+                    "open": 10.0,
+                    "high": 10.2,
+                    "low": 9.8,
+                    "close": 10.0,
+                    "volume": 1_000_000,
+                    "amount": 10_000_000,
+                    "source": "akshare_tx",
+                }
+                for day in days
+            ]
+        ),
+    )
     db_session.add(
         MarketDataDataset(
             instrument_id=CN_ID,

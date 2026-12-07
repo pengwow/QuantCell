@@ -93,8 +93,6 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
             {(byAsset[asset]?.supported ?? asset === 'crypto') &&
               (loading ? (
                 <div className="qc-empty">{t('loading')}</div>
-              ) : byAsset[asset]?.storage_supported === false ? (
-                <div className="qc-empty">{t('dm_storage_sqlite_hint')}</div>
               ) : (byAsset[asset]?.storage ?? []).length === 0 ? (
                 <div className="qc-empty">{t('dm_storage_report_empty')}</div>
               ) : (
@@ -104,9 +102,13 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
                     .map((row) => {
                       const totalOfAsset = byAsset[asset]?.total_bytes ?? 0;
                       const pct = totalOfAsset > 0 ? (row.bytes / totalOfAsset) * 100 : 0;
-                      const label = STORAGE_KIND_LABEL_KEY[row.kind]
-                        ? t(STORAGE_KIND_LABEL_KEY[row.kind])
-                        : row.kind;
+                      // 股票 K 线用「股票K线」，其余沿用加密的数据类型下拉文案
+                      const label =
+                        asset === 'stock'
+                          ? t('dm_kind_stock_kline')
+                          : STORAGE_KIND_LABEL_KEY[row.kind]
+                            ? t(STORAGE_KIND_LABEL_KEY[row.kind])
+                            : row.kind;
                       return (
                         <div className="qc-cmp-row" key={row.kind}>
                           <span className="cl" title={`${label} · parquet`}>

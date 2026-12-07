@@ -18,7 +18,8 @@ from sqlalchemy.orm import Session
 import strategy.models
 import worker.models
 from collector.db.database import Base, _import_all_models
-from collector.db.models import CnADailyKline, MarketDataDataset
+from collector.db.models import MarketDataDataset
+from market.cn_a import parquet_store
 from market.cn_a.akshare_provider import (
     CnADailyBar,
     CnAKlineFetchError,
@@ -29,7 +30,7 @@ from market.cn_a.akshare_provider import (
     save_daily_bars,
 )
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "akshare"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "akshare"
 
 
 def _tx_frame() -> pd.DataFrame:
@@ -232,10 +233,11 @@ def _bar(day: str = "2025-12-01", source: str = "akshare_tx", venue: str = "XSHG
 def test_save_daily_bars_is_idempotent(db_session) -> None:
     bars = [_bar("2025-12-01"), _bar("2025-12-02")]
     assert save_daily_bars(db_session, bars) == 2
-    # 同批重写：全部命中唯一键，不产生重复行
+    # 同批重写：同一交易日已存在，不产生重复行
     assert save_daily_bars(db_session, bars) == 0
-    assert len(db_session.scalars(select(CnADailyKline)).all()) == 2
-    # 数据集元数据 upsert 同键不翻倍
+    frame = parquet_store.read_bars("600000.XSHG")
+    assert len(frame) == 2
+    # 数据集元数据 upsert 同键不翻倍（它只登记区间，不是行情行）
     datasets = db_session.scalars(select(MarketDataDataset)).all()
     assert len(datasets) == 1
     assert datasets[0].source == "akshare_tx"
@@ -244,11 +246,13 @@ def test_save_daily_bars_is_idempotent(db_session) -> None:
 
 def test_save_daily_bars_keeps_other_sources_and_venues(db_session) -> None:
     save_daily_bars(db_session, [_bar("2025-12-01", source="akshare_tx")])
-    # 同 raw 同时间戳：不同 venue / 不同 source 不得互相覆盖
+    # 同 raw 同时间戳：不同 source 写入同一文件（按交易日去重，保留最后来源）
     save_daily_bars(db_session, [_bar("2025-12-01", source="akshare_em")])
+    # 不同 venue 是不同文件，互不覆盖
     save_daily_bars(db_session, [_bar("2025-12-01", venue="XSHE")])
-    rows = db_session.scalars(select(CnADailyKline)).all()
-    assert len(rows) == 3
-    assert {r.source for r in rows} == {"akshare_tx", "akshare_em"}
-    assert {r.venue for r in rows} == {"XSHG", "XSHE"}
+
+    xshg = parquet_store.read_bars("600000.XSHG")
+    xshe = parquet_store.read_bars("600000.XSHE")
+    assert len(xshg) == 1 and len(xshe) == 1
+    assert xshg.iloc[0]["source"] == "akshare_em"
     assert len(db_session.scalars(select(MarketDataDataset)).all()) == 3

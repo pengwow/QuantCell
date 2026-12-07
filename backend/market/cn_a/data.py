@@ -1,8 +1,8 @@
 """A 股回测数据读取与门禁编排。
 
-从专用表 cn_a_daily_klines 读取（旧 stock_klines 无 venue/source，不参与），
-在交易执行前完成日历完整性与公司行为校验，返回引擎所需 DataFrame 与
-可写入结果的数据来源元数据。
+行情从 parquet 读取（`stock/{venue}/klines/1d/{code}.parquet`，raw 不复权），
+`MarketDataDataset` 只用于登记「已下载区间」与来源；在交易执行前完成日历完整性与
+公司行为校验，返回引擎所需 DataFrame 与可写入结果的数据来源元数据。
 """
 
 from __future__ import annotations
@@ -12,7 +12,8 @@ from datetime import UTC, datetime, timedelta, timezone
 import pandas as pd
 from sqlalchemy import select
 
-from collector.db.models import CnADailyKline, MarketDataDataset
+from collector.db.models import MarketDataDataset
+from market.cn_a import parquet_store
 from market.cn_a.akshare_provider import _validate_ohlcv
 from market.cn_a.gate import (
     SHARE_CHANGE_COVERAGE_START,
@@ -60,31 +61,25 @@ def load_cn_a_backtest_data(
     end = str(end)[:10]
     calendar = load_cn_trading_calendar(calendar_dates)
 
-    rows = db.scalars(
-        select(CnADailyKline)
-        .where(
-            CnADailyKline.instrument_id == spec.instrument_id,
-            CnADailyKline.source == "akshare_tx",
-        )
-        .order_by(CnADailyKline.timestamp)
-    ).all()
-    if not rows:
+    frame = parquet_store.read_bars(spec.instrument_id)
+    if frame.empty:
         raise CnDataGateError(
             f"{spec.instrument_id} 无可用 A 股日线数据（请先下载；旧 stock_klines 未绑定 venue 不参与回测）"
         )
 
-    in_range = [row for row in rows if start <= _ns_to_cn_date(row.timestamp) <= end]
-    if not in_range:
+    frame = frame.assign(trading_date=frame["timestamp"].map(parquet_store.trading_date))
+    in_range = frame[(frame["trading_date"] >= start) & (frame["trading_date"] <= end)]
+    if in_range.empty:
         raise CnDataGateError(f"{spec.instrument_id} 在 {start} ~ {end} 无可用 A 股日线数据")
-    for row in in_range:
+    for row in in_range.itertuples(index=False):
         try:
             _validate_ohlcv(row.open, row.high, row.low, row.close, row.volume, row.amount)
         except Exception as exc:
             raise CnDataGateError(
-                f"{spec.instrument_id} {_ns_to_cn_date(row.timestamp)} 行情 OHLCV 非法: {exc}"
+                f"{spec.instrument_id} {row.trading_date} 行情 OHLCV 非法: {exc}"
             ) from exc
 
-    observed = [_ns_to_cn_date(row.timestamp) for row in in_range]
+    observed = list(in_range["trading_date"])
     check_trading_day_completeness(calendar, start, end, observed)
 
     # 数据集绑定是回测前置条件，而不是结果里的可选装饰：必须存在唯一、
@@ -139,7 +134,7 @@ def load_cn_a_backtest_data(
                 "close": float(row.close),
                 "volume": float(row.volume),
             }
-            for row in in_range
+            for row in in_range.itertuples(index=False)
         ]
     )
 

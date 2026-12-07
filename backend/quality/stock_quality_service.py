@@ -1,6 +1,6 @@
-"""A 股日线质量检查（数据源：`cn_a_daily_klines`，raw 不复权）。
+"""A 股日线质量检查（数据源：parquet `stock/{venue}/klines/1d/{code}.parquet`，raw 不复权）。
 
-与加密口径的差异，只在**连续性与一致性**两维：
+与加密口径的差异只在两处：
 
 - 连续性：按**交易日**校验（周一至周五），停牌/节假日天然是空档 ——
   ponytail: 没有交易日历表，这里用「工作日近似」，节假日会被算成缺口；
@@ -14,46 +14,33 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 
+from market.cn_a import parquet_store
 from quality.kline_quality_service import KlineQualityService
 
 STOCK_INTERVAL = "1d"
+MARKET_TZ = ZoneInfo("Asia/Shanghai")
 
 
-MARKET_TZ = "Asia/Shanghai"
-
-
-def _to_frame(rows: list[Any]) -> pd.DataFrame:
-    if not rows:
-        return pd.DataFrame(
-            columns=["timestamp", "trading_date", "open", "high", "low", "close", "volume", "amount"]
-        )
-    frame = pd.DataFrame(
-        [
-            {
-                # timestamp 保留原纳秒（唯一性维按它判重）
-                "timestamp": int(row.timestamp),
-                # 落库口径是「交易日 00:00 CST」的 UTC 纳秒（AKShare 原始值），
-                # 直接取 UTC 日期会整体早一天、把周末算成缺口；转市场时区再取日期才对
-                "trading_date": pd.to_datetime(int(row.timestamp), unit="ns", utc=True)
-                .tz_convert(MARKET_TZ)
-                .normalize(),
-                "open": float(row.open),
-                "high": float(row.high),
-                "low": float(row.low),
-                "close": float(row.close),
-                "volume": float(row.volume),
-                "amount": float(row.amount),
-            }
-            for row in rows
-        ]
+def _prepare(frame: pd.DataFrame, start: str | None, end: str | None) -> pd.DataFrame:
+    """时间戳保留纳秒（唯一性判重用），另加市场时区的交易日列（连续性/区间用）。"""
+    df = frame.copy()
+    df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce").astype("int64")
+    # 落库/落盘口径是「交易日 00:00 CST」的 UTC 纳秒（前一天 16:00Z），
+    # 直接取 UTC 日期会整体早一天、把周末算成缺口；转市场时区再取日期才对
+    df["trading_date"] = (
+        pd.to_datetime(df["timestamp"], unit="ns", utc=True).dt.tz_convert(MARKET_TZ).dt.normalize()
     )
-    return frame.sort_values("timestamp").reset_index(drop=True)
+    if start:
+        df = df[df["timestamp"] >= _to_ns(start)]
+    if end:
+        df = df[df["timestamp"] <= _to_ns(end, end_of_day=True)]
+    return df.sort_values("timestamp").reset_index(drop=True)
 
 
 def _check_trading_day_continuity(frame: pd.DataFrame) -> dict[str, Any]:
@@ -71,14 +58,10 @@ def _check_trading_day_continuity(frame: pd.DataFrame) -> dict[str, Any]:
         result["status"] = "empty"
         return result
 
-    dates = pd.to_datetime(frame["trading_date"]).dt.date
-    present = set(dates)
+    present = set(pd.to_datetime(frame["trading_date"]).dt.date)
     start = min(present)
     end = max(present)
-    expected = {
-        day.date()
-        for day in pd.bdate_range(start=start, end=end)
-    }
+    expected = {day.date() for day in pd.bdate_range(start=start, end=end)}
     missing = sorted(expected - present)
     result["expected_records"] = len(expected)
     result["missing_records"] = len(missing)
@@ -99,26 +82,16 @@ def _get_time_range(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def check_stock_quality(
-    db_session: Any,
     instrument_id: str,
     start: str | None = None,
     end: str | None = None,
 ) -> dict[str, Any]:
     """检查一只 A 股的日线质量；返回结构与加密 `/quality/kline` 对齐。"""
-    from collector.db.models import CnADailyKline
     from market.cn_a.share import cn_a_share_spec
 
     spec = cn_a_share_spec(instrument_id)  # 非法代码 / venue 不一致在这里显式拒绝
-    query = db_session.query(CnADailyKline).filter(
-        CnADailyKline.instrument_id == spec.instrument_id
-    )
-    if start:
-        query = query.filter(CnADailyKline.timestamp >= _to_ns(start))
-    if end:
-        query = query.filter(CnADailyKline.timestamp <= _to_ns(end, end_of_day=True))
-    rows = query.order_by(CnADailyKline.timestamp).all()
+    frame = _prepare(parquet_store.read_bars(spec.instrument_id), start, end)
 
-    frame = _to_frame(rows)
     base = {
         "symbol": spec.instrument_id,
         "interval": STOCK_INTERVAL,
@@ -167,14 +140,16 @@ def check_stock_quality(
 
 
 def _to_ns(value: str, *, end_of_day: bool = False) -> int:
-    """交易日日期 / ISO → UTC 纳秒（与表里 timestamp 同口径）。
+    """交易日日期 / ISO → UTC 纳秒（与文件里 timestamp 同口径）。
 
-    纯日期按「市场时区当天 0 点」解释：落库值就是交易日 0 点 CST，
+    纯日期按「市场时区当天 0 点」解释：落盘值就是交易日 0 点 CST，
     若按 UTC 解释会把边界整体推早 8 小时，把起始日过滤掉。
     """
+    from datetime import timedelta
+
     text = str(value).strip()
     if len(text) == 10:
-        day = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=ZoneInfo(MARKET_TZ))
+        day = datetime.strptime(text, "%Y-%m-%d").replace(tzinfo=MARKET_TZ)
         if end_of_day:
             return int((day + timedelta(days=1)).timestamp() * 1_000_000_000) - 1
         return int(day.timestamp() * 1_000_000_000)

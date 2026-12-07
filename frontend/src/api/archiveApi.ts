@@ -41,7 +41,7 @@ export interface ArchiveQueryResponse {
   total: number;
   rows: ArchiveRow[];
   truncated: boolean;
-  // 股票数据在 SQLite：supported=true 但 storage/storage_supported 另算
+  // 股票已统一 parquet：supported=true 且 storage 为真实文件体积
   supported?: boolean;
   asset_class?: string;
 }
@@ -90,7 +90,7 @@ export interface ArchiveTaskDetail {
 /** 股票归档的 market 固定 cn_a（symbol 用 instrument_id），与 crypto 的 spot/um/cm 并列 */
 type ArchiveMarketParam = MarketType | 'cn_a';
 
-/** 资产类别：缺省 crypto，股票读 SQLite（cn_a_daily_klines） */
+/** 资产类别：缺省 crypto；股票读 parquet（stock/{venue}/klines） */
 type ArchiveAssetClass = 'crypto' | 'stock' | 'futures';
 
 export const archiveApi = {

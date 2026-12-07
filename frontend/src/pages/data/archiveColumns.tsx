@@ -15,7 +15,7 @@ const TIME_KEYS = new Set(['timestamp', 'time', 'open_time', 'close_time', 'firs
 
 /**
  * 归档明细列：按行字段动态生成（归档 7 种 kind 字段各不相同）。
- * 加密 parquet 行与 A 股 SQLite 行共用，列宽 / 对齐 / mono 口径只维护这一份。
+ * 加密与 A 股的 parquet 行共用，列宽 / 对齐 / mono 口径只维护这一份。
  */
 export function useArchiveColumns(rows: Array<Record<string, unknown>>): ArchiveColumn[] {
   return useMemo(() => {

@@ -110,7 +110,6 @@ async def check_kline_quality(
         "spot",
         description="加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）",
     ),
-    db: Session = Depends(get_db),
 ):
     """
     K线数据质量检查API
@@ -126,7 +125,7 @@ async def check_kline_quality(
             from quality.stock_quality_service import check_stock_quality
 
             try:
-                result = check_stock_quality(db, symbol, start, end)
+                result = check_stock_quality(symbol, start, end)
             except ValueError as exc:  # 非 A 股代码 / venue 不一致
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)

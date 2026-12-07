@@ -92,7 +92,7 @@ export interface ArchiveWatermarkItem {
   earliest_date: string | null;
   latest_date: string | null;
   updated_at: string | null;
-  /** stock：水位来自 SQLite（cn_a_daily_klines），不是 parquet */
+  /** 股票水位同样来自 parquet 文件（与加密同口径） */
   storage_type?: 'sqlite';
 }
 
@@ -132,7 +132,7 @@ export interface ArchiveWatermarkResponse {
   watermarks: ArchiveWatermarkItem[];
   storage: ArchiveStorageItem[];
   total_bytes: number;
-  /** false = 该类别没有按 kind 可统计的字节数（stock 走 SQLite），total_bytes 不含它 */
+  /** false = 该类别没有按 kind 可统计的字节数（当前仅未接入的 futures） */
   storage_supported?: boolean;
 }
 
