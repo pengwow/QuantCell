@@ -55,6 +55,15 @@ def db():
                 status="active",
             ),
             CryptoInstrument(
+                instrument_id="BTCUSDT-PERP.BINANCE",
+                asset_class="crypto",
+                instrument_class="swap",
+                venue="BINANCE",
+                raw_symbol="BTCUSDT",
+                name="BTC/USDT 永续",
+                status="active",
+            ),
+            CryptoInstrument(
                 instrument_id="BTCUSDT.OKX",
                 asset_class="crypto",
                 instrument_class="spot",
@@ -169,7 +178,7 @@ def test_futures_only_data_type_rejects_spot(db):
 
 
 def test_futures_only_data_type_accepts_swap(db):
-    items = resolve_collection_instruments(db, ["BTCUSDT-PERP.OKX"])
+    items = resolve_collection_instruments(db, ["BTCUSDT-PERP.BINANCE"])
     validate_collection_data_type("fundingRate", items)
 
 
@@ -178,9 +187,14 @@ def test_multi_venue_allowed_for_kline(db):
     validate_collection_data_type("kline", items)
 
 
-def test_multi_venue_rejected_for_deriv(db):
-    """衍生/归档仍是无 Venue 的旧布局，多交易所会写到同一目录互相覆盖。"""
-    items = resolve_collection_instruments(db, ["BTCUSDT.BINANCE", "BTCUSDT.OKX"])
+def test_deriv_rejects_non_binance_venue(db):
+    """衍生/归档只有 Binance 适配器；选 OKX 会拿 OKX 符号去请求 Binance。"""
+    items = resolve_collection_instruments(db, ["BTCUSDT.OKX"])
     with pytest.raises(CollectionInstrumentError) as excinfo:
         validate_collection_data_type("aggTrades", items)
-    assert excinfo.value.code == "multi_venue_deriv_not_supported"
+    assert excinfo.value.code == "data_type_venue_not_supported"
+
+
+def test_deriv_accepts_binance(db):
+    items = resolve_collection_instruments(db, ["BTCUSDT.BINANCE"])
+    validate_collection_data_type("aggTrades", items)

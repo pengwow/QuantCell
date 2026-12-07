@@ -118,10 +118,13 @@ def validate_collection_data_type(data_type: str, items: list[CollectionInstrume
                 "data_type_market_mismatch",
                 f"{data_type} 仅支持合约标的，收到现货 {', '.join(spot)}",
             )
-    # 衍生/归档仍是无 Venue 的旧布局，多交易所会落到同一目录互相覆盖
-    venues = {item.venue for item in items}
-    if data_type not in _KLINE_TYPES and len(venues) > 1:
-        raise CollectionInstrumentError(
-            "multi_venue_deriv_not_supported",
-            f"{data_type} 尚未按交易所分区，一个任务只能包含一个 Venue，收到 {', '.join(sorted(venues))}",
-        )
+    # 衍生/归档目前只有 Binance 适配器（DerivCollector 走 fapi/dapi，ArchiveCollector 走
+    # Binance Vision）。选 OKX 只会拿 OKX 的符号去请求 Binance，白建一个必失败的任务。
+    # 等 OKX 衍生适配器接上、且落盘按 Venue 分区后，放开这里。
+    if data_type not in _KLINE_TYPES and items and items[0].asset_class == "crypto":
+        unsupported = sorted({item.venue for item in items if item.venue != "BINANCE"})
+        if unsupported:
+            raise CollectionInstrumentError(
+                "data_type_venue_not_supported",
+                f"{data_type} 目前只接了 BINANCE 数据源，不支持 {', '.join(unsupported)}",
+            )
