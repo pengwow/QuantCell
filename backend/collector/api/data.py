@@ -110,13 +110,38 @@ async def check_kline_quality(
         "spot",
         description="加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）",
     ),
+    db: Session = Depends(get_db),
 ):
     """
     K线数据质量检查API
 
-    用于检查Parquet文件中K线数据的质量，包括完整性、连续性、有效性和唯一性
+    - crypto：读 Parquet，四维全量检查
+    - stock：读 `cn_a_daily_klines`，连续性按交易日近似，一致性维显式 skipped
+    - futures：未接入，返回 supported=false（不编造分数）
     """
+    if market_type == "stock" and interval != "1d":
+        raise HTTPException(status_code=400, detail="A 股目前只支持日线（interval=1d）")
     try:
+        if market_type == "stock":
+            from quality.stock_quality_service import check_stock_quality
+
+            try:
+                result = check_stock_quality(db, symbol, start, end)
+            except ValueError as exc:  # 非 A 股代码 / venue 不一致
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)
+        if market_type == "futures":
+            return ApiResponse(
+                code=0,
+                message="期货质量检查尚未接入",
+                data={
+                    "supported": False,
+                    "asset_class": "futures",
+                    "symbol": symbol,
+                    "interval": interval,
+                    "status": "unsupported",
+                },
+            )
         from quality.kline_quality_service import KlineQualityService
         from quality.parquet_provider import ParquetDataProvider
 
@@ -131,6 +156,8 @@ async def check_kline_quality(
         result = service.check_quality(formatted_symbol, interval, crypto_type, start, end)
 
         return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"检查K线数据质量失败: {e}")
         logger.exception(e)

@@ -28,13 +28,18 @@
 
 ### 2. 质量
 
-`GET /api/v1/data/quality/kline?asset_class=&instrument_id=&interval=`
+`GET /api/v1/data/quality/kline?market_type=&symbol=&interval=&start=&end=`
 
-- 现有加密 7 维扫描器按 `asset_class` 增加两处口径：交易日历（股票 `09:30–11:30/13:00–15:00`，
-  期货日盘+夜盘）与合法空档（股票停牌、期货换月标记）。
-- 数据来源：`market_klines`（期货统一表，含 `asset_class`）与 `stock_*` K 线表；
-  扫描器只读，不写库。
-- 未接入类别返回 200 + `supported: false` + 空 7 维，前端按「接入后可用」展示（已有占位版式）。
+- 加密（`market_type` 缺省 `crypto`）：读 parquet，7 维扫描器现状不变。
+- 股票（`market_type=stock`，`symbol=600519.XSHG`，只支持 `interval=1d`，其它周期 400）：
+  读 `cn_a_daily_klines`，复用 `KlineQualityService` 的完整性 / 有效性 / 唯一性；
+  连续性按**工作日近似**（无交易日历，节假日会算缺口，`calendar=weekday_approx`）；
+  一致性维显式 `status=skipped`（只有 raw 不复权，复权因子 / 公司行动未接），
+  不参与 `checks_passed` / `checks_total`，`summary.skipped` 列出未评分维度。
+  无数据返回 `status=empty`（前端引导先去采集），不渲染空表。
+- 期货：`supported=false` + `status=unsupported`，不产出假分数。
+- 时间口径：`cn_a_daily_klines.timestamp` 是「交易日 00:00 CST」的 UTC 纳秒；日期区间
+  按市场时区（`Asia/Shanghai`）解释，避免边界被 8 小时偏移挤掉。
 
 ### 3. 归档
 

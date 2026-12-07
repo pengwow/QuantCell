@@ -4290,5 +4290,15 @@
   "dm_stock_tasks_title": "采集任务",
   "dm_stock_current_task": "本次任务",
   "dm_stock_tasks_empty": "还没有股票采集任务：上面选标的 + 区间即可提交。",
-  "dm_stock_symbols_more": "{{first}} 等 {{n}} 个"
+  "dm_stock_symbols_more": "{{first}} 等 {{n}} 个",
+  "dm_stock_quality_title": "日线质量",
+  "dm_stock_quality_interval": "日线 · 1d",
+  "dm_stock_quality_range": "交易日区间",
+  "dm_stock_quality_checks": "检查项",
+  "dm_stock_quality_skipped": "未评分",
+  "dm_stock_quality_consistency_desc": "只有 raw 不复权口径：复权因子 / 公司行动未接入，一致性维不评分。",
+  "dm_stock_quality_calendar_note": "连续性按工作日近似校验，交易所节假日会被算作缺口（接入交易日历后消除）。",
+  "dm_stock_quality_empty": "该标的暂无日线数据，先到「数据采集」跑一次日线采集。",
+  "dm_stock_quality_missing_dates": "缺失交易日",
+  "dm_stock_quality_abnormal": "异常涨跌 / 量"
 }

@@ -4290,5 +4290,15 @@
   "dm_stock_tasks_title": "Collection tasks",
   "dm_stock_current_task": "This task",
   "dm_stock_tasks_empty": "No stock collection tasks yet — pick instruments and a range above.",
-  "dm_stock_symbols_more": "{{first}} +{{n}}"
+  "dm_stock_symbols_more": "{{first}} +{{n}}",
+  "dm_stock_quality_title": "Daily bar quality",
+  "dm_stock_quality_interval": "Daily · 1d",
+  "dm_stock_quality_range": "Trading days",
+  "dm_stock_quality_checks": "Checks",
+  "dm_stock_quality_skipped": "Not scored",
+  "dm_stock_quality_consistency_desc": "Raw (unadjusted) prices only: no adjustment factors or corporate actions, so consistency is not scored.",
+  "dm_stock_quality_calendar_note": "Continuity uses a weekday approximation; exchange holidays count as gaps until a trading calendar is wired in.",
+  "dm_stock_quality_empty": "No daily bars for this instrument yet — run a daily collection on the Collection tab first.",
+  "dm_stock_quality_missing_dates": "Missing days",
+  "dm_stock_quality_abnormal": "Abnormal price / volume"
 }

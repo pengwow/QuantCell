@@ -25,6 +25,7 @@ import CollectionPane, { type CollectionPaneHandle } from './panes/CollectionPan
 import QualityPane, { type QualityRequest } from './panes/QualityPane';
 import FuturesSymbolsPane from './panes/FuturesSymbolsPane';
 import StockCollectionPane from './panes/StockCollectionPane';
+import StockQualityPane from './panes/StockQualityPane';
 import StockSymbolsPane from './panes/StockSymbolsPane';
 import SymbolsPane from './panes/SymbolsPane';
 import { ASSET_CLASS_BY_KEY, parseAssetClass, type AssetClass, type AssetTab } from './assetCatalog';
@@ -365,6 +366,8 @@ const DataManagementPage = () => {
                       <FuturesSymbolsPane />
                     ) : tab === 'collection' && assetClass === 'stock' ? (
                       <StockCollectionPane favoriteGroups={favoriteGroups} />
+                    ) : tab === 'quality' && assetClass === 'stock' ? (
+                      <StockQualityPane />
                     ) : (
                       <AssetTabPlaceholder asset={assetClass} tab={tab} />
                     )}

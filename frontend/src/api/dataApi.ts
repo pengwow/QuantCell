@@ -134,8 +134,22 @@ export interface ArchiveWatermarkResponse {
 
 // K线质量检查结果（对应后端 /data/quality/kline 的返回结构）
 export interface KlineQualityReport {
+  supported?: boolean;
+  status?: string;
+  message?: string;
+  asset_class?: string;
+  symbol?: string;
+  interval?: string;
+  time_range?: { start?: string | null; end?: string | null };
   total_records?: number;
-  summary?: { status?: string; score?: number };
+  summary?: {
+    status?: string;
+    score?: number;
+    grade?: string;
+    checks_passed?: number;
+    checks_total?: number;
+    skipped?: string[];
+  };
   details?: {
     integrity?: {
       status?: string;
@@ -150,10 +164,16 @@ export interface KlineQualityReport {
       missing_records?: number;
       coverage_ratio?: number;
       missing_time_ranges?: Array<{ start?: string; end?: string; count?: number }>;
+      // A 股：工作日近似口径 + 缺失交易日明细
+      calendar?: string;
+      holidays_excluded?: boolean;
+      missing_dates?: string[];
     };
     uniqueness?: {
       status?: string;
       duplicate_records?: number;
+      duplicate_count?: number;
+      duplicate_timestamps?: Array<string | number>;
       duplicate_periods?: string[];
       duplicate_details?: Array<{
         key?: string;
@@ -164,6 +184,8 @@ export interface KlineQualityReport {
     validity?: {
       status?: string;
       total_invalid_records?: number;
+      // A 股：后端只给计数，明细不上页（避免把逐行数据搬进前端）
+      issues?: Record<string, number>;
       negative_prices?: unknown[];
       negative_volumes?: unknown[];
       invalid_high_low?: unknown[];
@@ -174,6 +196,7 @@ export interface KlineQualityReport {
     };
     consistency?: {
       status?: string;
+      reason?: string;
       time_format_issues?: string[];
       duplicate_codes?: string[];
       code_name_mismatches?: string[];
