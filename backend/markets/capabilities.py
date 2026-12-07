@@ -19,15 +19,16 @@ from .catalog import (
     instrument_class_spec,
 )
 
-Feature = Literal["backtest", "worker", "research", "ensemble"]
+Feature = Literal["backtest", "worker", "research", "ensemble", "collection"]
 
-FEATURES: tuple[Feature, ...] = ("backtest", "worker", "research", "ensemble")
+FEATURES: tuple[Feature, ...] = ("backtest", "worker", "research", "ensemble", "collection")
 
 FEATURE_LABELS: dict[Feature, str] = {
     "backtest": "回测",
     "worker": "Worker",
     "research": "研究",
     "ensemble": "Ensemble 回测",
+    "collection": "数据采集",
 }
 
 # 显式 ready 的三元组；其余组合由 _build_matrix 统一置为 disabled。
@@ -43,6 +44,10 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
     "ensemble": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
     },
+    "collection": {
+        *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
+        *(("stock", venue, "equity") for venue in ("XSHG", "XSHE")),
+    },
 }
 
 
@@ -53,7 +58,9 @@ def _default_reason(feature: Feature, asset_class: str) -> str:
         return "worker_asset_class_not_supported" if asset_class != "crypto" else "worker_venue_not_supported"
     if feature == "research":
         return "research_asset_class_not_ready"
-    return "ensemble_asset_class_not_ready"
+    if feature == "ensemble":
+        return "ensemble_asset_class_not_ready"
+    return "futures_collection_not_ready"
 
 
 def _feature_fields(feature: Feature, asset_class: str, instrument_class: str) -> dict[str, Any]:
@@ -157,6 +164,7 @@ def _reason_message(
         "worker_asset_class_not_supported": "Worker 当前仅支持加密市场",
         "research_asset_class_not_ready": "研究工作台当前仅支持加密市场",
         "ensemble_asset_class_not_ready": "Ensemble 回测当前仅支持加密市场",
+        "futures_collection_not_ready": "期货采集尚未接入：缺少期货数据适配器",
     }
     base = labels.get(reason, f"市场组合不可用: {feature}/{asset_class}/{venue}/{instrument_class}")
     return f"{base}（{asset_class}/{venue}/{instrument_class}）"

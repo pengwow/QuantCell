@@ -17,7 +17,7 @@ def test_catalog_endpoint_returns_all_features():
     data = body["data"]
     assert data["version"] == 1
     assert {item["key"] for item in data["asset_classes"]} == {"crypto", "stock", "futures"}
-    assert set(data["features"]) == {"backtest", "worker", "research", "ensemble"}
+    assert set(data["features"]) == {"backtest", "worker", "research", "ensemble", "collection"}
     assert all(data["features"][name]["markets"] for name in data["features"])
 
 

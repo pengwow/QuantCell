@@ -4355,5 +4355,6 @@
   "market_reason_research_asset_class_not_ready": "This asset class is not available for research yet",
   "market_reason_ensemble_asset_class_not_ready": "This asset class is not available for ensemble backtests yet",
   "instrument_select_placeholder": "Select instrument",
-  "worker_market_migration_unresolved": "This worker’s market configuration must be reselected"
+  "worker_market_migration_unresolved": "This worker’s market configuration must be reselected",
+  "market_reason_futures_collection_not_ready": "Futures collection is not available yet"
 }
