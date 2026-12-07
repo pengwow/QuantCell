@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 
-from market.cn_a_share import (
+from market.cn_a.share import (
     EquityInstrumentSpec,
     cn_a_share_instrument_id,
     cn_a_share_spec,

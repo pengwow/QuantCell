@@ -88,7 +88,7 @@ def validate_instrument_ids_for_trading_mode(instrument_ids: list[str] | tuple[s
     mode = str(trading_mode or "spot").lower()
     if mode == "equity":
         # 函数内 import：cn_a_share 反向依赖本模块，顶部导入会形成循环。
-        from market.cn_a_share import cn_a_share_spec
+        from market.cn_a.share import cn_a_share_spec
 
         for value in instrument_ids:
             cn_a_share_spec(value)

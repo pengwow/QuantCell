@@ -242,10 +242,10 @@ class BacktestConfig(BaseSchema):
             raise ValueError("A 股回测不支持杠杆/保证金配置")
         if self.runner != "kernel":
             raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
-        # 函数内 import：market.cn_gate 依赖 pandas 等重依赖，schemas 是 API
+        # 函数内 import：market.cn_a.gate 依赖 pandas 等重依赖，schemas 是 API
         # 契约层，后端启动/CLI 解析阶段就会被加载，顶层 import 会拖慢冷启动。
-        from market.cn_a_share import cn_a_share_spec
-        from market.cn_gate import strict_cn_date
+        from market.cn_a.gate import strict_cn_date
+        from market.cn_a.share import cn_a_share_spec
 
         start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
         end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")

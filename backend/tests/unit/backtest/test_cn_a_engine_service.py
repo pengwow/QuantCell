@@ -8,12 +8,12 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-import market.cn_data as cn_data_module
+import market.cn_a.data as cn_data_module
 from backtest import engine_service
 from backtest.backtest_loop import BacktestResult
 from backtest.engine_service import EventDrivenBacktestService
 from backtest.schemas import BacktestConfig
-from market.cn_gate import CnDataGateError
+from market.cn_a.gate import CnDataGateError
 
 CN_ID = "600000.XSHG"
 META = {
@@ -83,22 +83,22 @@ def db_scope(monkeypatch):
 
 def _patch_data(monkeypatch, *, df=None, meta=None, actions=None):
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_trading_calendar",
+        "market.cn_a.akshare_provider.fetch_cn_trading_calendar",
         lambda: ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04", "2025-12-05"],
     )
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_corporate_actions",
+        "market.cn_a.akshare_provider.fetch_cn_corporate_actions",
         lambda raw: (
             actions if actions is not None else pd.DataFrame(),
             pd.DataFrame(columns=["公告日期", "配股方案", "除权日"]),
         ),
     )
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_share_changes",
+        "market.cn_a.akshare_provider.fetch_cn_share_changes",
         lambda raw, start, end: pd.DataFrame(columns=["公告日期", "变动日期", "变动原因"]),
     )
     monkeypatch.setattr(
-        "market.cn_data.load_cn_a_backtest_data",
+        "market.cn_a.data.load_cn_a_backtest_data",
         lambda db, instrument_id, start, end, **kwargs: (df if df is not None else _df(), meta or META),
     )
 
@@ -162,7 +162,7 @@ def test_legacy_rejected_before_data_access(monkeypatch):
     def fail_fetch():
         raise AssertionError("非法 runner 不应访问外部数据")
 
-    monkeypatch.setattr("market.akshare_provider.fetch_cn_trading_calendar", fail_fetch)
+    monkeypatch.setattr("market.cn_a.akshare_provider.fetch_cn_trading_calendar", fail_fetch)
     svc = EventDrivenBacktestService(_FakeProvider())
     with pytest.raises(ValueError, match="runner=kernel"):
         svc.run_backtest(
@@ -188,7 +188,7 @@ def test_python_runner_rejected_before_data_access(monkeypatch):
 
 def test_reversed_date_range_rejected_before_data_access(monkeypatch):
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_trading_calendar",
+        "market.cn_a.akshare_provider.fetch_cn_trading_calendar",
         lambda: (_ for _ in ()).throw(AssertionError("日期倒置不应访问外部数据")),
     )
     svc = EventDrivenBacktestService(_FakeProvider())
@@ -204,7 +204,7 @@ def test_reversed_date_range_rejected_before_data_access(monkeypatch):
 
 def test_non_kline_cannot_bypass_cn_data_gate(monkeypatch):
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_trading_calendar",
+        "market.cn_a.akshare_provider.fetch_cn_trading_calendar",
         lambda: (_ for _ in ()).throw(AssertionError("非 kline 不应访问 A 股外部数据")),
     )
     svc = EventDrivenBacktestService(_FakeProvider())
@@ -255,7 +255,7 @@ def test_time_range_only_populates_cn_gate_dates(monkeypatch, db_scope):
         captured.append((start, end))
         return original(db, instrument_id, start, end, **kwargs)
 
-    monkeypatch.setattr("market.cn_data.load_cn_a_backtest_data", capture_load)
+    monkeypatch.setattr("market.cn_a.data.load_cn_a_backtest_data", capture_load)
     monkeypatch.setattr(EventDrivenBacktestService, "_run_rust_single", lambda *args, **kwargs: _rust_result())
 
     svc = EventDrivenBacktestService(_FakeProvider())
@@ -276,7 +276,7 @@ def test_time_range_only_populates_cn_gate_dates(monkeypatch, db_scope):
 def test_data_gate_error_propagates(monkeypatch, db_scope):
     _patch_data(monkeypatch)
     monkeypatch.setattr(
-        "market.cn_data.load_cn_a_backtest_data",
+        "market.cn_a.data.load_cn_a_backtest_data",
         lambda *args, **kwargs: (_ for _ in ()).throw(CnDataGateError("缺少交易日 2025-12-03")),
     )
     svc = EventDrivenBacktestService(_FakeProvider())

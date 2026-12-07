@@ -18,8 +18,8 @@ import backtest.models  # 注册 backtest_tasks 表
 from backtest.routes import _resolve_pool_instrument_ids, router
 from collector.db.database import Base, _import_all_models
 from collector.db.models import CnADailyKline, DataPoolBusiness, MarketDataDataset
-from market.akshare_provider import cn_trade_date_to_utc_ns
-from market.cn_a_share import cn_a_share_spec, register_cn_a_spec
+from market.cn_a.akshare_provider import cn_trade_date_to_utc_ns
+from market.cn_a.share import cn_a_share_spec, register_cn_a_spec
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "akshare"
 
@@ -121,7 +121,7 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
 
     calendar_payload = json.loads((FIXTURES / "calendar_trade_date_hist_sina.json").read_text(encoding="utf-8"))
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_trading_calendar",
+        "market.cn_a.akshare_provider.fetch_cn_trading_calendar",
         lambda: calendar_payload["trade_dates"],
     )
     monkeypatch.setattr(routes_module, "BacktestDataProvider", fail_provider)
@@ -272,13 +272,13 @@ def test_real_service_kernel_result_end_to_end(client, db_session, monkeypatch, 
     dividend = pd.DataFrame(
         json.loads((FIXTURES / "stock_history_dividend_detail_600000.json").read_text(encoding="utf-8"))["rows"]
     )
-    monkeypatch.setattr("market.akshare_provider.fetch_cn_trading_calendar", lambda: calendar["trade_dates"])
+    monkeypatch.setattr("market.cn_a.akshare_provider.fetch_cn_trading_calendar", lambda: calendar["trade_dates"])
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_corporate_actions",
+        "market.cn_a.akshare_provider.fetch_cn_corporate_actions",
         lambda raw: (dividend, pd.DataFrame(columns=["公告日期", "配股方案", "除权日"])),
     )
     monkeypatch.setattr(
-        "market.akshare_provider.fetch_cn_share_changes",
+        "market.cn_a.akshare_provider.fetch_cn_share_changes",
         lambda raw, start, end: pd.DataFrame(columns=["公告日期", "变动日期", "变动原因"]),
     )
 

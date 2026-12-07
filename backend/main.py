@@ -58,8 +58,8 @@ from factor import router as factor_router
 from indicators.alerts_routes import router as indicator_alerts_router
 from indicators.routes import router as indicators_router
 from jobs.routes import router as jobs_router  # 作业池队列观测（M3）
-from market.routes import router as cn_a_market_router  # A 股市场数据（日线下载）
-from marketdata.routes import router as marketdata_router
+from market.cn_a.routes import router as cn_a_market_router  # A 股市场数据（日线下载）
+from market.crypto.routes import router as marketdata_router
 from plugins.routes import router as plugins_router
 from realtime.routes import realtime_router
 from research.routes import research_ws_endpoint

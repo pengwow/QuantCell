@@ -6,8 +6,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from main import app
-from market import service as cn_service
-from market.akshare_provider import CnADailyBar, CnAKlineFetchError, cn_trade_date_to_utc_ns
+from market.cn_a import service as cn_service
+from market.cn_a.akshare_provider import CnADailyBar, CnAKlineFetchError, cn_trade_date_to_utc_ns
 
 client = TestClient(app)
 

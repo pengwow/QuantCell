@@ -25,7 +25,7 @@ from typing import Any
 from axon_quant import worker as axon_worker
 
 from instrument_ids import to_raw_symbol
-from marketdata.service import fetch_latest_price
+from market.crypto.service import fetch_latest_price
 from observability import metrics as obs_metrics
 from observability import runtime_health
 from strategy.decision_recording import default_replay_dir, worker_replay_path, wrap_rl_predict

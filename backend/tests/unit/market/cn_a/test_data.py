@@ -14,10 +14,10 @@ import strategy.models
 import worker.models
 from collector.db.database import Base
 from collector.db.models import CnADailyKline, MarketDataDataset
-from market.akshare_provider import cn_trade_date_to_utc_ns
-from market.cn_a_share import cn_a_share_spec, register_cn_a_spec
-from market.cn_data import load_cn_a_backtest_data
-from market.cn_gate import CnDataGateError
+from market.cn_a.akshare_provider import cn_trade_date_to_utc_ns
+from market.cn_a.data import load_cn_a_backtest_data
+from market.cn_a.gate import CnDataGateError
+from market.cn_a.share import cn_a_share_spec, register_cn_a_spec
 
 FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "akshare"
 

@@ -11,7 +11,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from market.cn_gate import (
+from market.cn_a.gate import (
     CnDataGateError,
     CorporateActionCheck,
     check_corporate_actions,

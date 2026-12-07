@@ -10,9 +10,9 @@ import strategy.models
 import worker.models
 from collector.db.database import Base
 from collector.db.models import InstrumentSpecRecord
-from market import service as cn_service
-from market.akshare_provider import CnADailyBar, CnAKlineFetchError, cn_trade_date_to_utc_ns
-from market.service import download_cn_a_daily
+from market.cn_a import service as cn_service
+from market.cn_a.akshare_provider import CnADailyBar, CnAKlineFetchError, cn_trade_date_to_utc_ns
+from market.cn_a.service import download_cn_a_daily
 
 
 @pytest.fixture

@@ -41,7 +41,7 @@ from common.notifications.task_notices import (
 from instrument_ids import InstrumentId, crypto_instrument_id
 from jobs.backtest_manager import backtest_job_manager
 from jobs.pool import JobPoolFullError, pool_enabled
-from market.cn_a_share import cn_a_share_instrument_id, cn_a_share_spec
+from market.cn_a.share import cn_a_share_instrument_id, cn_a_share_spec
 from strategy.decision_recording import default_replay_dir, load_record_by_seq
 from strategy.llm_replay import resolve_replay_path
 from strategy.schemas import StrategyUploadRequest
@@ -386,8 +386,8 @@ def precheck_data(
             # 函数内 import：该分支仅 A 股预检进入；market 层依赖 pandas/akshare
             # 重依赖，避免路由模块加载时就拉起。
             from collector.db.models import MarketDataDataset
-            from market.cn_data import ns_to_cn_date
-            from market.cn_gate import (
+            from market.cn_a.data import ns_to_cn_date
+            from market.cn_a.gate import (
                 CnDataGateError,
                 load_cn_trading_calendar,
                 strict_cn_date,
@@ -410,7 +410,7 @@ def precheck_data(
                         raise CnDataGateError(f"预检开始日 {start_day} 不能晚于结束日 {end_day}")
                 except CnDataGateError as exc:
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
-                from market.akshare_provider import fetch_cn_trading_calendar
+                from market.cn_a.akshare_provider import fetch_cn_trading_calendar
 
                 calendar = load_cn_trading_calendar(fetch_cn_trading_calendar())
                 if not calendar.covers(start_day, end_day):

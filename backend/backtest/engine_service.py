@@ -441,7 +441,7 @@ class EventDrivenBacktestService:
         normalized_instrument_ids = [str(InstrumentId(value)) for value in instrument_ids]
         if trading_mode == "equity":
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
-            from market.cn_a_share import cn_a_share_spec
+            from market.cn_a.share import cn_a_share_spec
 
             if engine_cfg.get("market") != "cn_a":
                 raise ValueError("trading_mode=equity 必须与 market=cn_a 配套")
@@ -459,7 +459,7 @@ class EventDrivenBacktestService:
                 raise ValueError("A 股回测仅支持 data_type=kline 的 1d 专用行情，不允许走加密适配器")
             # 函数内 import：该分支仅 A 股回测进入；market 层依赖 pandas/akshare，
             # 顶层 import 会拖慢加密回测与服务启动的加载路径。
-            from market.cn_gate import strict_cn_date
+            from market.cn_a.gate import strict_cn_date
 
             if strict_cn_date(start_time, field="回测开始日", raw_symbol="A 股") > strict_cn_date(
                 end_time, field="回测结束日", raw_symbol="A 股"
@@ -519,12 +519,12 @@ class EventDrivenBacktestService:
         if data_type == "kline":
             if is_cn_a_equity:
                 # A 股走专用表 + 日历/公司行为门禁，不用加密 parquet provider
-                from market.akshare_provider import (
+                from market.cn_a.akshare_provider import (
                     fetch_cn_corporate_actions,
                     fetch_cn_share_changes,
                     fetch_cn_trading_calendar,
                 )
-                from market.cn_data import load_cn_a_backtest_data
+                from market.cn_a.data import load_cn_a_backtest_data
 
                 # 日历和公司行为是回测数据准备的外部依赖；先取日历，再逐标的
                 # 查询公司行为。任何失败都直接终止，不能降级成“无事件”。

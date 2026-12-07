@@ -12,8 +12,8 @@ from sqlalchemy.orm import Session
 
 from collector.db.database import get_db
 from common.schemas import ApiResponse
-from market.akshare_provider import CnAKlineFetchError
-from market.service import download_cn_a_daily
+from market.cn_a.akshare_provider import CnAKlineFetchError
+from market.cn_a.service import download_cn_a_daily
 
 router = APIRouter(prefix="/api/v1/market/cn-a", tags=["cn-a-market"])
 

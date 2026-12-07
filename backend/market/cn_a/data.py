@@ -13,15 +13,15 @@ import pandas as pd
 from sqlalchemy import select
 
 from collector.db.models import CnADailyKline, MarketDataDataset
-from market.akshare_provider import _validate_ohlcv
-from market.cn_a_share import CN_A_SPEC_VERSION, cn_a_share_spec, require_active_cn_a_spec
-from market.cn_gate import (
+from market.cn_a.akshare_provider import _validate_ohlcv
+from market.cn_a.gate import (
     SHARE_CHANGE_COVERAGE_START,
     CnDataGateError,
     check_corporate_actions,
     check_trading_day_completeness,
     load_cn_trading_calendar,
 )
+from market.cn_a.share import CN_A_SPEC_VERSION, cn_a_share_spec, require_active_cn_a_spec
 
 # 日线时间戳是交易日 00:00 Asia/Shanghai 的 UTC 纳秒；反解交易日时按 +8h 还原。
 _CN_TZ = timezone(timedelta(hours=8))

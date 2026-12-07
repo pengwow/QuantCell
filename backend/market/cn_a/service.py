@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from market.akshare_provider import fetch_tx_daily, save_daily_bars
-from market.cn_a_share import cn_a_share_spec, register_cn_a_spec
+from market.cn_a.akshare_provider import fetch_tx_daily, save_daily_bars
+from market.cn_a.share import cn_a_share_spec, register_cn_a_spec
 
 
 def _validate_date_range(start_date: str, end_date: str) -> tuple[str, str]:

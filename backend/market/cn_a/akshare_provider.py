@@ -190,7 +190,7 @@ def fetch_tx_daily(raw_symbol: str, start: str, end: str) -> list[CnADailyBar]:
     # 后端启动/回测离线路径不应为此买单。
     import akshare as ak
 
-    from market.cn_a_share import cn_a_share_instrument_id
+    from market.cn_a.share import cn_a_share_instrument_id
 
     instrument_id = str(cn_a_share_instrument_id(raw_symbol))
     venue_prefix = "sh" if instrument_id.endswith(".XSHG") else "sz"
@@ -210,7 +210,7 @@ def fetch_cn_trading_calendar() -> list[str]:
     # 函数内 import 原因同 fetch_tx_daily
     import akshare as ak
 
-    from market.cn_gate import CnDataGateError
+    from market.cn_a.gate import CnDataGateError
 
     global _trading_calendar_cache
 
@@ -248,7 +248,7 @@ def fetch_cn_share_changes(raw_symbol: str, start: str, end: str) -> pd.DataFram
     """
     import akshare as ak
 
-    from market.cn_gate import SHARE_CHANGE_COLUMNS, SHARE_CHANGE_COVERAGE_START, CnDataGateError
+    from market.cn_a.gate import SHARE_CHANGE_COLUMNS, SHARE_CHANGE_COVERAGE_START, CnDataGateError
 
     try:
         # 调用方可能传 datetime 字符串；AKShare 只接受 8 位日期。
@@ -275,7 +275,7 @@ def fetch_cn_corporate_actions(raw_symbol: str) -> tuple[pd.DataFrame, pd.DataFr
     # 函数内 import 原因同 fetch_tx_daily
     import akshare as ak
 
-    from market.cn_gate import CnDataGateError
+    from market.cn_a.gate import CnDataGateError
 
     try:
         dividends = ak.stock_history_dividend_detail(symbol=raw_symbol, indicator="分红")
@@ -285,7 +285,7 @@ def fetch_cn_corporate_actions(raw_symbol: str) -> tuple[pd.DataFrame, pd.DataFr
     if rights.empty and len(rights.columns) == 0:
         # 新浪对“无配股记录”返回零列空 DataFrame；补成契约空表。
         # 非空但缺列仍由 cn_gate 拒绝，避免把 schema 变化误当无事件。
-        from market.cn_gate import RIGHTS_ISSUE_COLUMNS
+        from market.cn_a.gate import RIGHTS_ISSUE_COLUMNS
 
         rights = pd.DataFrame(columns=list(RIGHTS_ISSUE_COLUMNS))
     return dividends, rights

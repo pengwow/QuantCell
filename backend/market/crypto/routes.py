@@ -10,7 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from marketdata import service
+from market.crypto import service
 from utils.logger import LogType, get_logger
 
 router = APIRouter(prefix="/api/v1/marketdata", tags=["marketdata"])

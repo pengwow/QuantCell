@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from marketdata import routes, service
+from market.crypto import routes, service
 
 
 @pytest.fixture(autouse=True)

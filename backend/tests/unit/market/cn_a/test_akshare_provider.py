@@ -19,7 +19,7 @@ import strategy.models
 import worker.models
 from collector.db.database import Base, _import_all_models
 from collector.db.models import CnADailyKline, MarketDataDataset
-from market.akshare_provider import (
+from market.cn_a.akshare_provider import (
     CnADailyBar,
     CnAKlineFetchError,
     cn_trade_date_to_utc_ns,
@@ -138,8 +138,8 @@ def test_rights_empty_zero_column_response_is_normalized(monkeypatch):
 def test_share_change_failure_is_not_empty_success(monkeypatch):
     import akshare as ak
 
-    from market.akshare_provider import fetch_cn_share_changes
-    from market.cn_gate import CnDataGateError
+    from market.cn_a.akshare_provider import fetch_cn_share_changes
+    from market.cn_a.gate import CnDataGateError
 
     def boom(**kwargs):
         raise KeyError("公告日期")
@@ -152,8 +152,8 @@ def test_share_change_failure_is_not_empty_success(monkeypatch):
 def test_share_change_accepts_datetime_range_and_normalizes_empty_response(monkeypatch):
     import akshare as ak
 
-    from market.akshare_provider import fetch_cn_share_changes
-    from market.cn_gate import SHARE_CHANGE_COLUMNS
+    from market.cn_a.akshare_provider import fetch_cn_share_changes
+    from market.cn_a.gate import SHARE_CHANGE_COLUMNS
 
     captured = {}
 
@@ -178,8 +178,8 @@ def test_trading_calendar_ttl_cache_avoids_repeat_fetch(monkeypatch):
     """TTL 内复用缓存不打外网；缓存清空后重新抓取。"""
     import akshare as ak
 
-    import market.akshare_provider as provider_module
-    from market.akshare_provider import fetch_cn_trading_calendar
+    import market.cn_a.akshare_provider as provider_module
+    from market.cn_a.akshare_provider import fetch_cn_trading_calendar
 
     calls = []
     calendar_rows = pd.DataFrame({"trade_date": ["2025-12-01", "2025-12-02"]})
