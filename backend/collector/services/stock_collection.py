@@ -86,6 +86,10 @@ def run_stock_daily_collection(
             failed += 1
             errors.append(f"{instrument_id}: {exc}")
             status = f"{instrument_id}: 失败（{exc}）"
+        except Exception as exc:  # 兜底：写盘/编码等意外也要收口为失败，不能把任务卡在 running
+            failed += 1
+            errors.append(f"{instrument_id}: {exc}")
+            status = f"{instrument_id}: 失败（{exc}）"
         task_manager.update_progress(
             task_id,
             current=instrument_id,

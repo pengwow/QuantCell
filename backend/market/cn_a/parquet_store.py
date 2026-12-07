@@ -96,6 +96,11 @@ def save_bars(instrument_id: str, frame: pd.DataFrame, interval: str = INTERVAL,
     for col in COLUMNS:
         if col not in incoming.columns:
             incoming[col] = None
+    # 上游（AKShare provider）给的是 Decimal：不转 float 会变成 object 列，
+    # 与既有 float64 文件 concat 后 pyarrow 直接拒绝写入
+    for col in ("open", "high", "low", "close", "volume", "amount"):
+        incoming[col] = pd.to_numeric(incoming[col], errors="coerce").astype("float64")
+    incoming["source"] = incoming["source"].astype("string").fillna("")
     incoming = incoming[list(COLUMNS)]
 
     with _path_lock(path):

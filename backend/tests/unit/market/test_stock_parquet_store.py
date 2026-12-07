@@ -80,6 +80,33 @@ def test_meta_and_storage_from_footer(root):
     assert storage["watermarks"][0]["total_rows"] == 3
 
 
+def test_decimal_input_after_float_file(root):
+    """回归：provider 传 Decimal 行时，与既有 float64 文件合并不能变成 object 列。"""
+    from decimal import Decimal
+
+    parquet_store.save_bars(INSTRUMENT, _frame("2026-11-02", 100), base_dir=root)
+    decimal_frame = pd.DataFrame(
+        [
+            {
+                "timestamp": _ts("2026-11-03"),
+                "open": Decimal("101.5"),
+                "high": Decimal("102.5"),
+                "low": Decimal("100.5"),
+                "close": Decimal("102"),
+                "volume": Decimal(2000),
+                "amount": Decimal(204000),
+                "source": "akshare_tx",
+            }
+        ]
+    )
+    assert parquet_store.save_bars(INSTRUMENT, decimal_frame, base_dir=root) == 1
+
+    frame = parquet_store.read_bars(INSTRUMENT, base_dir=root)
+    assert len(frame) == 2
+    assert frame["open"].dtype == "float64"
+    assert float(frame.iloc[1]["close"]) == 102.0
+
+
 def test_missing_file_is_empty_not_error(root):
     frame = parquet_store.read_bars(INSTRUMENT, base_dir=root)
     assert frame.empty
