@@ -17,7 +17,6 @@ from instrument_ids import (
     InstrumentId,
     crypto_instrument_id,
     to_raw_symbol,
-    validate_instrument_ids_for_trading_mode,
 )
 from vocab import normalize_symbol
 
@@ -115,6 +114,93 @@ def _resolve_record_venue(record: dict[str, Any], *, default_venue: str | None, 
             "请修正参数或提供逐项 overrides，拒绝覆盖记录来源"
         )
     return recorded or explicit_default
+
+
+def _venue_from_ids(instrument_ids: Any) -> str | None:
+    """从已完整的 ID 推导 venue；没有 ID 或 ID 不合法时返回 None。"""
+    if not isinstance(instrument_ids, (list, tuple)):
+        return None
+    venues = set()
+    for value in instrument_ids:
+        try:
+            venues.add(InstrumentId(str(value)).venue)
+        except ValueError:
+            return None
+    return next(iter(venues)) if len(venues) == 1 else None
+
+
+def _stamp_market_fields(
+    result: dict[str, Any],
+    instrument_ids: list[str],
+    *,
+    venue: str | None,
+    location: str,
+) -> None:
+    """把旧 trading_mode/market 归一为新契约字段；不猜缺失的 venue。
+
+    旧 `trading_mode=futures` 是加密永续（swap），不是新资产类别 futures；
+    资产类别优先由记录里的 asset_class/venue 推导，只有两者都缺时才看旧字段。
+    """
+    from backtest.markets import MarketSelectionError, infer_asset_class, resolve_selection
+
+    explicit_asset = str(result.get("asset_class") or "").strip().lower()
+    legacy_mode = str(result.get("trading_mode") or "").strip().lower()
+    legacy_market = str(result.get("market") or "").strip().lower()
+    asset_class = explicit_asset
+    if not asset_class and venue:
+        try:
+            asset_class = infer_asset_class(venue)
+        except MarketSelectionError:
+            asset_class = ""
+    if not asset_class:
+        if legacy_mode in {"equity", "stock"} or legacy_market == "cn_a":
+            asset_class = "stock"
+        elif legacy_mode:
+            # 旧 futures 只存在于加密链路；真正期货任务没有可运行的数据。
+            asset_class = "crypto"
+    if asset_class not in {"crypto", "stock", "futures"} or not venue:
+        return
+
+    if asset_class == "futures":
+        selection_fields = {
+            "asset_class": "futures",
+            "venue": venue,
+            "instrument_class": str(result.get("instrument_class") or "futures"),
+            "base_currency": "CNY",
+        }
+    elif instrument_ids:
+        try:
+            selection = resolve_selection(asset_class, venue, instrument_ids)
+        except (MarketSelectionError, ValueError) as exc:
+            raise MigrationResolutionError(f"{location}: {exc}") from exc
+        selection_fields = {
+            "asset_class": selection.asset_class,
+            "venue": selection.venue,
+            "instrument_class": selection.instrument_class,
+            "base_currency": selection.currency,
+        }
+        if selection.settle:
+            selection_fields["settle"] = selection.settle
+    else:
+        # pool 任务暂无成分：只写能从记录确定的部分，不虚构成分或类别。
+        explicit_class = str(result.get("instrument_class") or "").strip().lower()
+        if not explicit_class:
+            if asset_class == "stock":
+                explicit_class = "equity"
+            elif legacy_mode == "futures":
+                explicit_class = "swap"
+            else:
+                explicit_class = "spot"
+        selection_fields = {
+            "asset_class": asset_class,
+            "venue": venue,
+            "instrument_class": explicit_class,
+            "base_currency": "CNY" if asset_class == "stock" else "USDT",
+        }
+
+    result.update(selection_fields)
+    for key in ("trading_mode", "market"):
+        result.pop(key, None)
 
 
 def _migrate_params_mapping(
@@ -228,7 +314,12 @@ def migrate_backtest_config(
     """迁移回测任务 JSON；pool 来源的空列表不凭空补标的。"""
     result = json.loads(json.dumps(config, ensure_ascii=False))
     # 回测 venue 默认 SIM 是模拟执行场所，不是行情/合约来源；不能用它补历史 ID。
-    venue = _resolve_record_venue(result, default_venue=default_venue, location=location)
+    # 已有完整 ID 时，ID 本身的 venue 也是可信来源，优先于旧 trading_mode 猜测。
+    venue = (
+        _resolve_record_venue(result, default_venue=default_venue, location=location)
+        or _venue_from_ids(result.get("instrument_ids"))
+        or _venue_from_ids(result.get("symbols"))
+    )
     trading_mode = str(result.get("trading_mode") or default_trading_mode or "spot")
     instrument_class = "swap" if trading_mode == "futures" else "spot"
 
@@ -274,9 +365,11 @@ def migrate_backtest_config(
                     )
                 spec["instrument_id"] = instrument_id
                 spec.pop("symbol", None)
-    if result.get("instrument_ids"):
-        final_ids = [str(InstrumentId(item)) for item in result["instrument_ids"]]
-        validate_instrument_ids_for_trading_mode(final_ids, trading_mode)
+    final_ids = (
+        [str(InstrumentId(item)) for item in result["instrument_ids"]] if result.get("instrument_ids") else []
+    )
+    _stamp_market_fields(result, final_ids, venue=venue, location=location)
+    if final_ids:
         overrides_by_instrument = result.get("strategy_params_by_instrument")
         if isinstance(overrides_by_instrument, dict):
             unknown = {str(InstrumentId(key)) for key in overrides_by_instrument} - set(final_ids)
@@ -749,13 +842,14 @@ def migrate_backtest_task_file(
         instrument_ids = config_id_lists[0][1]
     if instrument_ids is not None:
         final_ids = [str(InstrumentId(str(item))) for item in instrument_ids]
-        validate_instrument_ids_for_trading_mode(final_ids, trading_mode)
-        if venue and venue != "SIM":
-            wrong_venue = [item for item in final_ids if InstrumentId(item).venue != venue]
+        stamped_venue = venue or _venue_from_ids(final_ids)
+        if stamped_venue and stamped_venue != "SIM":
+            wrong_venue = [item for item in final_ids if InstrumentId(item).venue != stamped_venue]
             if wrong_venue:
                 raise MigrationResolutionError(
-                    f"{location}: instrument_ids {wrong_venue} 的 venue 与任务记录 {venue} 不一致，拒绝静默保留"
+                    f"{location}: instrument_ids {wrong_venue} 的 venue 与任务记录 {stamped_venue} 不一致，拒绝静默保留"
                 )
+        _stamp_market_fields(migrated, final_ids, venue=stamped_venue, location=location)
         for name, value in sources:
             overrides_by_instrument = value.get("strategy_params_by_instrument")
             if isinstance(overrides_by_instrument, dict):

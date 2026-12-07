@@ -11,7 +11,9 @@ from backtest.service import BacktestService
 def _task(**config):
     base = {
         "data_type": "kline",
-        "market": "spot",
+        "asset_class": "crypto",
+        "venue": "BINANCE",
+        "instrument_class": "spot",
         "start_time": "2026-04-30 00:00:00",
         "end_time": "2026-05-02 00:00:00",
     }
@@ -43,11 +45,11 @@ def test_missing_time_range_skips_download(svc, downloader):
 
 
 def test_kline_missing_triggers_download(svc, downloader):
-    svc._ensure_kline_data("t1", _task(market="um"))
+    svc._ensure_kline_data("t1", _task(instrument_class="swap"))
     kwargs = downloader.ensure_data_complete.call_args.kwargs
     assert kwargs["symbol"] == "BTCUSDT"
     assert kwargs["interval"] == "1h"
-    assert kwargs["crypto_type"] == "um"
+    assert kwargs["crypto_type"] == "future"
     assert kwargs["start_time"] == datetime(2026, 4, 30)
     assert kwargs["end_time"] == datetime(2026, 5, 2)
 
@@ -59,7 +61,7 @@ def test_download_failure_does_not_raise(svc, downloader):
 
 def test_cn_a_never_calls_crypto_downloader(svc, downloader):
     """600000 不能进入 CCXT 下载路径；缺数据由 A 股专用表门禁报错。"""
-    task = _task(trading_mode="equity", market="cn_a")
+    task = _task(asset_class="stock", venue="XSHG")
     task["instrument_ids"] = ["600000.XSHG"]
     svc._ensure_kline_data("t1", task)
     downloader.ensure_data_complete.assert_not_called()

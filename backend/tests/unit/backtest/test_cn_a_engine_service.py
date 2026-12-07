@@ -36,9 +36,8 @@ def _config(**overrides):
         "capital_mode": "per_symbol",
         "start_time": "2025-12-01",
         "end_time": "2025-12-05",
-        "trading_mode": "equity",
-        "market": "cn_a",
-        "base_currency": "CNY",
+        "asset_class": "stock",
+        "venue": "XSHG",
         "interval": "1d",
         "commission_rate": 0.00025,
         "stamp_duty_rate": 0.0005,
@@ -192,7 +191,7 @@ def test_reversed_date_range_rejected_before_data_access(monkeypatch):
         lambda: (_ for _ in ()).throw(AssertionError("日期倒置不应访问外部数据")),
     )
     svc = EventDrivenBacktestService(_FakeProvider())
-    with pytest.raises(ValueError, match="不能晚于结束日"):
+    with pytest.raises(ValueError, match="不能晚于回测结束日"):
         svc.run_backtest(
             "fake",
             {},
@@ -212,10 +211,12 @@ def test_non_kline_cannot_bypass_cn_data_gate(monkeypatch):
         svc.run_backtest("fake", {}, [CN_ID], ["1d"], engine_config=_config(), data_type="trades")
 
 
-def test_missing_market_rejected_even_when_schema_bypassed():
+def test_mismatched_asset_class_rejected_even_when_schema_bypassed():
     svc = EventDrivenBacktestService(_FakeProvider())
-    with pytest.raises(ValueError, match="market=cn_a"):
-        svc.run_backtest("fake", {}, [CN_ID], ["1d"], engine_config=_config(market=""))
+    with pytest.raises(ValueError, match="venue"):
+        svc.run_backtest(
+            "fake", {}, [CN_ID], ["1d"], engine_config=_config(asset_class="crypto", venue="BINANCE")
+        )
 
 
 def test_cn_result_contains_identity_fees_and_data_metadata(monkeypatch, db_scope):
@@ -306,9 +307,8 @@ def test_cn_schema_serializes_fee_fields_into_task_config():
         instrument_ids=[CN_ID],
         start_time="2025-12-01",
         end_time="2025-12-05",
-        trading_mode="equity",
-        market="cn_a",
-        base_currency="CNY",
+        asset_class="stock",
+        venue="XSHG",
         commission_rate=0.00025,
         stamp_duty_rate=0.0005,
         transfer_fee_rate=0.00001,

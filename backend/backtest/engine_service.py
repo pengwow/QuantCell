@@ -345,7 +345,7 @@ class EventDrivenBacktestService:
             strategy_params: 策略参数
             instrument_ids: 完整统一标的 ID 列表（SYMBOL.VENUE）
             timeframes: 时间周期列表
-            engine_config: 引擎配置（可选），支持 trading_mode: "spot"/"futures"
+            engine_config: 引擎配置（可选），需含 asset_class / instrument_class / venue
             strategy_params_by_instrument: 按完整 instrument_id 覆盖参数，
                 逐标的与 strategy_params 合并后加载/运行；None/空 = 共享基础参数
             show_progress: 是否显示进度
@@ -367,15 +367,14 @@ class EventDrivenBacktestService:
         Returns:
             dict: 格式化的回测结果
         """
-        logger.info(
-            f"[EventDrivenBacktestService] 开始执行回测: {strategy_name}, data_type={data_type}, market={market}"
-        )
-
         # 解析默认配置
         engine_cfg = engine_config or {}
-        # REST/任务执行只把 market 放在 engine_config 中；同步到本方法的 market
-        # 参数，CN_A 与 cm 保证金分支才能拿到真实市场域（显式入参仍优先作为缺省）。
-        market = str(engine_cfg.get("market") or market)
+        logger.info(
+            f"[EventDrivenBacktestService] 开始执行回测: {strategy_name}, data_type={data_type}, asset_class={engine_cfg.get('asset_class')}"
+        )
+        # 旧调用只给 market（spot/um/cm）时仅作为非 K 线适配器提示；资产/合约类别
+        # 一律由 asset_class + instrument_ids 推导，不从 market 猜测。
+        adapter_market = str(engine_cfg.get("market") or market or "")
         # 键名归一化：CLI 传 initial_capital/time_range，REST API 契约（BacktestConfig schema）
         # 是 initial_cash/start_time + end_time。只认一种会导致另一侧配置静默失效：
         # 资金跌回默认值、时间范围退化为全量历史数据。
@@ -398,10 +397,23 @@ class EventDrivenBacktestService:
             start_dt, end_dt = parse_time_range(time_range)
             start_time = start_dt.strftime("%Y-%m-%d")
             end_time = end_dt.strftime("%Y-%m-%d")
-        # 交易模式: spot(现货) / futures(永续合约) / equity(A 股股票)
-        trading_mode = engine_cfg.get("trading_mode", "spot")
-        is_cn_a_equity = trading_mode == "equity" and engine_cfg.get("market") == "cn_a"
-        candle_type = "future" if trading_mode == "futures" else ("stock" if is_cn_a_equity else "spot")
+        # 资产类别 / 合约类别：engine_config 已由 routes/service 写入；直接服务调用
+        # （CLI/测试）缺少时从完整 ID 的 Venue 推导，绝不读取旧 trading_mode。
+        from instrument_ids import InstrumentId, to_raw_symbol
+
+        from .markets import infer_asset_class, resolve_selection
+
+        normalized_instrument_ids = [str(InstrumentId(value)) for value in instrument_ids]
+        if not normalized_instrument_ids:
+            raise ValueError("instrument_ids 不能为空")
+        first_venue = InstrumentId(normalized_instrument_ids[0]).venue
+        asset_class = str(engine_cfg.get("asset_class") or infer_asset_class(engine_cfg.get("venue") or first_venue)).lower()
+        venue = str(engine_cfg.get("venue") or first_venue).upper()
+        selection = resolve_selection(asset_class, venue, normalized_instrument_ids)
+        instrument_class = selection.instrument_class
+        is_cn_a_equity = asset_class == "stock"
+        candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[instrument_class]
+        adapter_market = adapter_market or ("um" if instrument_class == "swap" else "spot")
         # A 股费用：佣金走 commission_rate（或回退 commission），过户费买卖双向，
         # 印花税仅卖出。Rust 侧按 fill 方向叠加对应附加费率。
         cn_sell_extra = None
@@ -419,36 +431,25 @@ class EventDrivenBacktestService:
         # 未计入名义价值/盈亏（axon-backtest engine.rs 挂着 0.8.0 待办），所以币本位
         # 只有结算方式被如实标注，账务仍是近似。要真做对需要「面值表 + 引擎侧乘数入账」
         # + 「ratio → 合约张数」的换算，属独立立项。
-        swap_settle = _SWAP_SETTLE_BY_MARKET.get(market, "usd_margin")
+        swap_settle = str(engine_cfg.get("settle") or selection.settle or "usd_margin")
         contract_size = float(engine_cfg.get("contract_size", 1.0))
 
         # 保证金模拟：只支持 U 本位永续。币本位乘数尚未入账（见上方 ponytail 说明），
         # 强平与保证金都会算错，所以硬拒绝而不是给出一份看起来正常的结果。
         # 旧任务行落库的配置键名是 margin_settings，回退一行避免历史任务丢杠杆配置
         specs_cfg = list(engine_cfg.get("margin_specs") or engine_cfg.get("margin_settings") or [])
-        if specs_cfg and market == "cm":
+        if specs_cfg and swap_settle == "coin_margin":
             msg = "币本位合约暂不支持杠杆与保证金模拟，请改用 U 本位合约"
             raise ValueError(msg)
 
         # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
         # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
-        from instrument_ids import (
-            InstrumentId,
-            to_raw_symbol,
-            validate_instrument_ids_for_trading_mode,
-        )
-
-        normalized_instrument_ids = [str(InstrumentId(value)) for value in instrument_ids]
-        if trading_mode == "equity":
+        if is_cn_a_equity:
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
             from market.cn_a.share import cn_a_share_spec
 
-            if engine_cfg.get("market") != "cn_a":
-                raise ValueError("trading_mode=equity 必须与 market=cn_a 配套")
             if timeframes != ["1d"]:
                 raise ValueError("A 股回测仅支持 1d 日线")
-            if str(engine_cfg.get("base_currency") or "CNY").upper() != "CNY":
-                raise ValueError("A 股回测必须使用 CNY")
             if capital_mode != "per_symbol":
                 raise ValueError("A 股回测仅支持 capital_mode=per_symbol")
             if specs_cfg:
@@ -464,12 +465,10 @@ class EventDrivenBacktestService:
             if strict_cn_date(start_time, field="回测开始日", raw_symbol="A 股") > strict_cn_date(
                 end_time, field="回测结束日", raw_symbol="A 股"
             ):
-                raise ValueError(f"回测开始日 {start_time} 不能晚于结束日 {end_time}")
+                raise ValueError(f"回测开始日 {start_time} 不能晚于回测结束日 {end_time}")
             specs = [cn_a_share_spec(value) for value in normalized_instrument_ids]
             if len({spec.venue for spec in specs}) > 1:
                 raise ValueError("A 股多标的首轮仅支持同 venue")
-        else:
-            validate_instrument_ids_for_trading_mode(normalized_instrument_ids, trading_mode)
         if len(set(normalized_instrument_ids)) != len(normalized_instrument_ids):
             raise ValueError("instrument_ids 不能重复")
         raw_to_instrument = self._build_raw_instrument_map(normalized_instrument_ids)
@@ -596,7 +595,7 @@ class EventDrivenBacktestService:
                 symbols=raw_symbols,
                 timeframes=timeframes,
                 data_type=data_type,
-                market=market,
+                market=adapter_market,
                 time_range=time_range,
                 show_progress=show_progress,
             )
@@ -739,8 +738,8 @@ class EventDrivenBacktestService:
                     init_cash=init_cash,
                     force_liquidate=force_liquidate,
                     feature_dataframe=entry.get("feature_dataframe"),
-                    funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
-                    futures=(trading_mode == "futures"),
+                    funding_df=self._load_funding(raw_symbol, instrument_class, time_range),
+                    futures=(instrument_class == "swap"),
                     settle=swap_settle,
                     contract_size=contract_size,
                     margin_specs=margin_specs,
@@ -760,8 +759,8 @@ class EventDrivenBacktestService:
                     features=entry.get("features"),
                     feature_dataframe=entry.get("feature_dataframe"),
                     data_type=entry.get("data_type", "kline"),
-                    trading_mode=trading_mode,
-                    funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
+                    instrument_class=instrument_class,
+                    funding_df=self._load_funding(raw_symbol, instrument_class, time_range),
                     settle=swap_settle,
                     contract_size=contract_size,
                 )
@@ -810,10 +809,10 @@ class EventDrivenBacktestService:
                 # 会把杠杆放大后的目标等比砍回原样（互斥，见设计 §3.3）
                 capital_budget=None if margin_specs else init_cash * leverage,
                 force_liquidate=force_liquidate,
-                futures=(trading_mode == "futures"),
+                futures=(instrument_class == "swap"),
                 settle=swap_settle,
                 contract_size=contract_size,
-                trading_mode=trading_mode,
+                instrument_class=instrument_class,
                 time_range=time_range,
                 margin_specs=margin_specs,
                 interval=bar_interval,
@@ -893,8 +892,8 @@ class EventDrivenBacktestService:
                         init_cash=init_cash,
                         force_liquidate=force_liquidate,
                         feature_dataframe=entry.get("feature_dataframe"),
-                        funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
-                        futures=(trading_mode == "futures"),
+                        funding_df=self._load_funding(raw_symbol, instrument_class, time_range),
+                        futures=(instrument_class == "swap"),
                         settle=swap_settle,
                         contract_size=contract_size,
                         margin_specs=margin_specs,
@@ -915,8 +914,8 @@ class EventDrivenBacktestService:
                         features=entry.get("features"),
                         feature_dataframe=entry.get("feature_dataframe"),
                         data_type=entry.get("data_type", "kline"),
-                        trading_mode=trading_mode,
-                        funding_df=self._load_funding(raw_symbol, trading_mode, time_range),
+                        instrument_class=instrument_class,
+                        funding_df=self._load_funding(raw_symbol, instrument_class, time_range),
                         settle=swap_settle,
                         contract_size=contract_size,
                     )
@@ -1113,12 +1112,7 @@ class EventDrivenBacktestService:
             k0, k1 = pd.Timestamp(k_start), pd.Timestamp(k_end)
             # A 股日线 bar 锚点是交易日 00:00 Asia/Shanghai；请求中的朴素日期
             # 也必须按 +8 解释，否则 UTC 比较会把首个交易日盘前 bar 裁掉。
-            naive_tz = (
-                "Asia/Shanghai"
-                if (engine_config or {}).get("trading_mode") == "equity"
-                and (engine_config or {}).get("market") == "cn_a"
-                else "UTC"
-            )
+            naive_tz = "Asia/Shanghai" if (engine_config or {}).get("asset_class") == "stock" else "UTC"
             k0 = k0.tz_localize(naive_tz) if k0.tz is None else k0.tz_convert("UTC")
             k1 = k1.tz_localize(naive_tz) if k1.tz is None else k1.tz_convert("UTC")
             if k0.tz is not None:
@@ -1530,7 +1524,7 @@ class EventDrivenBacktestService:
         futures: bool = False,
         settle: str = "usd_margin",
         contract_size: float = 1.0,
-        trading_mode: str = "spot",
+        instrument_class: str = "spot",
         time_range: str | None = None,
         margin_specs: dict | None = None,
         interval: str | None = None,
@@ -1581,7 +1575,7 @@ class EventDrivenBacktestService:
             states_by_instrument.update(self._build_rust_states(entry.get("feature_dataframe"), grid, instrument_id))
             funding_by_instrument.update(
                 self._build_rust_funding(
-                    self._load_funding(raw_by_instrument[instrument_id], trading_mode, time_range),
+                    self._load_funding(raw_by_instrument[instrument_id], instrument_class, time_range),
                     instrument_id,
                     futures,
                 )
@@ -1904,9 +1898,9 @@ class EventDrivenBacktestService:
         # 不能返回嵌套 tuple,否则 base, quote = ... 解包时 quote 是 tuple
         return symbol.upper(), "USDT"
 
-    def _load_funding(self, symbol: str, trading_mode: str, time_range: str | None):
-        """futures 模式加载资金费率 DataFrame 供 BacktestLoop 透传给引擎。"""
-        if trading_mode != "futures":
+    def _load_funding(self, symbol: str, instrument_class: str, time_range: str | None):
+        """仅加密永续加载资金费率 DataFrame 供引擎透传结算。"""
+        if instrument_class != "swap":
             return None
         start = end = None
         if time_range:

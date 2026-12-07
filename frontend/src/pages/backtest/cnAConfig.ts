@@ -11,6 +11,7 @@ export function validateCnAForm(params: {
   instrumentIds: string[];
   interval?: string;
   capitalMode?: string;
+  venue?: string;
 }): string | null {
   if (params.interval !== '1d') return 'cn_a_interval';
   if (params.capitalMode !== 'per_symbol') return 'cn_a_capital_mode';
@@ -24,24 +25,21 @@ export function validateCnAForm(params: {
     }
   }
   if (venues.size > 1) return 'cn_a_single_venue';
+  if (params.venue && !venues.has(params.venue)) return 'cn_a_venue_mismatch';
   return null;
 }
 
 export function cnAFormPayload(values: CnAFeeValues) {
   return {
-    market: 'cn_a',
-    base_currency: 'CNY',
     commission_rate: values.commissionRate ?? null,
     stamp_duty_rate: values.stampDutyRate ?? 0,
     transfer_fee_rate: values.transferFeeRate ?? 0,
   };
 }
 
-/** 切回加密时隔离 A 股字段，避免残留在下一次请求中。 */
+/** 切回加密时隔离 A 股费用字段，避免残留在下一次请求中。 */
 export function cryptoFormPayload() {
   return {
-    market: '',
-    base_currency: 'USDT',
     commission_rate: null,
     stamp_duty_rate: 0,
     transfer_fee_rate: 0,

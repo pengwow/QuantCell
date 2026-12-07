@@ -48,7 +48,7 @@ def _write_task(svc: BacktestService, task_id: str, status: str) -> None:
         "id": task_id,
         "strategy_name": "dual_ma",
         "instrument_ids": ["BTCUSDT.BINANCE"],
-        "config": {"exchange": "BINANCE", "trading_mode": "spot"},
+        "config": {"asset_class": "crypto", "venue": "BINANCE", "instrument_class": "spot"},
         "timeframes": ["1h"],
         "status": status,
         "created_at": "2026-01-01T00:00:00",

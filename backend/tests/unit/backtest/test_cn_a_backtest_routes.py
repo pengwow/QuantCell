@@ -69,14 +69,13 @@ def client(db_session, monkeypatch):
 
 def _payload(**overrides):
     config = {
+        "asset_class": "stock",
+        "venue": "XSHG",
         "instrument_ids": [CN_ID],
         "interval": "1d",
         "start_time": "2025-12-01",
         "end_time": "2025-12-05",
         "initial_cash": 100_000,
-        "trading_mode": "equity",
-        "market": "cn_a",
-        "base_currency": "CNY",
         "capital_mode": "per_symbol",
         "commission_rate": 0.00025,
         "stamp_duty_rate": 0.0005,
@@ -94,13 +93,13 @@ def test_pool_resolves_raw_cn_codes(monkeypatch):
         yield None
 
     monkeypatch.setattr("utils.db_session.get_db_session", fake_db)
-    assert _resolve_pool_instrument_ids(7, "equity") == ["600000.XSHG", "601318.XSHG"]
+    assert _resolve_pool_instrument_ids(7, "stock", "XSHG") == ["600000.XSHG", "601318.XSHG"]
 
 
 def test_pool_rejects_unsupported_cn_board(monkeypatch):
     monkeypatch.setattr(DataPoolBusiness, "resolve_symbols", staticmethod(lambda pool_id: ["688001"]))
     with pytest.raises(HTTPException) as exc:
-        _resolve_pool_instrument_ids(7, "equity")
+        _resolve_pool_instrument_ids(7, "stock", "XSHG")
     assert exc.value.status_code == 400
     assert "不支持" in exc.value.detail
 
@@ -108,12 +107,12 @@ def test_pool_rejects_unsupported_cn_board(monkeypatch):
 def test_pool_rejects_mixed_venues_at_run_creation(client, monkeypatch):
     monkeypatch.setattr(
         "backtest.routes._resolve_pool_instrument_ids",
-        lambda pool_id, mode: ["600000.XSHG", "000001.XSHE"],
+        lambda pool_id, asset_class, venue: ["600000.XSHG", "000001.XSHE"],
     )
     payload = _payload(instrument_ids=[], pool_id=7)
     response = client.post("/api/v1/backtest/run", json=payload)
     assert response.status_code == 400
-    assert "同 venue" in response.json()["detail"]
+    assert "venue" in response.json()["detail"]
 
 
 def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeypatch):
@@ -132,7 +131,7 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
     monkeypatch.setattr("backtest.data_provider.BacktestDataProvider", fail_provider)
     response = client.get(
         "/api/v1/backtest/precheck-data",
-        params={"instrument_ids": CN_ID, "intervals": "1d", "candle_type": "stock"},
+        params={"instrument_ids": CN_ID, "intervals": "1d", "asset_class": "stock", "venue": "XSHG"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["data"]["all_available"] is False
@@ -154,7 +153,7 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
     db_session.commit()
     response = client.get(
         "/api/v1/backtest/precheck-data",
-        params={"instrument_ids": CN_ID, "intervals": "1d", "candle_type": "stock"},
+        params={"instrument_ids": CN_ID, "intervals": "1d", "asset_class": "stock", "venue": "XSHG"},
     )
     assert response.status_code == 200, response.text
     assert response.json()["data"]["all_available"] is True
@@ -165,7 +164,8 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
         params={
             "instrument_ids": CN_ID,
             "intervals": "1d",
-            "candle_type": "stock",
+            "asset_class": "stock",
+            "venue": "XSHG",
             "start_date": "2025-11-01",
             "end_date": "2025-12-05",
         },
@@ -182,7 +182,8 @@ def test_cn_precheck_uses_dataset_not_crypto_parquet(client, db_session, monkeyp
         params={
             "instrument_ids": CN_ID,
             "intervals": "1d",
-            "candle_type": "stock",
+            "asset_class": "stock",
+            "venue": "XSHG",
             "start_date": "2025-11-29",
             "end_date": "2025-12-07",
         },
@@ -208,6 +209,7 @@ def test_invalid_cn_config_returns_422(client, overrides):
 
 
 def test_run_persists_full_id_and_cn_fees(client, db_session, monkeypatch):
+    register_cn_a_spec(db_session, cn_a_share_spec(CN_ID))
     monkeypatch.setattr("backtest.routes.pool_enabled", lambda: False)
     monkeypatch.setattr("backtest.routes.run_backtest_task", lambda *args, **kwargs: {"status": "completed"})
     monkeypatch.setattr("backtest.routes.notify_backtest_result", lambda *args, **kwargs: None)
@@ -230,8 +232,10 @@ def test_run_persists_full_id_and_cn_fees(client, db_session, monkeypatch):
     task = db_session.query(BacktestTask).filter_by(id=task_id).one()
     config = json.loads(task.backtest_config)
     assert config["instrument_ids"] == [CN_ID]
-    assert config["trading_mode"] == "equity"
-    assert config["market"] == "cn_a"
+    assert config["asset_class"] == "stock"
+    assert config["venue"] == "XSHG"
+    assert config["instrument_class"] == "equity"
+    assert config["base_currency"] == "CNY"
     assert config["commission_rate"] == 0.00025
     assert config["stamp_duty_rate"] == 0.0005
     assert config["transfer_fee_rate"] == 0.00001

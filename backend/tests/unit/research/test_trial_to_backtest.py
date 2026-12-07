@@ -318,7 +318,9 @@ def test_run_backtest_task_keeps_real_validation_and_persists(env, start, end):
     assert stored["end_time"] == end
     assert stored["initial_cash"] == 250000.0
     assert stored["capital_mode"] == "per_symbol"
-    assert stored["trading_mode"] == "futures"  # candle_type=future 的同义映射
+    assert stored["asset_class"] == "crypto"
+    assert stored["venue"] == "BINANCE"
+    assert stored["instrument_class"] == "swap"  # candle_type=future 的同义映射
     # 策略参数就是 trial 的 task.params，不多不少
     assert stored["strategy_params"] == params == {"fast": 5.0}
     assert row.strategy_name == "rs_probe"

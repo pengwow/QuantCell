@@ -51,12 +51,12 @@ def test_trial_forwards_futures_mode_to_backtest_loop(monkeypatch):
             "params": {"fast": 5, "slow": 20},
             "instrument_id": "BTCUSDT-PERP.BINANCE",
             "interval": "1h",
-            "trading_mode": "futures",
+            "instrument_class": "swap",
         }
     )
     assert outcome["value"] == 1.0
     assert captured["data"] == ("BTCUSDT", "1h", "future")
-    assert captured["run"]["trading_mode"] == "futures"
+    assert captured["run"]["instrument_class"] == "swap"
 
 
 def test_pool_trial_executor_matches_serial_trials(monkeypatch):

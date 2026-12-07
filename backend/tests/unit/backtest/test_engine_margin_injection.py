@@ -49,7 +49,7 @@ def _run(svc: EventDrivenBacktestService, engine_config: dict, market: str = "um
         strategy_params={},
         instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
         timeframes=["1h"],
-        engine_config={"trading_mode": "futures", **engine_config},
+        engine_config={"asset_class": "crypto", "venue": "BINANCE", **engine_config},
         market=market,
     )
 
@@ -64,10 +64,11 @@ def test_coin_margin_rejects_margin_specs():
             instrument_ids=["BTCUSDT-PERP.BINANCE"],
             timeframes=["1h"],
             engine_config={
-                "trading_mode": "futures",
+                "asset_class": "crypto",
+                "venue": "BINANCE",
+                "settle": "coin_margin",
                 "margin_specs": [{"instrument_id": "BTCUSDT-PERP.BINANCE", "leverage": 5, "margin_mode": "cross"}],
             },
-            market="cm",
         )
 
 

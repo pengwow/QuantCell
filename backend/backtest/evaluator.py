@@ -46,7 +46,7 @@ class BacktestEvaluator:
         param_space: dict,
         initial_cash: float = 100_000.0,
         metric: str = "sharpe_ratio",
-        trading_mode: str = "spot",
+        instrument_class: str = "spot",
         settle: str = "usd_margin",
         contract_size: float = 1.0,
     ):
@@ -56,7 +56,7 @@ class BacktestEvaluator:
         self._param_space = param_space
         self._initial_cash = initial_cash
         self._metric = metric
-        self._trading_mode = trading_mode
+        self._instrument_class = instrument_class
         self._settle = settle
         self._contract_size = contract_size
 
@@ -77,7 +77,7 @@ class BacktestEvaluator:
                 strategy=strategy,
                 data=self._data,
                 instrument_id=self._instrument_id,
-                trading_mode=self._trading_mode,
+                instrument_class=self._instrument_class,
                 settle=self._settle,
                 contract_size=self._contract_size,
             )

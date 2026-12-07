@@ -202,7 +202,7 @@ class WorkerLifecycle:
             strategy=strategy,
             data=df,
             instrument_id=self.config.instrument_id,
-            trading_mode="futures" if self.config.candle_type == "future" else "spot",
+            instrument_class="swap" if self.config.candle_type == "future" else "spot",
         )
         return {
             "_valid": True,
@@ -263,7 +263,7 @@ class WorkerLifecycle:
                 {
                     "instrument_id": self.config.instrument_id,
                     "interval": self.config.interval,
-                    "trading_mode": "futures" if self.config.candle_type == "future" else "spot",
+                    "instrument_class": "swap" if self.config.candle_type == "future" else "spot",
                     "initial_cash": self.config.initial_capital,
                     "metric": "total_pnl",
                 }
@@ -291,7 +291,7 @@ class WorkerLifecycle:
                 param_space=param_space,
                 initial_cash=self.config.initial_capital,
                 metric="total_pnl",
-                trading_mode="futures" if self.config.candle_type == "future" else "spot",
+                instrument_class="swap" if self.config.candle_type == "future" else "spot",
             ).evaluate
 
         result = HPORunner().optimize(

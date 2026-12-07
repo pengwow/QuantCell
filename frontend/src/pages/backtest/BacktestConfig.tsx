@@ -29,13 +29,20 @@ import {
   theme,
 } from 'antd';
 import { PlusOutlined, InfoCircleOutlined, EyeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
-import { backtestApi, configApi, exchangeApi } from '../../api';
+import { backtestApi, configApi } from '../../api';
 import { dataApi } from '../../api/dataApi';
 import { factorApi } from '../../api/factor';
 import type { FactorDetail } from '../../api/factor';
 import BacktestProgressModal from '../../components/BacktestProgressModal';
 import type { StepStatusState, ProgressData } from '../../components/BacktestProgressModal';
-import type { Strategy, StrategyParam, BacktestProgressData } from '../../types/backtest';
+import type {
+  AssetClass,
+  BacktestProgressData,
+  InstrumentClass,
+  MarketCapabilities,
+  Strategy,
+  StrategyParam,
+} from '../../types/backtest';
 import { pollBacktestProgress } from '../../api/backtest';
 import PageContainer from '@/components/PageContainer';
 import { usePageBack } from '@/hooks/usePageBack';
@@ -47,10 +54,18 @@ import {
   pickDirectSymbols,
   type MarginSpecRow,
 } from './marginSpecs';
-import { cnAFormPayload, validateCnAForm } from './cnAConfig';
+import { cnAFormPayload, cryptoFormPayload, validateCnAForm } from './cnAConfig';
+import {
+  getAssetSpec,
+  getInstrumentSpec,
+  isPerpInstrumentId,
+  loadMarketCapabilities,
+  validateSelection,
+} from './marketCapabilities';
 import { formatCashGrouped, formatFeePercent } from './bcFormat';
 import type { Dayjs } from 'dayjs';
 import {
+  buildCnAInstrumentId,
   findInstrumentIdByRawSymbol,
   instrumentIdToRawSymbol,
   instrumentIdVenue,
@@ -60,7 +75,9 @@ import {
 import './backtest.css';
 
 const { RangePicker } = DatePicker;
-const { Option } = Select;
+
+const LAST_CONFIG_KEY = 'lastBacktestConfig:v2';
+const LEGACY_CONFIG_KEY = 'lastBacktestConfig';
 
 // K 线周期档位：与原 Select 完全同集（真实能力不减），demo .seg 形制为 mono 裸值
 const INTERVAL_OPTIONS = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'].map((v) => ({ value: v, label: v }));
@@ -94,9 +111,10 @@ const extractConfigScalar = (item: unknown): string | number | undefined => {
 // 回测主表单值
 interface BacktestFormValues {
   strategy?: string;
+  assetClass?: AssetClass;
+  venue?: string;
+  instrumentClass?: InstrumentClass;
   instrumentIds?: InstrumentId[];
-  /** 仅用于未确定 venue 时提示；回测身份提交不使用 raw symbol。 */
-  exchange?: string;
   timeRange?: [Dayjs, Dayjs];
   interval?: string;
   factorNames?: string[];
@@ -106,7 +124,6 @@ interface BacktestFormValues {
   transferFeeRate?: number;
   initialCash?: number;
   params?: Record<string, unknown>;
-  tradingMode?: string;
   capitalMode?: 'per_symbol' | 'shared';
   // 按完整 instrument_id 覆盖参数（提交进 strategy_config.strategy_params_by_instrument）
   params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
@@ -128,10 +145,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   // instrument_ids 可在表单中动态增删，这里按实时值判断是否多品种回测。
   const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
   const isMultiSymbol = (watchedInstrumentIds?.length ?? 0) > 1;
-  const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
-  // 保证金区块只在永续合约下出现（币本位由后端拦截，前端没有 market 选择器）
-  const watchedTradingMode = Form.useWatch('tradingMode', form);
-  const isCnA = watchedTradingMode === 'equity';
+  const watchedAssetClass = Form.useWatch('assetClass', form) as AssetClass | undefined;
+  const watchedVenue = Form.useWatch('venue', form) as string | undefined;
+  const watchedInstrumentClass = Form.useWatch('instrumentClass', form) as InstrumentClass | undefined;
+  const isCnA = watchedAssetClass === 'stock';
+  const isCrypto = watchedAssetClass === 'crypto';
   // 行渲染只依赖已注册的 symbols：若反过来依赖 margin_specs 的 watch 值，
   // 字段又要先渲染才注册，两者互锁会导致整个区块永远不渲染
   const specInstrumentIds = pickDirectSymbols(watchedInstrumentIds);
@@ -139,11 +157,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const watchedCommission = Form.useWatch('commission', form);
   const watchedCommissionRate = Form.useWatch('commissionRate', form);
   const watchedInitialCash = Form.useWatch('initialCash', form);
-  // 资金使用方式（.qc-seg 形制）：value 沿用后端契约 per_symbol/shared，文案沿用既有词条
-  const capitalOptions = [
-    { value: 'per_symbol', label: t('backtest_capital_per_symbol') },
-    { value: 'shared', label: t('backtest_capital_shared') },
-  ];
 
   // 设置页面标题
   useEffect(() => {
@@ -219,41 +232,38 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const stopPollingRef = React.useRef<(() => void) | null>(null);
 
   const [factorOptions, setFactorOptions] = useState<FactorDetail[]>([]);
-  const [exchangeOptions, setExchangeOptions] = useState<{ value: string; label: string }[]>([]);
-  const [loadingExchanges, setLoadingExchanges] = useState(false);
-  const [cnAPools, setCnAPools] = useState<Array<{ id: string | number; name: string; color?: string; symbols: string[] }>>([]);
-
-  const loadExchanges = async () => {
-    setLoadingExchanges(true);
-    try {
-      const response = await configApi.getConfig();
-      const group = response && typeof response.exchange === 'object' && response.exchange !== null
-        ? response.exchange as Record<string, unknown>
-        : {};
-      const enabled = Object.entries(group).flatMap(([key, value]) => {
-        const parts = key.split('.');
-        if (parts[0] !== 'exchange' || parts[2] !== 'is_enabled' || String(value) !== 'true') return [];
-        const scope = parts[1];
-        return [{
-          value: scope,
-          label: String(group[`exchange.${scope}.name`] || scope),
-        }];
-      });
-      if (enabled.length > 0) {
-        setExchangeOptions(enabled);
-        return;
+  // 资产类别/合约类别/Venue 全部来自后端描述符；加载失败时不允许瞎猜。
+  const [capabilities, setCapabilities] = useState<MarketCapabilities | null>(null);
+  const [capabilitiesError, setCapabilitiesError] = useState(false);
+  const [stockSymbols, setStockSymbols] = useState<string[]>([]);
+  const [stockSymbolsLoading, setStockSymbolsLoading] = useState(false);
+  const [stockPools, setStockPools] = useState<Array<{ id: string | number; name: string; color?: string; symbols: string[] }>>([]);
+  const activeAssetSpec = getAssetSpec(capabilities, watchedAssetClass);
+  const activeInstrumentSpec = getInstrumentSpec(activeAssetSpec, watchedInstrumentClass);
+  const allowedIntervals = activeInstrumentSpec?.intervals ?? [];
+  const allowedCapitalModes = activeInstrumentSpec?.capital_modes ?? ['per_symbol'];
+  // 股票自选组按当前 VENUE/主板边界过滤；不支持或属于其它 Venue 的成分不渲染，
+  // 只提示忽略数量，绝不静默转换成一个看似合法的 ID。
+  const stockPoolSymbols = stockPools.map((pool) => {
+    const symbols = (pool.symbols ?? []).filter((raw) => {
+      try {
+        return instrumentIdVenue(buildCnAInstrumentId(raw)) === watchedVenue;
+      } catch {
+        return false;
       }
-      // 与 Worker 创建弹窗一致：配置中没有启用项时展示当前支持的交易所，
-      // 但 venue 仍必须由用户明确选择，不使用默认选中项。
-      const supported = await exchangeApi.getSupportedExchanges();
-      setExchangeOptions((supported.exchanges ?? []).map((value) => ({ value, label: value })));
-    } catch (error) {
-      console.error('Failed to load exchanges for instrument mapping:', error);
-      setExchangeOptions([]);
-    } finally {
-      setLoadingExchanges(false);
-    }
-  };
+    });
+    return { pool, symbols };
+  });
+  const ignoredStockPoolCount = stockPoolSymbols.reduce(
+    (total, item) => total + ((item.pool.symbols?.length ?? 0) - item.symbols.length),
+    0,
+  );
+  const stockPoolsForVenue = stockPoolSymbols.map((item) => ({ ...item.pool, symbols: item.symbols }));
+  // 资金使用方式（.qc-seg 形制）：value 沿用后端契约 per_symbol/shared，文案沿用既有词条
+  const capitalOptions = [
+    { value: 'per_symbol', label: t('backtest_capital_per_symbol'), disabled: !allowedCapitalModes.includes('per_symbol') },
+    { value: 'shared', label: t('backtest_capital_shared'), disabled: !allowedCapitalModes.includes('shared') },
+  ];
 
   const loadSystemConfig = async () => {
     try {
@@ -352,87 +362,67 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     }
   };
 
-  // 加载上次回测配置
+  // 加载上次回测配置（仅 v2；v1 的 tradingMode/exchange 不做兼容）
   const loadLastBacktestConfig = () => {
     try {
-      const lastConfig = localStorage.getItem('lastBacktestConfig');
-      if (lastConfig) {
-        const config = JSON.parse(lastConfig);
-        console.log('[BacktestConfig] Last saved config loaded:', config);
-        
-        // 旧草稿的 symbols/paramsBySymbol 没有可靠 venue，按要求忽略并重新选择；
-        // 不做静默猜测，也不提交旧字段别名。
-        const instrumentIds = Array.isArray(config.instrumentIds)
-          ? config.instrumentIds.filter((value: unknown): value is InstrumentId =>
-              typeof value === 'string' && value.includes('.'))
-          : [];
-        if (instrumentIds.length > 0) {
-          form.setFieldsValue({ instrumentIds });
-        }
+      localStorage.removeItem(LEGACY_CONFIG_KEY);
+      const lastConfig = localStorage.getItem(LAST_CONFIG_KEY);
+      if (!lastConfig) return;
+      const config = JSON.parse(lastConfig);
+      console.log('[BacktestConfig] Last saved config loaded:', config);
 
-        // 填充其他配置（如果存在）
-        if (config.interval) {
-          form.setFieldsValue({ interval: config.interval });
-        }
-        if (config.commission !== undefined) {
-          form.setFieldsValue({ commission: config.commission });
-        }
-        if (config.initialCash !== undefined) {
-          form.setFieldsValue({ initialCash: config.initialCash });
-        }
-        if (config.tradingMode) {
-          form.setFieldsValue({ tradingMode: config.tradingMode });
-        }
-        if (config.commissionRate !== undefined) {
-          form.setFieldsValue({ commissionRate: config.commissionRate });
-        }
-        if (config.stampDutyRate !== undefined) {
-          form.setFieldsValue({ stampDutyRate: config.stampDutyRate });
-        }
-        if (config.transferFeeRate !== undefined) {
-          form.setFieldsValue({ transferFeeRate: config.transferFeeRate });
-        }
-        if (config.exchange) {
-          form.setFieldsValue({ exchange: config.exchange });
-        }
-        if (config.capitalMode !== undefined) {
-          form.setFieldsValue({ capitalMode: config.capitalMode });
-        }
-        if (config.startTime && config.endTime) {
-          form.setFieldsValue({
-            timeRange: [dayjs(config.startTime), dayjs(config.endTime)],
-          });
-        }
-        // 只恢复新草稿的 instrument 覆盖；旧 symbol 键不转换、不提交。
-        if (config.paramsByInstrument && typeof config.paramsByInstrument === 'object') {
-          setParamsByInstrument(config.paramsByInstrument);
-        }
+      // 旧草稿的 symbols/paramsBySymbol 没有可靠 venue，按要求忽略并重新选择；
+      // 不做静默猜测，也不提交旧字段别名。
+      const instrumentIds = Array.isArray(config.instrumentIds)
+        ? config.instrumentIds.filter((value: unknown): value is InstrumentId =>
+            typeof value === 'string' && value.includes('.'))
+        : [];
+      if (instrumentIds.length > 0) {
+        form.setFieldsValue({ instrumentIds });
+      }
+      if (config.assetClass) form.setFieldsValue({ assetClass: config.assetClass });
+      if (config.venue) form.setFieldsValue({ venue: config.venue });
+      if (config.instrumentClass) form.setFieldsValue({ instrumentClass: config.instrumentClass });
+      if (config.interval) form.setFieldsValue({ interval: config.interval });
+      if (config.commission !== undefined) form.setFieldsValue({ commission: config.commission });
+      if (config.initialCash !== undefined) form.setFieldsValue({ initialCash: config.initialCash });
+      if (config.commissionRate !== undefined) form.setFieldsValue({ commissionRate: config.commissionRate });
+      if (config.stampDutyRate !== undefined) form.setFieldsValue({ stampDutyRate: config.stampDutyRate });
+      if (config.transferFeeRate !== undefined) form.setFieldsValue({ transferFeeRate: config.transferFeeRate });
+      if (config.capitalMode !== undefined) form.setFieldsValue({ capitalMode: config.capitalMode });
+      if (config.startTime && config.endTime) {
+        form.setFieldsValue({ timeRange: [dayjs(config.startTime), dayjs(config.endTime)] });
+      }
+      // 只恢复 v2 草稿的 instrument 覆盖；旧 symbol 键不转换、不提交。
+      if (config.paramsByInstrument && typeof config.paramsByInstrument === 'object') {
+        setParamsByInstrument(config.paramsByInstrument);
       }
     } catch (error) {
       console.error('[BacktestConfig] Failed to load last backtest config:', error);
     }
   };
 
-  // 保存回测配置到 localStorage
+  // 保存回测配置到 localStorage（v2：资产类别/venue/合约类别）
   const saveBacktestConfig = (values: BacktestFormValues, instrumentIds: InstrumentId[]) => {
     try {
       const config = {
         instrumentIds,
-        exchange: values.exchange,
+        assetClass: values.assetClass,
+        venue: values.venue,
+        instrumentClass: values.instrumentClass,
         interval: values.interval,
         commission: values.commission,
         commissionRate: values.commissionRate,
         stampDutyRate: values.stampDutyRate,
         transferFeeRate: values.transferFeeRate,
         initialCash: values.initialCash,
-        tradingMode: values.tradingMode || 'spot',
         capitalMode: values.capitalMode,
         startTime: values.timeRange?.[0]?.format('YYYY-MM-DD HH:mm:ss'),
         endTime: values.timeRange?.[1]?.format('YYYY-MM-DD HH:mm:ss'),
         paramsByInstrument: values.params_by_instrument,
         savedAt: new Date().toISOString(),
       };
-      localStorage.setItem('lastBacktestConfig', JSON.stringify(config));
+      localStorage.setItem(LAST_CONFIG_KEY, JSON.stringify(config));
       console.log('[BacktestConfig] Backtest config saved:', config);
     } catch (error) {
       console.error('[BacktestConfig] Failed to save backtest config:', error);
@@ -442,7 +432,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   useEffect(() => {
     loadStrategies();
     loadSystemConfig();
-    loadExchanges();
     loadLastBacktestConfig();
 
     // 组件卸载时清理资源
@@ -463,21 +452,89 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       .catch(() => setFactorOptions([]));
   }, []);
 
-  // A 股不能复用 CryptoSymbol 选项，但自选组是跨市场的；单独加载组及成分，
-  // 由 SymbolSelect 在选择组时按六位代码映射 XSHG/XSHE。
+  // 能力描述符是表单的唯一真相：资产类别可用性、Venue、合约类别都从这里来。
   useEffect(() => {
-    dataApi.getDataPools().then((response) => {
+    let alive = true;
+    loadMarketCapabilities()
+      .then((caps) => {
+        if (!alive) return;
+        setCapabilities(caps);
+        // 恢复的 v2 草稿可能属于已禁用类别；不静默改写，交给用户重新选择。
+        const current = form.getFieldValue('assetClass') as AssetClass | undefined;
+        const spec = caps.asset_classes.find((item) => item.key === current);
+        if (!spec || spec.status !== 'ready') {
+          form.setFieldsValue({ assetClass: undefined, venue: undefined, instrumentClass: undefined });
+        }
+      })
+      .catch((error) => {
+        console.error('[BacktestConfig] Failed to load market capabilities:', error);
+        if (alive) {
+          setCapabilitiesError(true);
+          message.error(t('backtest_capabilities_load_failed'));
+        }
+      });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时一次；失败由用户刷新重试
+  }, []);
+
+  // A 股自选组必须按 stock 类型取；跨市场组不在这里硬塞给 A 股表单。
+  useEffect(() => {
+    dataApi.getDataPools({ type: 'stock' }).then((response) => {
       const pools = Array.isArray(response)
         ? response
         : (response.data ?? response.pools ?? response.items ?? []);
-      setCnAPools(pools.map((pool) => ({
+      setStockPools(pools.map((pool) => ({
         id: pool.id,
         name: pool.name,
         color: pool.color ?? undefined,
         symbols: pool.symbols ?? [],
       })));
-    }).catch(() => setCnAPools([]));
+    }).catch(() => setStockPools([]));
   }, []);
+
+  // 直接选股：按 venue 分页拉主板 active 标的，传 raw 六位代码给 SymbolSelect，
+  // 由它统一映射为 SYMBOL.XSHG/XSHE；不做 venue 猜测。
+  useEffect(() => {
+    if (!isCnA || !watchedVenue) {
+      setStockSymbols([]);
+      setStockSymbolsLoading(false);
+      return undefined;
+    }
+    let cancelled = false;
+    setStockSymbolsLoading(true);
+    const loadStockSymbols = async () => {
+      const pageSize = 1000;
+      let offset = 0;
+      const symbols: string[] = [];
+      try {
+        while (!cancelled) {
+          const page = await dataApi.getInstruments({
+            asset_class: 'stock',
+            venue: watchedVenue,
+            status: 'active',
+            board: '主板',
+            limit: pageSize,
+            offset,
+          });
+          symbols.push(...page.items.map((item) => item.raw_symbol));
+          offset += page.items.length;
+          if (page.items.length === 0 || offset >= page.total) break;
+        }
+        if (!cancelled) setStockSymbols([...new Set(symbols)]);
+      } catch (error) {
+        console.error('[BacktestConfig] Failed to load stock instruments:', error);
+        if (!cancelled) setStockSymbols([]);
+      } finally {
+        if (!cancelled) setStockSymbolsLoading(false);
+      }
+    };
+    void loadStockSymbols();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCnA, watchedVenue]);
 
   // 处理从策略管理页面传递过来的策略信息
   useEffect(() => {
@@ -870,6 +927,50 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     }
   };
 
+  const clearInstrumentSelection = () => {
+    form.setFieldsValue({ instrumentIds: [], margin_specs: {} });
+    setParamsByInstrument({});
+  };
+
+  // 切换资产类别：清空标的与市场专属字段，避免 USDT/杠杆/A 股费率残留。
+  const handleAssetClassChange = (assetClass: AssetClass) => {
+    const spec = getAssetSpec(capabilities, assetClass);
+    if (!spec || spec.status !== 'ready') return;
+    const firstInstrument = spec.instrument_classes[0];
+    const nextInterval = firstInstrument?.intervals[0] ?? '15m';
+    form.setFieldsValue({
+      assetClass,
+      venue: undefined,
+      instrumentClass: firstInstrument?.key,
+      interval: nextInterval,
+      capitalMode: 'per_symbol',
+    });
+    clearInstrumentSelection();
+    if (assetClass === 'stock') {
+      form.setFieldsValue({
+        commissionRate: 0.00025,
+        stampDutyRate: 0.0005,
+        transferFeeRate: 0.00001,
+      });
+    } else {
+      form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0 });
+    }
+  };
+
+  const handleVenueChange = () => {
+    // 切换 venue 后旧完整 ID 可能指向另一交易所，不做静默改写。
+    clearInstrumentSelection();
+  };
+
+  const handleInstrumentClassChange = (instrumentClass: InstrumentClass) => {
+    const spec = getInstrumentSpec(activeAssetSpec, instrumentClass);
+    form.setFieldsValue({
+      instrumentClass,
+      interval: spec?.intervals[0],
+    });
+    clearInstrumentSelection();
+  };
+
   /** 预检弹窗：下载缺失数据，完成后自动回测（跳过下载失败的品种）。 */
   const handlePrecheckDownload = async () => {
     const pendingData = pendingBacktestDataRef.current;
@@ -882,7 +983,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     const missingVenues = [...new Set(missingInstrumentIds.map(instrumentIdVenue))];
     const cfg = pendingData.backtest_config;
 
-    if (cfg.trading_mode === 'equity' && cfg.market === 'cn_a') {
+    if (cfg.asset_class === 'stock') {
       const startDate = String(cfg.start_time ?? '').slice(0, 10);
       const endDate = String(cfg.end_time ?? '').slice(0, 10);
       setPrecheckDownloading(true);
@@ -931,7 +1032,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         start: cfg.start_time,
         end: cfg.end_time,
         exchange: missingVenues[0].toLowerCase(),
-        candle_type: cfg.trading_mode === 'futures' ? 'future' : 'spot',
+        candle_type: (cfg.instrument_ids ?? []).some((id: string) => isPerpInstrumentId(id)) ? 'future' : 'spot',
       });
       const taskId = downloadRes?.task_id || downloadRes?.data?.task_id;
       if (!taskId) {
@@ -1052,9 +1153,15 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         setLoading(false);
         return;
       }
-      const venues = [...new Set(instrumentIds.map(instrumentIdVenue))];
-      if (!isCnA && venues.length !== 1) {
-        message.error(t('instrument_single_venue_backtest_required'));
+      const selectionError = validateSelection({
+        capabilities,
+        assetClass: values.assetClass,
+        venue: values.venue,
+        instrumentClass: values.instrumentClass,
+        instrumentIds,
+      });
+      if (selectionError) {
+        message.error(t(selectionError));
         setLoading(false);
         return;
       }
@@ -1063,6 +1170,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           instrumentIds,
           interval: values.interval,
           capitalMode: values.capitalMode || 'per_symbol',
+          venue: values.venue,
         });
         if (cnError) {
           message.error(t(cnError));
@@ -1105,35 +1213,31 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           strategy_params_by_instrument: cleanedByInstrument,
         },
         backtest_config: {
+          asset_class: values.assetClass,
+          venue: values.venue,
           instrument_ids: instrumentIds,
-          // A 股 venue 已包含在完整 ID 中，不能再把 XSHG 当加密交易所写入 venue。
-          ...(isCnA ? {} : { venue: venues[0].toLowerCase() }),
           start_time: startTime.format('YYYY-MM-DD HH:mm:ss'),
           end_time: endTime.format('YYYY-MM-DD HH:mm:ss'),
           interval: values.interval,
           commission: values.commission,
           initial_cash: values.initialCash,
           factor_names: values.factorNames && values.factorNames.length > 0 ? values.factorNames : null,
-          trading_mode: values.tradingMode || 'spot',
           capital_mode: isCnA ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
-          ...(isCnA
-            ? cnAFormPayload(values)
-            : { market: '', base_currency: 'USDT' }),
-          // 只有永续合约允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
+          ...(isCnA ? cnAFormPayload(values) : cryptoFormPayload()),
+          // 只有加密永续允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
           margin_specs:
-            values.tradingMode === 'futures'
+            isCrypto && values.instrumentClass === 'swap'
               ? buildMarginSpecsPayload(values.margin_specs, instrumentIds)
               : [],
         },
       };
 
-      // 回测前数据预检：检查哪些品种缺少本地数据
-      // candle_type 跟随交易模式: 现货 spot / 永续合约 future
-      const candleType = isCnA ? 'stock' : (values.tradingMode === 'futures' ? 'future' : 'spot');
+      // 回测前数据预检：资产类别/venue 由服务端推导 candle_type，前端不再猜。
       try {
         const precheck = await backtestApi.precheckData({
           instrument_ids: instrumentIds,
-          candle_type: candleType,
+          asset_class: values.assetClass,
+          venue: values.venue,
           intervals: [values.interval || '15m'],
           ...(isCnA
             ? {
@@ -1285,12 +1389,95 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             commission: 0.001,
             initialCash: 1000000,
             timeRange: [dayjs().subtract(30, 'day'), dayjs()],
-            tradingMode: 'spot',
+            assetClass: 'crypto',
+            instrumentClass: 'spot',
+            capitalMode: 'per_symbol',
           }}
         >
+          {/* assetClass 由资产类别卡片写入；hidden 字段只负责注册进 Form store/onFinish。 */}
+          <Form.Item name="assetClass" hidden>
+            <Input />
+          </Form.Item>
           <div className="bc-grid">
             {/* 卡 1 · 回测范围 */}
             <Card title={t('backtest_scope')} className="qc-card bc-card">
+              <Form.Item label={t('backtest_asset_class')} required>
+                {capabilities ? (
+                  <div className="bc-asset-classes" role="radiogroup" aria-label={t('backtest_asset_class')}>
+                    {capabilities.asset_classes.map((spec) => {
+                      const disabled = spec.status !== 'ready';
+                      const selected = watchedAssetClass === spec.key;
+                      return (
+                        <button
+                          key={spec.key}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          aria-disabled={disabled}
+                          disabled={disabled}
+                          className={`bc-asset-card${selected ? ' is-selected' : ''}${disabled ? ' is-disabled' : ''}`}
+                          onClick={() => handleAssetClassChange(spec.key)}
+                        >
+                          <span className="bc-asset-name">{spec.label}</span>
+                          <span className="bc-asset-meta">
+                            {disabled
+                              ? spec.disabled_reason === 'futures_backtest_not_ready'
+                                ? t('backtest_futures_not_ready')
+                                : t('backtest_asset_unavailable')
+                              : spec.venues.join(' · ')}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <Spin size="small" />
+                )}
+                {capabilitiesError && (
+                  <div className="bc-est-bars" style={{ marginTop: 6 }}>{t('backtest_capabilities_load_failed')}</div>
+                )}
+              </Form.Item>
+
+              <Form.Item
+                name="venue"
+                label={t('backtest_venue')}
+                rules={[{ required: true, message: t('backtest_venue_required') }]}
+              >
+                <Select
+                  placeholder={t('backtest_venue_required')}
+                  options={(activeAssetSpec?.venues ?? []).map((venue) => ({ value: venue, label: venue }))}
+                  onChange={handleVenueChange}
+                  disabled={!activeAssetSpec}
+                />
+              </Form.Item>
+
+              {isCrypto && (
+                <Form.Item
+                  name="instrumentClass"
+                  label={t('backtest_instrument_class')}
+                  rules={[{ required: true, message: t('backtest_instrument_class_required') }]}
+                >
+                  <Segmented
+                    options={(activeAssetSpec?.instrument_classes ?? []).map((item) => ({
+                      value: item.key,
+                      label: item.key === 'swap' ? t('backtest_contract_swap') : t('backtest_contract_spot'),
+                    }))}
+                    onChange={(value) => handleInstrumentClassChange(value as InstrumentClass)}
+                  />
+                </Form.Item>
+              )}
+
+              {isCnA && (
+                <>
+                  <Form.Item name="instrumentClass" hidden>
+                    <Input />
+                  </Form.Item>
+                  <div className="bc-asset-readonly">
+                    {t('backtest_instrument_class')}：{t('backtest_contract_equity')} · {t('backtest_stock_board_main')}
+                  </div>
+                </>
+              )}
+
               <Form.Item
                 name="strategy"
                 label={t('backtest_strategy_name')}
@@ -1357,43 +1544,36 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
               >
                 <SymbolSelect
                   mode="multiple"
-                  placeholder={isCnA ? t('cn_a_instruments_placeholder') : t('backtest_instruments_placeholder')}
+                  placeholder={
+                    isCnA
+                      ? stockSymbols.length > 0
+                        ? t('cn_a_instruments_placeholder')
+                        : t('backtest_stock_symbols_empty')
+                      : t('backtest_instruments_placeholder')
+                  }
                   style={{ width: '100%' }}
-                  // A 股不展示 CryptoSymbol 驱动的直接标的；自选组是跨市场数据，
-                  // 单独加载并按代码段展开，避免误展示加密交易对。
-                  source={isCnA ? { dataPools: cnAPools, directSymbols: [] } : undefined}
-                  query={!isCnA && watchedExchange ? {
-                    type: watchedTradingMode === 'futures' ? 'future' : 'spot',
-                    exchange: watchedExchange,
+                  // A 股直接选主板股票 + stock 自选组；不展示加密交易对。
+                  source={isCnA ? { dataPools: stockPoolsForVenue, directSymbols: stockSymbols } : undefined}
+                  query={!isCnA && watchedVenue ? {
+                    type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
+                    exchange: watchedVenue,
                   } : undefined}
                   instrumentMode={{
-                    exchange: watchedExchange,
-                    marketType: watchedTradingMode,
+                    exchange: isCnA ? undefined : watchedVenue,
+                    // SymbolSelect 的历史口径用 futures 表示加 -PERP；新契约叫 swap。
+                    marketType: isCnA ? undefined : watchedInstrumentClass === 'swap' ? 'futures' : 'spot',
                     market: isCnA ? 'cn_a' : 'crypto',
                   }}
                   maxTagCount={3}
                   maxTagPlaceholder={(omittedValues) => t('backtest_max_tags_more', { num: omittedValues.length })}
+                  notFoundContent={isCnA && stockSymbolsLoading ? <Spin size="small" /> : undefined}
                 />
               </Form.Item>
 
-              {!isCnA && (
-                <Form.Item
-                  name="exchange"
-                  label={t('instrument_venue')}
-                  rules={[{ required: true, message: t('instrument_venue_required') }]}
-                >
-                  <Select
-                    loading={loadingExchanges}
-                    placeholder={t('instrument_venue_select_placeholder')}
-                    options={exchangeOptions}
-                    onChange={() => {
-                      // 切换 venue/market 后旧完整 ID 可能指向另一交易所或永续口径，
-                      // 不做静默改写；要求用户重新选择，避免提交与界面上下文不一致。
-                      form.setFieldValue('instrumentIds', []);
-                      setParamsByInstrument({});
-                    }}
-                  />
-                </Form.Item>
+              {isCnA && watchedVenue && ignoredStockPoolCount > 0 && (
+                <div className="bc-est-bars" style={{ marginTop: -4 }}>
+                  {t('cn_a_pool_ignored', { count: ignoredStockPoolCount })}
+                </div>
               )}
 
               {/* demo .m2col 位：时间范围一个 RangePicker 占两列，起止两个输入框即两个日期位 */}
@@ -1414,50 +1594,14 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 label={t('bc_kline_interval')}
                 rules={[{ required: true, message: t('backtest_interval_required') }]}
               >
-                {/* A 股首轮只放行 1d；禁用其他档位，避免提交后才被后端拒绝。 */}
+                {/* 可用周期来自能力描述符；A 股仅 1d，其他档位置灰而非提交后拒绝。 */}
                 <Segmented
                   className="qc-mono"
-                  options={INTERVAL_OPTIONS.map((option) => ({ ...option, disabled: isCnA && option.value !== '1d' }))}
+                  options={INTERVAL_OPTIONS.map((option) => ({
+                    ...option,
+                    disabled: allowedIntervals.length > 0 && !allowedIntervals.includes(option.value),
+                  }))}
                 />
-              </Form.Item>
-
-              <Form.Item
-                name="tradingMode"
-                label={t('backtest_trading_mode')}
-                rules={[{ required: true, message: t('backtest_trading_mode_required') }]}
-                extra={t('backtest_trading_mode_extra')}
-              >
-                <Select
-                  placeholder={t('backtest_trading_mode_required')}
-                  onChange={(mode) => {
-                    // 现货/永续/A 股身份规则不同，切换后要求重新选择完整 ID；
-                    // 同时清理市场专属字段，防止 USDT/杠杆/费率残留到下一种模式。
-                    form.setFieldValue('instrumentIds', []);
-                    form.setFieldValue('margin_specs', {});
-                    setParamsByInstrument({});
-                    if (mode === 'equity') {
-                      form.setFieldsValue({
-                        interval: '1d',
-                        capitalMode: 'per_symbol',
-                        baseCurrency: 'CNY',
-                        commissionRate: 0.00025,
-                        stampDutyRate: 0.0005,
-                        transferFeeRate: 0.00001,
-                      });
-                    } else {
-                      form.setFieldsValue({
-                        baseCurrency: 'USDT',
-                        commissionRate: null,
-                        stampDutyRate: 0,
-                        transferFeeRate: 0,
-                      });
-                    }
-                  }}
-                >
-                  <Option value="spot">{t('trading_mode_spot')}</Option>
-                  <Option value="futures">{t('backtest_futures')}</Option>
-                  <Option value="equity">{t('trading_mode_cn_a_equity')}</Option>
-                </Select>
               </Form.Item>
 
               {/* demo 2276/2735 参数卡脚注：预计 bar 数（前端纯算术估算） */}
@@ -1535,7 +1679,10 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 }
               >
                 {/* A 股只允许每标的独立 CNY 现金池；shared 不提供，避免提交非法组合。 */}
-                <Segmented disabled={isCnA || !isMultiSymbol} options={capitalOptions} />
+                <Segmented
+                  disabled={!isMultiSymbol || allowedCapitalModes.length < 2}
+                  options={capitalOptions}
+                />
               </Form.Item>
 
               <Form.Item
@@ -1561,7 +1708,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
               </Form.Item>
 
               {/* 仅永续合约出现；Space.Compact / noStyle 的历史坑见下方注释，结构逻辑不动 */}
-              {watchedTradingMode === 'futures' && (
+              {isCrypto && watchedInstrumentClass === 'swap' && activeInstrumentSpec?.supports_margin && (
                 <Form.Item
                   label={t('backtest_margin_specs')}
                   extra={t('backtest_margin_specs_extra')}

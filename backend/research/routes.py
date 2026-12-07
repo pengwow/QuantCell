@@ -361,15 +361,19 @@ def _run_backtest_task(
     异步线程都在 run_backtest 里，另写一套会漏掉校验且任务在回测页不可见。
     研究侧不记录 data_type（会话数据固定是 kline，回测服务按 kline 默认处理）。
     """
+    from backtest.markets import infer_asset_class
     from backtest.routes import run_backtest
     from backtest.schemas import BacktestConfig, BacktestRunRequest, StrategyConfig
+    from instrument_ids import InstrumentId
 
-    # 会话只记 candle_type（spot/future 数据源），回测侧同义字段是 trading_mode；
-    # 初始资金沿用 research evaluate 的口径（未配置时用 strategy 场景默认值）
-    trading_mode = "futures" if cfg.get("candle_type") == "future" else "spot"
+    # 研究会话只记 candle_type；回测契约改由完整 ID 的 Venue 推导资产类别。
+    # 初始资金沿用 research evaluate 的口径（未配置时用 strategy 场景默认值）。
+    venue = InstrumentId(instrument_ids[0]).venue
     request = BacktestRunRequest(
         strategy_config=StrategyConfig(strategy_name=strategy_name, params=params),
         backtest_config=BacktestConfig(
+            asset_class=infer_asset_class(venue),
+            venue=venue,
             instrument_ids=instrument_ids,
             interval=interval,
             start_time=start,
@@ -378,7 +382,6 @@ def _run_backtest_task(
             # 与会话评估同口径：每品种独立资金池 + 事件驱动内核
             capital_mode="per_symbol",
             engine_type="event",
-            trading_mode=trading_mode,
         ),
     )
     return run_backtest(request)

@@ -131,7 +131,7 @@ class PrecheckService:
                     .all()
                 )
                 dataset = datasets[0] if len(datasets) == 1 else None
-                item = {"symbol": spec.raw_symbol, "interval": "1d"}
+                item = {"symbol": spec.raw_symbol, "venue": spec.venue, "interval": "1d"}
                 # 零条或重复绑定都不算可用；重复绑定留给引擎门禁明确拒绝。
                 covered = dataset is not None
                 if covered and required_days is not None:
@@ -149,7 +149,10 @@ class PrecheckService:
 
         return {
             "all_available": not missing,
-            "missing": [{**item, "expected_path": "cn_a_daily_klines"} for item in missing],
+            "missing": [
+                {**item, "expected_path": f"stock/{item.get('venue', '')}/klines/1d/{item['symbol']}.parquet"}
+                for item in missing
+            ],
             "available": available,
         }
 

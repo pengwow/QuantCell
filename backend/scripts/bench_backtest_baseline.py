@@ -25,8 +25,10 @@ import typer
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # 注意：下面的项目包导入必须在 sys.path 注入之后
+from backtest.markets import infer_asset_class
 from backtest.schemas import BacktestConfig
 from backtest.service import BacktestService
+from instrument_ids import InstrumentId
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.SYSTEM)
@@ -50,8 +52,12 @@ def main(
     end_date = end or datetime.now().strftime("%Y-%m-%d")
     start_date = start or (datetime.now() - timedelta(days=180)).strftime("%Y-%m-%d")
 
+    normalized_id = str(InstrumentId(instrument_id))
+    venue = InstrumentId(normalized_id).venue
     config = BacktestConfig(
-        instrument_ids=[instrument_id],
+        asset_class=infer_asset_class(venue),
+        venue=venue,
+        instrument_ids=[normalized_id],
         interval=interval,
         start_time=f"{start_date} 00:00:00",
         end_time=f"{end_date} 23:59:59",
@@ -61,7 +67,7 @@ def main(
     task_id = service.create_task(
         strategy_name=strategy,
         strategy_params=json.loads(params),
-        instrument_ids=[instrument_id],
+        instrument_ids=[normalized_id],
         timeframes=[interval],
         engine_type=config.engine_type,
         config=config.model_dump(),

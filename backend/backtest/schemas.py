@@ -60,18 +60,29 @@ class BacktestConfig(BaseSchema):
         commission: 手续费率
         exclusive_orders: 是否取消未完成订单
         engine_type: 回测引擎类型 (default/event)
-        base_currency: 基础货币代码（仅事件驱动引擎）
         leverage: LEGACY 全局杠杆（保证金未启用时的总名义预算）
-        margin_specs: 每品种杠杆与保证金模式（仅永续合约）
-        venue: 交易所名称（仅事件驱动引擎）
+        margin_specs: 每品种杠杆与保证金模式（仅加密永续）
+        asset_class: 资产类别 crypto / stock / futures
+        venue: 交易所（BINANCE / XSHG / CFFEX 等），必须与标的 Venue 一致
         auto_download: 是否自动下载缺失数据
         ignore_missing: 是否忽略缺失数据
         show_progress: 是否显示进度
     """
 
-    # 不接受 symbols= 等旧请求别名；历史任务 JSON 只在服务端迁移边界处理。
+    # 不接受 symbols= / trading_mode= 等旧请求别名；历史任务 JSON 只在迁移边界处理。
     model_config = {"extra": "forbid"}
 
+    asset_class: Literal["crypto", "stock", "futures"] = Field(
+        ...,
+        description="资产类别：crypto / stock / futures；与 venue、instrument_ids 必须一致",
+        json_schema_extra={"example": "crypto"},
+    )
+    venue: str = Field(
+        ...,
+        min_length=2,
+        description="交易所：BINANCE / OKX / XSHG / XSHE / CFFEX 等；必须与所有标的的 Venue 一致",
+        json_schema_extra={"example": "BINANCE"},
+    )
     instrument_ids: list[str] = Field(
         default_factory=list,
         description="统一标的 ID 列表（SYMBOL.VENUE）；与 pool_id 必须且只能提供其一",
@@ -126,21 +137,11 @@ class BacktestConfig(BaseSchema):
         description="回测引擎类型 (default/event)",
         json_schema_extra={"example": "event"},
     )
-    base_currency: str = Field(
-        default="USDT",
-        description="基础货币代码（仅事件驱动引擎）",
-        json_schema_extra={"example": "USDT"},
-    )
     leverage: float = Field(
         default=1.0,
         ge=1,
         description="LEGACY：全局杠杆，仅在 capital_mode=shared 且 margin_specs 为空时作为总名义敞口预算；启用 margin_specs 后由每品种杠杆接管",
         json_schema_extra={"example": 1.0},
-    )
-    venue: str = Field(
-        default="SIM",
-        description="交易所名称（仅事件驱动引擎）",
-        json_schema_extra={"example": "BINANCE"},
     )
     auto_download: bool = Field(
         default=True,
@@ -161,16 +162,6 @@ class BacktestConfig(BaseSchema):
         default=None,
         description="回测使用的因子名列表（来自因子库，仅可计算因子）；null=不使用因子",
         json_schema_extra={"example": ["momentum_5d"]},
-    )
-    trading_mode: str = Field(
-        default="spot",
-        description="交易模式: spot 现货 / futures 永续合约（永续模式会构造 swap 品种并结算资金费）/ equity 股票",
-        json_schema_extra={"example": "spot"},
-    )
-    market: str = Field(
-        default="",
-        description="市场域：加密留空或 spot/um/cm；A 股必须为 cn_a（与 trading_mode=equity 配套）",
-        json_schema_extra={"example": "cn_a"},
     )
     commission_rate: float | None = Field(
         default=None,
@@ -199,13 +190,15 @@ class BacktestConfig(BaseSchema):
     )
     margin_specs: list[InstrumentMarginSpec] = Field(
         default_factory=list,
-        description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在 trading_mode=futures 下允许非空）",
+        description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在加密永续下允许非空）",
     )
 
     @model_validator(mode="after")
     def _validate_instruments_source(self) -> BacktestConfig:
-        """标的来源二选一：instrument_ids 与 pool_id 必须且只能提供其一。"""
-        from instrument_ids import InstrumentId, validate_instrument_ids_for_trading_mode
+        """标的来源二选一；归一化 ID，并校验 Venue 属于该资产类别。"""
+        from instrument_ids import InstrumentId
+
+        from .markets import CRYPTO_VENUES, FUTURES_VENUES, STOCK_VENUES
 
         has_instruments = bool(self.instrument_ids)
         has_pool = self.pool_id is not None
@@ -213,72 +206,70 @@ class BacktestConfig(BaseSchema):
             raise ValueError("instrument_ids 与 pool_id 只能提供其一")
         if not has_instruments and not has_pool:
             raise ValueError("instrument_ids 与 pool_id 必须提供其一")
-        # 入口即拒绝缺少 venue 的旧代码，避免后续把它误当完整身份。
         self.instrument_ids = [str(InstrumentId(value)) for value in self.instrument_ids]
-        if self.instrument_ids and self.trading_mode != "equity":
-            validate_instrument_ids_for_trading_mode(self.instrument_ids, self.trading_mode)
+        self.venue = self.venue.strip().upper()
+        allowed = {
+            "crypto": CRYPTO_VENUES,
+            "stock": STOCK_VENUES,
+            "futures": FUTURES_VENUES,
+        }[self.asset_class]
+        if self.venue not in allowed:
+            raise ValueError(
+                f"{self.asset_class} 不支持 venue={self.venue}，可选 {', '.join(allowed)}"
+            )
         return self
 
     @model_validator(mode="after")
-    def _validate_cn_a_equity(self) -> BacktestConfig:
-        """A 股回测的严格组合约束（spec FR-7）。
+    def _validate_market_constraints(self) -> BacktestConfig:
+        """按资产类别校验周期/资金/费用/保证金；不查行情是否存在。"""
+        if self.asset_class == "stock":
+            if self.interval != "1d":
+                raise ValueError("A 股回测当前仅支持 interval=1d（日线）")
+            if self.capital_mode != "per_symbol":
+                raise ValueError("A 股回测当前仅支持 capital_mode=per_symbol（各标的独立现金池）")
+            if self.margin_specs:
+                raise ValueError("A 股回测不支持杠杆/保证金配置")
+            if self.runner != "kernel":
+                raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
+            # 函数内 import：market.cn_a 依赖 pandas 等重依赖，schemas 是 API 契约层。
+            from market.cn_a.gate import strict_cn_date
+            from market.cn_a.share import cn_a_share_spec
 
-        equity/cn_a/1d/CNY/per_symbol 必须配套；不支持共享资金、混合币种、
-        杠杆保证金与加密 ID。自选组（pool_id）成分在 routes 展开后还会再校验。
-        """
-        if self.trading_mode != "equity":
-            if self.market == "cn_a":
-                raise ValueError("market=cn_a 必须与 trading_mode=equity 配套")
+            start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
+            end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")
+            if start_date > end_date:
+                raise ValueError(f"start_time {start_date} 不能晚于 end_time {end_date}")
+            if self.instrument_ids:
+                venues = {cn_a_share_spec(value).venue for value in self.instrument_ids}
+                if len(venues) > 1:
+                    raise ValueError("A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）")
+                if self.venue not in venues:
+                    raise ValueError(
+                        f"标的 venue {sorted(venues)} 与请求 venue={self.venue} 不一致"
+                    )
             return self
-        if self.market != "cn_a":
-            raise ValueError("trading_mode=equity 当前仅支持 market=cn_a（沪深主板 A 股）")
-        if self.interval != "1d":
-            raise ValueError("A 股回测当前仅支持 interval=1d（日线）")
-        if self.base_currency.upper() != "CNY":
-            raise ValueError("A 股回测必须使用 base_currency=CNY（单币种，不支持 USDT 混合）")
-        if self.capital_mode != "per_symbol":
-            raise ValueError("A 股回测当前仅支持 capital_mode=per_symbol（各标的独立现金池）")
-        if self.margin_specs:
-            raise ValueError("A 股回测不支持杠杆/保证金配置")
-        if self.runner != "kernel":
-            raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
-        # 函数内 import：market.cn_a.gate 依赖 pandas 等重依赖，schemas 是 API
-        # 契约层，后端启动/CLI 解析阶段就会被加载，顶层 import 会拖慢冷启动。
-        from market.cn_a.gate import strict_cn_date
-        from market.cn_a.share import cn_a_share_spec
 
-        start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
-        end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")
-        if start_date > end_date:
-            raise ValueError(f"start_time {start_date} 不能晚于 end_time {end_date}")
+        if self.asset_class == "crypto" and self.instrument_ids:
+            from .markets import resolve_selection
 
-        venues = set()
-        for instrument_id in self.instrument_ids:
-            spec = cn_a_share_spec(instrument_id)  # 非 XSHG/XSHE、非主板代码在此明确拒绝
-            venues.add(spec.venue)
-        if len(venues) > 1:
-            # 引擎按完整 ID 隔离账本，但首轮不提供跨交易日历/多场所组合口径。
-            raise ValueError("A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）")
+            selection = resolve_selection("crypto", self.venue, self.instrument_ids)
+            if selection.instrument_class == "spot" and self.margin_specs:
+                raise ValueError("现货回测不支持杠杆/保证金配置，请选择永续合约")
         return self
 
     @model_validator(mode="after")
     def _validate_margin_specs(self) -> BacktestConfig:
-        """保证金配置的跨字段校验：模式、品种归属、重复项。
-
-        放在 schema 层而非服务层，是为了让前端换品种后残留的脏条目在请求入口就 422，
-        而不是被服务层静默忽略、跑出一个和配置不符的结果。
-        """
+        """保证金配置的跨字段校验：模式、品种归属、重复项。"""
         if not self.margin_specs:
             return self
-        if self.trading_mode != "futures":
-            raise ValueError("杠杆与保证金仅在永续合约（trading_mode=futures）下可用")
+        if self.asset_class != "crypto":
+            raise ValueError("杠杆与保证金仅在加密永续回测下可用")
         from instrument_ids import InstrumentId
 
         allowed = set(self.instrument_ids)
         seen: set[str] = set()
         for item in self.margin_specs:
             item.instrument_id = str(InstrumentId(item.instrument_id))
-            # 自选组来源（pool_id）时成分在 routes 层解析后才可知，归属校验由 routes 补齐
             if self.pool_id is None and item.instrument_id not in allowed:
                 raise ValueError(f"margin_specs 中的 {item.instrument_id} 不在回测标的列表内")
             if item.instrument_id in seen:

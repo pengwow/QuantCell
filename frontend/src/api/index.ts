@@ -13,7 +13,7 @@ import type {
   CleanupResult,
 } from '../pages/setting/types';
 import type { StrategyInfo } from '../types/worker';
-import type { BacktestTask, BacktestDetailData, BacktestSummaryData, ReplayKline, ReplayTrade, PortfolioReplayData, BacktestFactors, EffectiveMarginSpec } from '../types/backtest';
+import type { BacktestTask, BacktestDetailData, BacktestSummaryData, ReplayKline, ReplayTrade, PortfolioReplayData, BacktestFactors, EffectiveMarginSpec, MarketCapabilities, AssetClass } from '../types/backtest';
 import type { DecisionDetailRecord } from '../types/backtest';
 import type { AccountSnapshot } from '../pages/setting/exacctData';
 
@@ -736,11 +736,17 @@ export const backtestApi = {
     return apiRequest.get('/strategy/list');
   },
 
-  /** 数据预检：回测传完整 ID；因子/研究的纯行情场景显式传 raw_symbols。 */
+  /** 资产类别 / Venue / 合约类别 / 禁用原因；回测表单据此渲染，不在前端硬编码。 */
+  getCapabilities: (): Promise<MarketCapabilities> => apiRequest.get('/backtest/capabilities'),
+
+  /** 数据预检：回测传完整 ID + asset_class/venue；纯行情研究场景传 raw_symbols + candle_type。 */
   precheckData: (params: {
     instrument_ids?: string[];
     raw_symbols?: string[];
     intervals: string[];
+    asset_class?: AssetClass;
+    venue?: string;
+    /** 仅 raw_symbols 研究路径保留；回测请求不再发送。 */
     candle_type?: string;
     /** A 股按请求区间核对数据集覆盖；加密预检保持原有文件存在性语义。 */
     start_date?: string;
@@ -750,13 +756,15 @@ export const backtestApi = {
       instrument_ids: params.instrument_ids?.join(','),
       raw_symbols: params.raw_symbols?.join(','),
       intervals: params.intervals.join(','),
-      candle_type: params.candle_type || 'spot',
+      asset_class: params.asset_class,
+      venue: params.venue,
+      ...(params.candle_type ? { candle_type: params.candle_type } : {}),
       start_date: params.start_date,
       end_date: params.end_date,
     }) as Promise<{
       all_available: boolean;
       /** 数据层返回 raw symbol；调用方必须用本次完整 ID 列表精确反查后再展示/下载。 */
-      missing: Array<{ symbol: string; interval: string; expected_path: string }>;
+      missing: Array<{ symbol: string; venue?: string; interval: string; expected_path: string }>;
       available: Array<{ symbol: string; interval: string }>;
     }>,
 

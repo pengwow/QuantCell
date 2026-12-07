@@ -123,7 +123,7 @@ class BacktestLoop:
         features: dict | None = None,
         feature_dataframe: pd.DataFrame | None = None,
         data_type: str = "kline",
-        trading_mode: str = "spot",
+        instrument_class: str = "spot",
         funding_df: pd.DataFrame | None = None,
         settle: str = "usd_margin",
         contract_size: float = 1.0,
@@ -138,7 +138,7 @@ class BacktestLoop:
             features: 特征字典（键值对，注入 StrategyContext）
             feature_dataframe: 特征 DataFrame（序列特征）
             data_type: 数据类型标识
-            trading_mode: "spot" 现货 / "futures" 永续（构造 swap 品种并结算资金费）
+            instrument_class: "spot" 现货 / "swap" 永续（构造 swap 品种并结算资金费）
             funding_df: 资金费率 DataFrame（仅 futures 模式使用）
 
         Returns:
@@ -155,7 +155,7 @@ class BacktestLoop:
         base, quote = split_legacy_crypto_symbol(raw_symbol)
         engine_instrument = (
             swap_instrument(base, quote, settle=settle, contract_size=contract_size)
-            if trading_mode == "futures"
+            if instrument_class == "swap"
             else spot_instrument(base, quote)
         )
 
@@ -178,7 +178,7 @@ class BacktestLoop:
         # 在 bar 循环内匹配到 funding 时刻时调用 engine.push_funding 入队(引擎按事件时间结算)。
         # 引擎无 add_funding_data 方法,只能逐事件 push。
         funding_lookup: dict[int, tuple[float, float]] | None = None
-        if trading_mode == "futures" and funding_df is not None and not funding_df.empty:
+        if instrument_class == "swap" and funding_df is not None and not funding_df.empty:
             funding_lookup = {}
             for ts_idx, row in funding_df.iterrows():
                 funding_ns = int(pd.Timestamp(ts_idx).timestamp() * 1_000_000_000)

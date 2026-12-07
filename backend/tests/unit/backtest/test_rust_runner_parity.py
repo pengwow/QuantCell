@@ -170,11 +170,11 @@ def _factor_frame(df: pd.DataFrame) -> pd.DataFrame:
 
 
 @pytest.mark.parametrize(
-    "trading_mode,funding,factor",
-    [("spot", False, False), ("futures", True, False), ("spot", False, True), ("futures", True, True)],
+    "instrument_class,funding,factor",
+    [("spot", False, False), ("swap", True, False), ("spot", False, True), ("swap", True, True)],
 )
 def test_rust_runner_futures_and_factor_parity(
-    trading_mode: str, funding: bool, factor: bool, zigzag_kline: pd.DataFrame
+    instrument_class: str, funding: bool, factor: bool, zigzag_kline: pd.DataFrame
 ) -> None:
     """期货资金费结算 + 逐 bar 因子注入，两条路径结果一致。"""
     funding_df = _funding_frame(zigzag_kline) if funding else None
@@ -185,7 +185,7 @@ def test_rust_runner_futures_and_factor_parity(
         factory(),
         zigzag_kline,
         instrument_id="BTCUSDT.BINANCE",
-        trading_mode=trading_mode,
+        instrument_class=instrument_class,
         funding_df=funding_df,
         feature_dataframe=feature_df,
     )
@@ -193,11 +193,11 @@ def test_rust_runner_futures_and_factor_parity(
     rust_res = svc._run_rust_single(
         factory(),
         zigzag_kline,
-        "BTCUSDT-PERP.BINANCE" if trading_mode == "futures" else "BTCUSDT.BINANCE",
+        "BTCUSDT-PERP.BINANCE" if instrument_class == "swap" else "BTCUSDT.BINANCE",
         100_000.0,
         funding_df=funding_df,
         feature_dataframe=feature_df,
-        futures=(trading_mode == "futures"),
+        futures=(instrument_class == "swap"),
     )
     _assert_parity(py_res, rust_res)
 
@@ -504,7 +504,7 @@ def test_adapter_feature_injection_parity(zigzag_kline: pd.DataFrame) -> None:
 def test_swap_settle_tag_parity(settle: str, zigzag_kline: pd.DataFrame) -> None:
     """settle 如实落到品种元组，两条路径一致（币本位不再被写成 usd_margin）。"""
     py_res = BacktestLoop(initial_cash=100_000.0).run(
-        _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", trading_mode="futures", settle=settle
+        _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", instrument_class="swap", settle=settle
     )
     rust_res = EventDrivenBacktestService(data_provider=None)._run_rust_single(
         _BuyThenHold(), zigzag_kline, "BTCUSDT-PERP.BINANCE", 100_000.0, futures=True, settle=settle
@@ -515,9 +515,9 @@ def test_swap_settle_tag_parity(settle: str, zigzag_kline: pd.DataFrame) -> None
     assert all(settle in str(k) for k in py_res.final_positions)
 
 
-@pytest.mark.parametrize("market,expected_settle", [("um", "usd_margin"), ("cm", "coin_margin")])
-def test_market_drives_settle(market: str, expected_settle: str, zigzag_kline: pd.DataFrame, monkeypatch) -> None:
-    """run_backtest 里 market → settle 的推导：cm 走 coin_margin，um 走 usd_margin。"""
+@pytest.mark.parametrize("settle", ["usd_margin", "coin_margin"])
+def test_settle_config_passthrough(settle: str, zigzag_kline: pd.DataFrame, monkeypatch) -> None:
+    """新契约的 settle 由 asset_class/venue 推导后显式透传，不再从 market 猜测。"""
     captured: dict = {}
     orig = EventDrivenBacktestService._run_rust_single
 
@@ -532,19 +532,18 @@ def test_market_drives_settle(market: str, expected_settle: str, zigzag_kline: p
         strategy_params={},
         instrument_ids=["BTCUSDT-PERP.BINANCE"],
         timeframes=["1h"],
-        market=market,
-        engine_config={"trading_mode": "futures"},
+        engine_config={"asset_class": "crypto", "venue": "BINANCE", "settle": settle},
     )
 
     assert captured["futures"] is True
-    assert captured["settle"] == expected_settle
+    assert captured["settle"] == settle
 
 
 def test_unknown_settle_rejected(zigzag_kline: pd.DataFrame) -> None:
     """信任边界：未知 settle 两条路径都必须拒绝，不得静默按默认值跑。"""
     with pytest.raises(ValueError):
         BacktestLoop(initial_cash=100_000.0).run(
-            _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", trading_mode="futures", settle="bogus"
+            _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", instrument_class="swap", settle="bogus"
         )
 
     svc = EventDrivenBacktestService(data_provider=None)

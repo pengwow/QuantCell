@@ -170,7 +170,7 @@ def test_futures_mode_uses_swap_instrument_with_funding(monkeypatch):
         SpyStrategy(),
         ohlcv,
         instrument_id="BTCUSDT.BINANCE",
-        trading_mode="futures",
+        instrument_class="swap",
         funding_df=funding_df,
     )
 

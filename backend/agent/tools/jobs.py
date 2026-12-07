@@ -150,22 +150,28 @@ class SubmitBacktestTool(AsyncJobTool):
         **kwargs: Any,
     ) -> str:
         # 函数内 import：registry 扫描链路保持轻量，见模块 docstring
+        from backtest.markets import MarketSelectionError, infer_asset_class
         from backtest.routes import run_backtest
         from backtest.schemas import BacktestConfig, BacktestRunRequest, StrategyConfig
+        from instrument_ids import InstrumentId
 
         try:
+            normalized_ids = [str(InstrumentId(value)) for value in instrument_ids]
+            venue = InstrumentId(normalized_ids[0]).venue
             request = BacktestRunRequest(
                 strategy_config=StrategyConfig(strategy_name=strategy_name, params=dict(strategy_params or {})),
                 backtest_config=BacktestConfig(
-                    instrument_ids=list(instrument_ids),
+                    asset_class=infer_asset_class(venue),
+                    venue=venue,
+                    instrument_ids=normalized_ids,
                     interval=interval,
                     start_time=start_time,
                     end_time=end_time,
                     initial_cash=float(initial_cash),
                 ),
             )
-        except ValidationError as exc:
-            return f"错误[business]: 回测参数不合法: {exc.errors()}"
+        except (ValidationError, ValueError, MarketSelectionError) as exc:
+            return f"错误[business]: 回测参数不合法: {exc}"
 
         try:
             # 直调路由层内部函数：LLM replay 校验、任务落库、进程池/线程分发

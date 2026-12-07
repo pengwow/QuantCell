@@ -55,12 +55,7 @@ def run(
     timeframes: Annotated[str, Option("--timeframes", "--tf", help="时间周期列表，逗号分隔")] = "1h",
     initial_capital: Annotated[float, Option("--initial-capital", "--cash", help="初始资金")] = 10000,
     commission: Annotated[float, Option("--commission", "-c", help="手续费率")] = 0.001,
-    base_currency: Annotated[str, Option("--base-currency", help="基础货币")] = "USDT",
     leverage: Annotated[float, Option("--leverage", help="杠杆倍数")] = 1.0,
-    trading_mode: Annotated[
-        str,
-        Option("--trading-mode", "--mode", help="交易模式: spot(现货) / futures(永续合约)"),
-    ] = "spot",
     time_range: Annotated[str | None, Option("--time-range", help="时间范围(YYYYMMDD-YYYYMMDD)")] = None,
     # 末日单管理(回测结束 EOD 强制平仓,适合日报/对账场景)
     force_liquidate: Annotated[
@@ -79,7 +74,6 @@ def run(
             help="数据类型: kline/aggTrades/trades/bookDepth/bookTicker/fundingRate/openInterest/markPriceKlines/indexPriceKlines/premiumIndexKlines",
         ),
     ] = "kline",
-    market: Annotated[str, Option("--market", "-mkt", help="市场类型: spot/um/cm")] = "spot",
     chart: Annotated[bool, Option("--chart/--no-chart", help="生成回测图表")] = False,
     output_format: Annotated[str, Option("--output-format", "-o", help="输出格式(json/table/both)")] = "table",
     output_file: Annotated[str | None, Option("--output-file", "-f", help="输出文件路径")] = None,
@@ -97,33 +91,36 @@ def run(
       # 多品种回测
       uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT.BINANCE,ETHUSDT.BINANCE --timeframes 1h
 
-      # 永续合约回测（含资金费率结算）
-      uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT-PERP.BINANCE --trading-mode futures
+      # 永续合约回测（含资金费率结算，合约类别由 -PERP 推导）
+      uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT-PERP.BINANCE
     """
     console = Console()
 
     try:
-        # 校验交易模式
-        if trading_mode not in ("spot", "futures"):
-            console.print(f"[red]❌ 无效的交易模式: {trading_mode}（仅支持 spot / futures）[/red]")
-            raise typer.Exit(1)
+        # 资产类别 / Venue / 合约类别只从完整 ID 推导；不再接受 --trading-mode/--market。
+        from backtest.markets import MarketSelectionError, infer_asset_class, resolve_selection
+        from instrument_ids import InstrumentId
 
-        # 解析参数
         strategy_params = json.loads(params)
-        from instrument_ids import validate_instrument_ids_for_trading_mode
-
         instrument_id_list = [s.strip() for s in instrument_ids.split(",") if s.strip()]
-        validate_instrument_ids_for_trading_mode(instrument_id_list, trading_mode)
+        if not instrument_id_list:
+            console.print("[red]❌ 至少提供一个 --instrument-ids[/red]")
+            raise typer.Exit(1)
+        try:
+            venue = InstrumentId(instrument_id_list[0]).venue
+            selection = resolve_selection(infer_asset_class(venue), venue, instrument_id_list)
+        except (ValueError, MarketSelectionError) as exc:
+            console.print(f"[red]❌ {exc}[/red]")
+            raise typer.Exit(1) from exc
         timeframes_list = [t.strip() for t in timeframes.split(",")]
 
         console.print("\n[bold blue]🚀 开始执行回测[/bold blue]")
         console.print(f"   策略: {strategy}")
         console.print(f"   标的: {', '.join(instrument_id_list)}")
         console.print(f"   周期: {', '.join(timeframes_list)}")
-        console.print(f"   模式: {'永续合约' if trading_mode == 'futures' else '现货'}")
+        console.print(f"   资产类别: {selection.asset_class} / {selection.instrument_class} / {venue}")
         console.print("   引擎: 事件驱动 (axon-quant)")
         console.print(f"   数据类型: {data_type}")
-        console.print(f"   市场: {market}")
         # 末日单状态(便于用户确认回测语义)
         if force_liquidate:
             console.print("   末日单: [yellow]强制平仓[/yellow] (EOD 市价清仓,PnL 全部转为已实现)")
@@ -140,9 +137,12 @@ def run(
             timeframes=timeframes_list,
             engine_config={
                 "initial_capital": initial_capital,
-                "base_currency": base_currency,
+                "asset_class": selection.asset_class,
+                "instrument_class": selection.instrument_class,
+                "venue": venue,
+                "base_currency": selection.currency,
+                "settle": selection.settle,
                 "leverage": leverage,
-                "trading_mode": trading_mode,
                 "time_range": time_range,
                 "log_level": "WARNING",
                 # 透传到 EventDrivenBacktestService.run_backtest → BacktestEngine → BacktestLoop
@@ -150,7 +150,7 @@ def run(
             },
             show_progress=True,
             data_type=data_type,
-            market=market,
+            market="um" if selection.instrument_class == "swap" else "spot",
         )
         # 输出结果
         _output_results(results, output_format, output_file, console)

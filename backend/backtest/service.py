@@ -120,7 +120,7 @@ class BacktestService:
         config = task.get("config", {}) or {}
         if config.get("data_type", "kline") != "kline":
             return
-        if config.get("trading_mode") == "equity" and config.get("market") == "cn_a":
+        if config.get("asset_class") == "stock":
             # A 股只允许 market adapter 的完整 ID 下载；绝不能把 600000 当
             # Binance raw symbol 交给 CCXT。是否缺数据由 engine 的专用表门禁判定。
             return
@@ -140,7 +140,7 @@ class BacktestService:
 
         from backtest.data_downloader import BacktestDataDownloader, DownloadProgress
 
-        crypto_type = config.get("market", "spot")
+        crypto_type = "future" if config.get("instrument_class") == "swap" else "spot"
 
         # 自动下载走交易所/采集边界，只传 raw symbol；完整 ID 不进入 CCXT/文件名。
         download_pairs = [
