@@ -4257,5 +4257,6 @@
   "dm_venue_okx_planned": "OKX 接入前只支持 Binance；不摆假的可选项。",
   "dm_scope_crypto": "本屏口径：标的 = Binance 现货目录；本地数据 = 归档覆盖 + 新鲜度（≤7 天）；缺口细节走「数据质量」。",
   "dm_scope_stock": "本屏口径：标的 = stock_instruments 目录；K 线 / 复权 / 公司行动 / 财务快照仍在规划，页面不显示行情价。",
-  "dm_scope_futures": "本屏口径：合约 = futures_instruments 目录；K 线 / 换月 / 持仓量 / 基差仍在规划，页面不显示行情价。"
+  "dm_scope_futures": "本屏口径：合约 = futures_instruments 目录；K 线 / 换月 / 持仓量 / 基差仍在规划，页面不显示行情价。",
+  "dm_stock_collect_footnote": "股票只接入了日线下载（走回测的 A 股日线数据）；分钟线 / 复权 / 公司行动的采集适配器还在规划，页面不提供假入口。"
 }

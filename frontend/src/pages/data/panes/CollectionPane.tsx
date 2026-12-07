@@ -1,11 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   App,
   Button,
   Card,
   DatePicker,
-  Flex,
   Form,
   InputNumber,
   Popconfirm,
@@ -14,11 +12,10 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { CloudDownloadOutlined, DeleteOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DeleteOutlined, DownloadOutlined, FileSearchOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { TableProps } from 'antd';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
-import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
 import type { TaskDetailItem } from '@/api/dataApi';
 import type { Task, TaskStatus } from '@/types/data';
@@ -68,8 +65,6 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
 
   // ==================== 数据采集状态 ====================
   const [collectionForm] = Form.useForm();
-  const [cnAForm] = Form.useForm();
-  const [cnADownloading, setCnADownloading] = useState(false);
   // 监听采集表单中的 dataType 变化，用于动态控制 intervals / market 字段
   const collectionDataType = Form.useWatch('dataType', collectionForm) ?? 'kline';
   const [collectionTasks, setCollectionTasks] = useState<Task[]>([]);
@@ -679,33 +674,6 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
     [favoriteGroups, symbols],
   );
 
-  // A 股日线下载：与加密采集同页签，独立表单（标的下拉走 cn_a 目录，不复用加密标的）
-  const handleCnADownload = async () => {
-    try {
-      const values = await cnAForm.validateFields();
-      const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
-      const instrumentIds: string[] = values.instrumentIds ?? [];
-      setCnADownloading(true);
-      let added = 0;
-      let fetched = 0;
-      for (const instrumentId of instrumentIds) {
-        const result = await backtestApi.downloadCnADaily({
-          instrument_id: instrumentId,
-          start_date: range[0].format('YYYY-MM-DD'),
-          end_date: range[1].format('YYYY-MM-DD'),
-        });
-        added += result.rows_added;
-        fetched += result.rows_fetched;
-      }
-      message.success(t('cn_a_data_download_success', { fetched, added }));
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : t('backtest_unknown_error');
-      message.error(detail);
-    } finally {
-      setCnADownloading(false);
-    }
-  };
-
   const renderCollection = () => {
     // 判断当前 data_type 是否需要 interval
     const needInterval = INTERVAL_REQUIRED_KINDS.includes(collectionDataType as DataKind);
@@ -715,55 +683,6 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
     return (
     // demo 数据采集页签是单列堆叠：批量采集表单卡 → 工具栏 → 采集任务卡
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      {/* A 股日线下载：主 checkout 的 A 股线加的卡，合并时随 renderCollection 迁进本 pane */}
-      <Card className="qc-card" size="small" title={t('cn_a_data_entry_title')}>
-        <Alert type="info" showIcon style={{ marginBottom: 12 }} title={t('cn_a_data_entry_hint')} />
-        <Form form={cnAForm} layout="vertical">
-          <Flex gap="middle" wrap align="flex-start">
-            <Form.Item
-              name="instrumentIds"
-              label={t('backtest_instruments')}
-              style={{ minWidth: 320, marginBottom: 0 }}
-              rules={[{ required: true, message: t('backtest_instruments_required') }]}
-            >
-              <SymbolSelect
-                mode="multiple"
-                source={{
-                  dataPools: favoriteGroups.map((group) => ({
-                    id: group.id,
-                    name: group.name,
-                    color: group.color,
-                    symbols: group.symbolIds ?? [],
-                  })),
-                  directSymbols: [],
-                }}
-                instrumentMode={{ market: 'cn_a' }}
-                placeholder={t('cn_a_instruments_placeholder')}
-                style={{ minWidth: 320 }}
-              />
-            </Form.Item>
-            <Form.Item
-              name="dateRange"
-              label={t('date_range')}
-              initialValue={[dayjs().subtract(1, 'month'), dayjs()]}
-              rules={[{ required: true, message: t('please_select_date_range') }]}
-              style={{ marginBottom: 0 }}
-            >
-              <RangePicker />
-            </Form.Item>
-            <Form.Item label=" " style={{ marginBottom: 0 }}>
-              <Button
-                type="primary"
-                icon={<CloudDownloadOutlined />}
-                loading={cnADownloading}
-                onClick={handleCnADownload}
-              >
-                {t('cn_a_data_download')}
-              </Button>
-            </Form.Item>
-          </Flex>
-        </Form>
-      </Card>
       <div>
         <Card
           className="qc-card"
