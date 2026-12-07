@@ -4282,5 +4282,12 @@
   "dm_rule_futures_source": "CFFEX / SHFE / DCE / CZCE / INE; contract specs and warehouse receipts planned",
   "dm_target_path": "Target archive path",
   "dm_quality_calendar": "Trading calendar",
-  "dm_archive_columns": "Detail columns"
+  "dm_archive_columns": "Detail columns",
+  "dm_stock_collect_scope": "Daily · raw (unadjusted)",
+  "dm_stock_collect_start": "Start collection",
+  "dm_stock_task_started": "Stock collection task created ({{n}} instruments)",
+  "dm_stock_task_failed": "Failed to create the stock collection task",
+  "dm_stock_tasks_title": "Collection tasks",
+  "dm_stock_current_task": "This task",
+  "dm_stock_tasks_empty": "No stock collection tasks yet — pick instruments and a range above."
 }

@@ -18,6 +18,11 @@ export interface TaskProgressInfo {
   failed: number;
   current: string;
   message?: string;
+  /** 后端 update_progress 写入的当前文件/标的说明（如「600519.XSHG: +7 行」） */
+  status?: string;
+  /** 逐标的进度时的标的与周期（download_stock / download_crypto 共用） */
+  symbol?: string;
+  interval?: string;
 }
 
 /**

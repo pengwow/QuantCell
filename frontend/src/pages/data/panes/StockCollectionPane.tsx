@@ -1,58 +1,200 @@
-import { useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Flex, Form } from 'antd';
-import { CloudDownloadOutlined } from '@ant-design/icons';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Alert, App, Button, Card, DatePicker, Flex, Form, Table } from 'antd';
+import type { TableProps } from 'antd';
+import { CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
-import { backtestApi } from '@/api';
+import { dataApi } from '@/api/dataApi';
+import type { Task } from '@/types/data';
 import SymbolSelect from '@/components/SymbolSelect';
-import type { FavoriteGroup } from '../dataTypes';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
+import type { FavoriteGroup } from '../dataTypes';
 
 const { RangePicker } = DatePicker;
 
+const TASK_POLL_MS = 2000;
+
+function statusChipClass(status: string) {
+  if (status === 'completed') return 'ok';
+  if (status === 'running') return 'info';
+  if (status === 'failed') return 'down';
+  return 'quiet';
+}
+
+function statusLabelKey(status: string) {
+  if (status === 'running') return 'dm_st_running';
+  if (status === 'completed') return 'dm_st_completed';
+  if (status === 'failed') return 'dm_st_failed';
+  if (status === 'canceled') return 'dm_st_canceled';
+  return 'dm_st_pending';
+}
+
 /**
- * 股票「数据采集」页签：A 股日线下载（主 checkout 的 A 股线功能）。
+ * 股票「数据采集」页签：A 股日线，走统一采集入口 `POST /data/download`（asset_class=stock）。
  *
- * 只有股票类别才显示这张卡 —— 加密采集页不该出现 A 股表单（之前它跟着
- * renderCollection 一起搬进 CollectionPane，导致 CR 下也显示）。
- * 股票 K 线采集适配器接入前，这里只保留日线下载 + 说明。
+ * - 提交后拿到 task_id，轮询 `GET /data/task/{id}` 展示逐标的进度（后端 download_stock）；
+ * - 下方是 download_stock 的任务历史（只读，删除沿用采集页签的通用入口，暂不在这里做）；
+ * - 只有日线 + raw 复权：分钟线 / 复权因子 / 公司行动未接，页脚如实说明。
  */
 export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups: FavoriteGroup[] }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
-  const rules = ASSET_CLASS_BY_KEY.stock.rules ?? [];
   const [form] = Form.useForm();
-  const [downloading, setDownloading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
+  const [currentTask, setCurrentTask] = useState<Task | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [tasksLoading, setTasksLoading] = useState(false);
+  const pollTimer = useRef<number | null>(null);
 
-  const handleDownload = async () => {
+  const rules = ASSET_CLASS_BY_KEY.stock.rules ?? [];
+
+  const loadTasks = useCallback(async () => {
+    setTasksLoading(true);
+    try {
+      const response = await dataApi.getTasks({
+        page: 1,
+        page_size: 10,
+        sort_by: 'created_at',
+        sort_order: 'desc',
+        task_type: 'download_stock',
+      });
+      setTasks(Array.isArray(response.tasks) ? response.tasks : []);
+    } catch (error) {
+      console.error('Load stock collection tasks failed:', error);
+    } finally {
+      setTasksLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
+
+  // 轮询当前任务：完成 / 失败即停，并把列表刷新一次（结果行数在 progress.status 里）
+  useEffect(() => {
+    if (!currentTaskId) return;
+    let cancelled = false;
+
+    const tick = async () => {
+      try {
+        const res = await dataApi.getTaskStatus(currentTaskId);
+        // 拦截器已解包的调用返回 Task；原始信封则取 data —— 两种形状都兜住
+        const task = ((res as { data?: Task }).data ?? (res as unknown as Task)) as Task;
+        if (cancelled) return;
+        setCurrentTask(task);
+        if (task?.status === 'completed' || task?.status === 'failed') {
+          if (pollTimer.current) {
+            window.clearInterval(pollTimer.current);
+            pollTimer.current = null;
+          }
+          void loadTasks();
+        }
+      } catch (error) {
+        console.error('Poll stock task failed:', error);
+      }
+    };
+
+    void tick();
+    pollTimer.current = window.setInterval(() => void tick(), TASK_POLL_MS);
+    return () => {
+      cancelled = true;
+      if (pollTimer.current) {
+        window.clearInterval(pollTimer.current);
+        pollTimer.current = null;
+      }
+    };
+  }, [currentTaskId, loadTasks]);
+
+  const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
       const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
-      const instrumentIds: string[] = values.instrumentIds ?? [];
-      setDownloading(true);
-      let added = 0;
-      let fetched = 0;
-      for (const instrumentId of instrumentIds) {
-        const result = await backtestApi.downloadCnADaily({
-          instrument_id: instrumentId,
-          start_date: range[0].format('YYYY-MM-DD'),
-          end_date: range[1].format('YYYY-MM-DD'),
-        });
-        added += result.rows_added;
-        fetched += result.rows_fetched;
+      const symbols: string[] = values.instrumentIds ?? [];
+      setSubmitting(true);
+      const response = await dataApi.downloadData({
+        asset_class: 'stock',
+        data_type: 'kline',
+        interval: ['1d'],
+        symbols,
+        start: range[0].format('YYYY-MM-DD'),
+        end: range[1].format('YYYY-MM-DD'),
+      });
+      if (response?.task_id) {
+        setCurrentTaskId(response.task_id);
+        message.success(t('dm_stock_task_started', { n: symbols.length }));
+      } else {
+        message.error(t('dm_stock_task_failed'));
       }
-      message.success(t('cn_a_data_download_success', { fetched, added }));
     } catch (error) {
-      const detail = error instanceof Error ? error.message : t('backtest_unknown_error');
-      message.error(detail);
+      message.error(error instanceof Error ? error.message : t('dm_stock_task_failed'));
     } finally {
-      setDownloading(false);
+      setSubmitting(false);
     }
   };
 
+  const progressText = (task: Task | null) => {
+    const progress = task?.progress;
+    if (!progress) return '—';
+    const total = progress.total || 0;
+    const done = (progress.completed || 0) + (progress.failed || 0);
+    return `${done}/${total}`;
+  };
+
+  const columns: TableProps<Task>['columns'] = [
+    {
+      title: t('dm_col_task'),
+      key: 'task',
+      render: (_, record) => {
+        const symbols = (record.params?.symbols as string[] | undefined) ?? [];
+        const range = [record.params?.start, record.params?.end].filter(Boolean).join(' → ');
+        return (
+          <div>
+            <span className="qc-mono" style={{ fontWeight: 600 }}>
+              {symbols.length > 1 ? `${symbols[0]} 等 ${symbols.length} 个` : symbols[0] ?? '—'}
+            </span>
+            <div className="qc-cell-time qc-mono">{range || '—'}</div>
+          </div>
+        );
+      },
+    },
+    {
+      title: t('status'),
+      key: 'status',
+      width: 90,
+      render: (_, record) => (
+        <span className={`qc-chip ${statusChipClass(record.status)}`}>{t(statusLabelKey(record.status))}</span>
+      ),
+    },
+    {
+      title: t('dm_col_progress'),
+      key: 'progress',
+      width: 90,
+      align: 'right',
+      render: (_, record) => <span className="qc-mono">{progressText(record)}</span>,
+    },
+    {
+      title: t('dm_col_remark'),
+      key: 'remark',
+      ellipsis: true,
+      render: (_, record) => (
+        <span className="qc-cell-time">
+          {record.progress?.status
+            || record.progress?.current
+            || record.error_message
+            || (record.progress?.percentage != null ? `${record.progress.percentage}%` : '—')}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <Card className="qc-card" title={t('cn_a_data_entry_title')}>
+      <Card
+        className="qc-card"
+        title={t('cn_a_data_entry_title')}
+        extra={<span className="qc-card-sub qc-mono">{t('dm_stock_collect_scope')}</span>}
+      >
         <Alert type="info" showIcon style={{ marginBottom: 12 }} title={t('cn_a_data_entry_hint')} />
         <Form form={form} layout="vertical">
           <Flex gap="middle" wrap align="flex-start">
@@ -88,8 +230,8 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
               <RangePicker />
             </Form.Item>
             <Form.Item label=" " style={{ marginBottom: 0 }}>
-              <Button type="primary" icon={<CloudDownloadOutlined />} loading={downloading} onClick={handleDownload}>
-                {t('cn_a_data_download')}
+              <Button type="primary" icon={<CloudDownloadOutlined />} loading={submitting} onClick={handleSubmit}>
+                {t('dm_stock_collect_start')}
               </Button>
             </Form.Item>
           </Flex>
@@ -99,7 +241,6 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
         </div>
       </Card>
 
-      {/* 采集规则三卡（与加密采集页同形制，内容随资产类别走 descriptor） */}
       {rules.length > 0 && (
         <div className="dm-rules">
           {rules.map((rule) => (
@@ -110,6 +251,39 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
           ))}
         </div>
       )}
+
+      <Card
+        className="qc-card"
+        title={t('dm_stock_tasks_title')}
+        extra={
+          <Button icon={<ReloadOutlined />} size="small" loading={tasksLoading} onClick={() => void loadTasks()}>
+            {t('refresh')}
+          </Button>
+        }
+      >
+        {currentTask && (
+          <div className="qc-kpi" style={{ marginBottom: 10 }}>
+            <span className="qc-card-sub">{t('dm_stock_current_task')}</span>
+            <span className="qc-chip quiet qc-mono" style={{ marginInline: 8 }}>{currentTask.task_id.slice(0, 8)}</span>
+            <span className={`qc-chip ${statusChipClass(currentTask.status)}`}>
+              {t(statusLabelKey(currentTask.status))}
+            </span>
+            <span className="qc-mono" style={{ marginInlineStart: 8 }}>{progressText(currentTask)}</span>
+            {currentTask.progress?.status && (
+              <div className="qc-cell-time qc-mono" style={{ marginTop: 4 }}>{currentTask.progress.status}</div>
+            )}
+          </div>
+        )}
+        <Table<Task>
+          size="small"
+          rowKey="task_id"
+          loading={tasksLoading}
+          columns={columns}
+          dataSource={tasks}
+          pagination={false}
+          locale={{ emptyText: t('dm_stock_tasks_empty') }}
+        />
+      </Card>
     </div>
   );
 }
