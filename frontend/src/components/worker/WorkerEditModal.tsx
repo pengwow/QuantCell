@@ -178,7 +178,13 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     | MarketSelection['instrumentClass']
     | undefined;
   // 迁移脚本 unresolved 的 Worker：不自动回填默认市场，必须用户显式重选后才能保存。
-  const [marketUnresolved, setMarketUnresolved] = useState(false);
+  // 初值直接从 worker prop 算，避免 500ms 表单回填前 autoFill 先猜出默认市场。
+  const [marketUnresolved, setMarketUnresolved] = useState(() => {
+    const tc = typeof worker?.trading_config === 'string'
+      ? JSON.parse(worker.trading_config || '{}')
+      : worker?.trading_config;
+    return tc?.migration_status === 'unresolved';
+  });
   const [marketMigrationError, setMarketMigrationError] = useState<string | undefined>(undefined);
   const handleMarketSelectionChange = (_selection: Partial<MarketSelection>, reason: 'user' | 'catalog') => {
     if (reason !== 'user') return;
@@ -207,6 +213,11 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     paramsRequestRef.current += 1;
     setParamOverridesReady(false);
     if (visible && worker) {
+      const tc = typeof worker.trading_config === 'string'
+        ? JSON.parse(worker.trading_config || '{}')
+        : worker.trading_config;
+      setMarketUnresolved(tc?.migration_status === 'unresolved');
+      setMarketMigrationError(tc?.migration_error);
       fetchStrategies();
       fetchExchanges();
       fetchRiskControl();
