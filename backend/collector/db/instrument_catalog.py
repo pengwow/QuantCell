@@ -6,6 +6,7 @@ Alembic/SQLite；迁移 54 只负责建表、批量写入和 legacy 降级。
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -27,6 +28,17 @@ def crypto_instrument_class(legacy_type: Any) -> str:
     """
     value = str(legacy_type or "").strip().lower()
     return "swap" if value in {"swap", "future"} else "spot"
+
+
+def is_dated_future(raw_symbol: Any) -> bool:
+    """ccxt 交割合约（`BTC/USDT:USDT-260626`）—— raw 尾部带 6 位到期日。
+
+    catalog 的 instrument_class 只有 spot/swap（交割暂并入 swap，见
+    `crypto_instrument_class`），交割合约剥掉结算后缀后会和同名永续折叠成
+    同一个 `-PERP` ID。本系统不采交割合约，故迁移 / 同步都跳过它们，而不是
+    让它们覆盖永续行（曾经因此撞 UNIQUE(instrument_id) 起不来）。
+    """
+    return bool(re.search(r"-\d{6}$", str(raw_symbol or "").strip()))
 
 
 def crypto_status(active: Any, is_deleted: Any) -> str:
@@ -118,7 +130,9 @@ def migrate_legacy_crypto(connection: sa.Connection) -> dict[str, int]:
             "precision, limits, type, created_at, updated_at FROM crypto_symbols"
         )
     ).mappings()
-    converted = [legacy_crypto_to_row(dict(row)) for row in rows]
+    legacy_rows = [dict(row) for row in rows]
+    dated = [row for row in legacy_rows if is_dated_future(row.get("symbol"))]
+    converted = [legacy_crypto_to_row(row) for row in legacy_rows if not is_dated_future(row.get("symbol"))]
 
     duplicates = sorted(
         value for value, count in Counter(row["instrument_id"] for row in converted).items() if count > 1
@@ -131,11 +145,16 @@ def migrate_legacy_crypto(connection: sa.Connection) -> dict[str, int]:
 
     old_count = connection.execute(sa.text("SELECT COUNT(*) FROM crypto_symbols")).scalar_one()
     new_count = connection.execute(sa.text("SELECT COUNT(*) FROM crypto_instruments")).scalar_one()
-    if old_count != new_count:
-        raise RuntimeError(f"crypto_symbols 迁移行数不一致: old={old_count}, new={new_count}")
+    if new_count != len(converted):
+        raise RuntimeError(f"crypto_symbols 迁移行数不一致: 应插入 {len(converted)}，实际 {new_count}")
 
     connection.execute(sa.text("ALTER TABLE crypto_symbols RENAME TO crypto_symbols_legacy"))
-    return {"legacy_rows": old_count, "inserted": new_count, "skipped": 0}
+    return {
+        "legacy_rows": old_count,
+        "inserted": new_count,
+        "skipped": 0,
+        "skipped_dated": len(dated),
+    }
 
 
 INSTRUMENT_VIEW_SQL = """

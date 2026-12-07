@@ -25,6 +25,7 @@ from utils.timestamp_utils import convert_to_datetime
 
 from ..db import crud
 from ..db.database import SessionLocal, init_database_config
+from ..db.instrument_catalog import is_dated_future
 from ..db.models import CryptoFutureKline, CryptoInstrument, CryptoSpotKline, StockKline
 from ..utils.task_manager import task_manager
 
@@ -379,6 +380,13 @@ def sync_crypto_symbols(
                     "type": market.get("type"),
                 }
                 valid_symbols.append(symbol_info)
+
+        # 交割合约（raw 带 -YYMMDD）不进目录：catalog 只有 spot/swap，交割会被
+        # 折叠成同名永续的 -PERP ID（见 db/instrument_catalog.is_dated_future）。
+        dated = [info for info in valid_symbols if is_dated_future(info["symbol"])]
+        if dated:
+            valid_symbols = [info for info in valid_symbols if not is_dated_future(info["symbol"])]
+            logger.info(f"跳过{len(dated)}个交割合约（暂不支持，避免与永续同 ID）")
 
         logger.info(f"获取到{len(valid_symbols)}个有效的{exchange}货币对")
 

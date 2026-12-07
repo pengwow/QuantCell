@@ -76,6 +76,7 @@
 - **采集/K线源数据曾落临时目录（已根治）**：桌面 sidecar 的下载源数据此前写进 PyInstaller 临时解压目录，升级/重启即丢。现已统一落 `QUANTCELL_DATA_DIR/data/source`；桌面回归点：采集一批数据 → 重启后端 → 历史浏览应仍有该批数据
 - **行情列一直转圈/显示 `-`**：`POST /api/v1/data/crypto/market-data` 走交易所实时探测，分批（每批 100 个）请求，失败只弹「获取市场数据失败」。属环境类，先看请求是否发出、状态码是多少，再判断。
 - **WebSocket + 5s 轮询双通道**：采集任务进度靠全局 WS 推送，同时存在运行中任务时每 5s 刷新第一页任务列表。两者并行是设计（WS 断了轮询兜底），页面"数字在跳"不等于重复提交。
+- **目录迁移被交割合约卡住（已根治）**：`crypto_symbols` 里有 ccxt 交割合约（`BTC/USDT:USDT-260626`），剥掉 `:SETTLE` 后和同名永续折叠成同一个 `BTCUSDT-PERP.BINANCE`，迁移撞 `UNIQUE(instrument_id)` 直接起不来（`RuntimeError: crypto_symbols 迁移出现重复 instrument_id`）。现在 `is_dated_future()` 判定 raw 尾部 `-YYMMDD`，启动迁移与目录同步都跳过交割合约（catalog 只有 spot/swap，交割本就不支持），跳过条数记在 `skipped_dated` 里。别再让交割合约进目录，除非同时给它独立的 instrument_class / ID 方案
 - **`?asset=` 是派生值，不是 state**：`parseAssetClass` 白名单只认 `stock|futures`，其余一律 crypto；切换走 `setSearchParams` push（不要加 `{replace:true}`，否则浏览器后退会跳出页面）。S3 起股票「行情标的」读 `stock_instruments` 目录，但采集/质量/归档仍是占位；期货全占位。股票表格没有价格/成交额/累计 bar，是因为股票 K 线采集尚未接入，**不是**接口漏字段，别拿 demo 的 seed 数字补空
 - **`?tab=` 白名单**：非法/旧键名（如 `?tab=tasks`）会静默回落到「货币对」，看起来像"tab 点了没反应"。改 URL 验证时只用 `symbols/collection/quality/archive`。
 - **大文件/长任务**：采集是后端异步任务（并发数 1–8），历史行情浏览按块分页；页面本身不做整库加载。真正的超时/慢在 sidecar 侧，查 `sidecar.log` 对应时间窗。

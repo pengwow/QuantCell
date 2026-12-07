@@ -116,7 +116,7 @@ def test_migrate_legacy_crypto_is_idempotent():
     with engine.begin() as connection:
         first = migrate_legacy_crypto(connection)
         ensure_instrument_view(connection)
-    assert first == {"legacy_rows": 1, "inserted": 1, "skipped": 0}
+    assert first == {"legacy_rows": 1, "inserted": 1, "skipped": 0, "skipped_dated": 0}
 
     with engine.begin() as connection:
         second = migrate_legacy_crypto(connection)
@@ -125,3 +125,49 @@ def test_migrate_legacy_crypto_is_idempotent():
     with engine.connect() as connection:
         assert connection.execute(text("SELECT COUNT(*) FROM crypto_instruments")).scalar_one() == 1
         assert connection.execute(text("SELECT COUNT(*) FROM instruments")).scalar_one() == 1
+
+
+def test_dated_future_is_skipped_not_folded_into_perp():
+    """交割合约（-260626）不能折叠进同名永续的 -PERP ID，否则撞 UNIQUE。"""
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.pool import StaticPool
+
+    import strategy.models
+    import worker.models
+    from collector.db.database import Base
+    from collector.db.instrument_catalog import is_dated_future, migrate_legacy_crypto
+    from collector.db.models import CryptoInstrument, FuturesInstrument, StockInstrument
+
+    assert is_dated_future("BTC/USDT:USDT-260626")
+    assert is_dated_future("BTC/USD:BTC-260925")
+    assert not is_dated_future("BTC/USDT:USDT")
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(
+        engine,
+        tables=[CryptoInstrument.__table__, StockInstrument.__table__, FuturesInstrument.__table__],
+    )
+    with engine.begin() as connection:
+        connection.execute(
+            text(
+                "CREATE TABLE crypto_symbols (id INTEGER PRIMARY KEY, symbol TEXT, base TEXT, "
+                "quote TEXT, exchange TEXT, active BOOLEAN, is_deleted BOOLEAN, precision TEXT, "
+                "limits TEXT, type TEXT, created_at DATETIME, updated_at DATETIME)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO crypto_symbols(symbol, base, quote, exchange, active, is_deleted, type) VALUES "
+                "('BTC/USDT:USDT', 'BTC', 'USDT', 'binance', 1, 0, 'swap'),"
+                "('BTC/USDT:USDT-260626', 'BTC', 'USDT', 'binance', 0, 1, 'future'),"
+                "('BTC/USDT:USDT-260925', 'BTC', 'USDT', 'binance', 0, 1, 'future')"
+            )
+        )
+
+    with engine.begin() as connection:
+        result = migrate_legacy_crypto(connection)
+        ids = connection.execute(text("SELECT instrument_id FROM crypto_instruments")).scalars().all()
+
+    assert result["inserted"] == 1
+    assert result["skipped_dated"] == 2
+    assert ids == ["BTCUSDT-PERP.BINANCE"]
