@@ -62,8 +62,11 @@
 - 后端定向回归 1367 passed（collector / quality / utils / backtest / factor / worker / jobs）。
 
 > deriv / 归档（`fundingRate` / `openInterest` / `aggTrades` 等）仍是
-> `{kind}/{market}/...` 无 Venue 布局，`DataCollector.collect` 尚未收 Venue，
-> 留到下一段，不在 2a 里半改。
+> `{kind}/{market}/...` 无 Venue 布局。**决定不分区**：这两类只有 Binance 适配器
+> （`fapi`/`dapi` + Binance Vision），写入方唯一就不会跨 Venue 覆盖；
+> 接口层已限制非 K 线类型只收 BINANCE（422 `data_type_venue_not_supported`）。
+> 等 OKX 衍生适配器接上再做「分区 + 读者双读」，那时才动
+> `DerivCollector` / `ArchiveCollector` / `base_adapter` / `archive_service`。
 
 ## 阶段 2b：接口与前端身份（契约改动）
 

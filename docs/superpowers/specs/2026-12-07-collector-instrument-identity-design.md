@@ -268,10 +268,15 @@ DB_FILE=$PWD/data/quantcell_sqlite.db python -m collector.scripts.migrate_collec
    无法区分 USDT 本位（um）与币本位（cm）；`fundingRate` / `openInterest`
    保留可选 `settle`（um/cm，缺省 um），仅对衍生类型生效，其它类型传了直接 422。
    根治要给 crypto instrument 补 `settle` 元数据，不在本阶段。
-4. **衍生/归档仍是无 Venue 的旧布局**：`aggTrades` / `trades` / `bookDepth` /
-   `bookTicker` / `fundingRate` / `openInterest` 一个任务只能含**一个 Venue**，
-   多 Venue 直接 422 `multi_venue_deriv_not_supported`（否则会落到同一目录互相覆盖）。
-   K 线不受限。
+4. **衍生/归档不做 Venue 分区，只放行 BINANCE**：`DerivCollector` 走
+   `fapi`/`dapi`、`ArchiveCollector` 走 Binance Vision，当前只有 Binance 适配器。
+   非 K 线数据类型选到其它 Venue 直接 422 `data_type_venue_not_supported`
+   ——否则会拿 OKX 的符号去请求 Binance，建一个必失败的任务。
+   因为写入方只剩 Binance，旧布局 `{kind}/{market}/{symbol}`、`{market}/{kind}/{symbol}`
+   不存在跨 Venue 覆盖问题，**不需要分区**，也不需要读者改造。
+   等 OKX 衍生适配器接上后再一起做「Venue 分区 + 读者双读」，那时才动
+   `DerivCollector` / `ArchiveCollector` / `base_adapter` / `archive_service`。
+   K 线不受此限。
 5. **数据池仍存 raw，且不迁存储**（2026-12-08 决定）：池子成员是「用户收藏的标的」，
    不是执行身份；改为在 `GET /data-pools/collection/symbols` 带 `exchange/type` 时
    按标的目录过滤成员，保证前端映射出的 ID 一定存在。不指定市场时原样透传。
