@@ -251,3 +251,29 @@ DB_FILE=$PWD/data/quantcell_sqlite.db python -m collector.scripts.migrate_collec
 4. 部署后端（markets collection + 新 schema + storage_paths）。
 5. 部署前端（CollectionPane）。
 6. 抽查 crypto 单 Venue、跨 Venue、stock 各一条采集任务与归档浏览。
+
+## 12. 实施差异（2a/2b 落地时确认）
+
+按「先存储、后接口」拆成两段落地，与本文原顺序不同；下列是实施中对设计的修正，
+后续改这块前先看：
+
+1. **Parquet 存量文件不迁移**（用户 2026-12-07 决定）：新写入只落
+   `crypto/{VENUE}/…`，旧 `crypto/{spot|future}/klines/…` 永久只读兼容；
+   因此不需要 manifest 回填脚本，`is_legacy_*` 判定保留给归档页展示。
+2. **`task_details` 不加 `instrument_id` 列**：任务明细的 `symbol` 列本就按
+   调用方传入的 `current` 落库，现在传的就是 `instrument_id`，唯一约束
+   `(task_id, symbol, interval)` 天然区分同 raw 不同 Venue；旧行仍是 raw。
+   列名保留（重命名要重建表，收益为零），读侧按「含 `.` = 完整 ID」区分。
+3. **`settle` 是新增的请求字段**：`instrument_id` 只能区分 spot/swap，
+   无法区分 USDT 本位（um）与币本位（cm）；`fundingRate` / `openInterest`
+   保留可选 `settle`（um/cm，缺省 um），仅对衍生类型生效，其它类型传了直接 422。
+   根治要给 crypto instrument 补 `settle` 元数据，不在本阶段。
+4. **衍生/归档仍是无 Venue 的旧布局**：`aggTrades` / `trades` / `bookDepth` /
+   `bookTicker` / `fundingRate` / `openInterest` 一个任务只能含**一个 Venue**，
+   多 Venue 直接 422 `multi_venue_deriv_not_supported`（否则会落到同一目录互相覆盖）。
+   K 线不受限。
+5. **数据池仍存 raw**（Task 10 未做）：池子成员映射到当前表单选中的 Venue，
+   若该标的在目标 Venue 不存在，提交时由解析器返回 422 `instrument_not_found`
+   （不会静默下载别人的数据）。彻底修法是池子存 `instrument_id`。
+6. **`/data/download` 的 `asset_class` 由标的目录反解**，请求里不再出现该字段；
+   同一任务混资产类别 422 `mixed_asset_class`。

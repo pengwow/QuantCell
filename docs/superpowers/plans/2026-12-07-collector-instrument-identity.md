@@ -52,12 +52,9 @@
   读取新路径优先，legacy 标记只读；
 - `GET /archive/symbols` 返回 `{instrument_id, venue, legacy}`。
 
-### Task 6: 存量文件回填（未做）
+### Task 6: 存量文件回填 —— 取消（用户决定不迁移）
 
-- 新建 `backend/collector/scripts/migrate_parquet_venue.py`；
-- 用 manifest（instrument_id → venue）回填；无法判定 Venue 的文件隔离为 legacy，
-  不猜、不覆盖、不删除；
-- dry-run / apply / 幂等 / unresolved 统计 + 临时目录演练。
+- 取消：存量文件永久只读兼容，新写入才按 Venue 分区；不写回填脚本。
 
 ### Task 7: 文档与回归 ✅
 
@@ -72,34 +69,34 @@
 
 目标：采集请求、任务明细、数据池、采集页全部用 `instrument_id`；旧字段 422。
 
-### Task 8: 请求契约与解析器
+### Task 8: 请求契约与解析器 ✅
 
 - `DownloadCryptoRequest` 改为 `instrument_ids` 唯一身份，`extra="forbid"`；
 - 新增 `collector/services/instrument_resolver.py`：ID → 资产类别/Venue/class/raw，
   校验存在、active、同资产类别、`ensure_supported("collection", ...)`；
 - `/data/download` 与 `/data/download/crypto` 用新契约；stock 分支直接收 ID；
-- 任务参数写 `instrument_ids / venues / asset_class / data_type`，不再写 `exchange`。
+- 任务参数写 `instrument_ids / symbols（展示）/ venues / markets / asset_class /
+  data_type`，不再写 `exchange / candle_type / market`；
+- 衍生数据类型保留可选 `settle`（ID 无法区分 um/cm），并限制单 Venue。
 
-### Task 9: 任务明细模型
+### Task 9: 任务明细模型 ✅（简化：不加列）
 
-- `task_details` 增加 `instrument_id`（nullable，新任务必填），复用
-  `db/migrations.py` 的 ADD COLUMN 机制；
-- 唯一约束改为 `(task_id, instrument_id, interval)`，保留 `symbol` 列；
-- 进度聚合与列表/详情返回 `instrument_ids / symbols / venues`。
+- 不加列：进度回调的 `current` 直接传 `instrument_id`，明细 `symbol` 列即身份，
+  唯一约束 `(task_id, symbol, interval)` 天然区分同 raw 不同 Venue；旧行仍是 raw。
 
-### Task 10: 数据池身份
+### Task 10: 数据池身份（未做，已知缺口）
 
 - `data_pools` 增加 `migration_status / migration_error`；
 - `DataPoolAsset.asset_id` 存 ID；成员 API 只接受 `instrument_ids`；
 - `GET /data-pools/collection/symbols` 返回 `instrument_ids`，旧字段保留一个版本。
 
-### Task 11: 前端采集页
+### Task 11: 前端采集页 ✅
 
 - `CollectionPane` 用 `MarketSelectionFields(feature="collection")` + `InstrumentSelect`；
 - 提交 `instrument_ids`；任务表/详情读新字段，旧任务回退 raw；
-- 数据池管理接口切 ID。
+- `StockCollectionPane` 直接提交完整 ID；数据池管理接口切 ID 未做（见 Task 10）。
 
-### Task 12: 文档与全量验证
+### Task 12: 文档与全量验证 ✅
 
 - 更新 `docs/testing/pages/data-management.md`；
 - 迁移演练记录；
