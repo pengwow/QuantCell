@@ -8,7 +8,7 @@
 |---|---|---|
 | `raw_symbol` / 协议 `symbol` | `BTCUSDT`、`600000`、`IF2512` | 交易所、数据源或柜台原生代码；只在采集、适配器、REST/WS、原始回报和下单边界使用 |
 | `instrument_id` | `BTCUSDT.BINANCE`、`BTCUSDT-PERP.BINANCE`、`600000.XSHG`、`IF2512.CFFEX` | 跨模块唯一身份；用于策略 Context、回测、worker、订单/成交/持仓、参数覆盖、资金费、报告和前端筛选 |
-| `Instrument` | spot(base/quote)、swap(base/quote/settle/contract_size)，未来 equity/future | 合约规格与能力元数据；包括资产类别、到期日、乘数、tick/lot、币种、保证金、交易时段等 |
+| `Instrument` | spot(base/quote)、swap(base/quote/settle/contract_size)、equity(symbol/currency/lot/t_plus_one)；未来 future/option | 合约规格与能力元数据；包括资产类别、到期日、乘数、tick/lot、币种、保证金、交易时段等。当前 equity 仅用于沪深主板日线回测 |
 
 `InstrumentId` 是 `Symbol + Venue`，不是 `Instrument`。字符串按**最后一个 `.`** 分隔：`BRK.B.XNYS` 的 symbol 是 `BRK.B`，venue 是 `XNYS`。解析器不推断中间点的业务含义，具体市场适配器负责拒绝无意义的 symbol。
 
@@ -97,8 +97,13 @@ Binance / OKX / 股票 / 期货数据源
 
 - 本地 K 线/采集数据主要按 `raw symbol + interval` 定位，没有 venue 隔离。同一 raw code 同时映射到不同 venue 时，`raw_instrument_map` 和回测启动期会明确拒绝；前端也要求一次回测使用单一 venue。要支持多场所同代码，必须先给数据源增加 venue 维度。
 - axon 的结构化 `Instrument` 仍是撮合、保证金和持仓的内部键。`InstrumentRegistry` 会拒绝同一 `Instrument` 规格对应多个完整 ID，避免跨 venue 持仓/价格串号；要支持真正的跨 venue 同规格交易，需要先把撮合器内部键迁移为 `InstrumentId`，而不只是改 Python 请求字段。
+- 签名 REST 的成交/持仓回报仍只有交易所 raw `symbol`，没有独立 venue 字段。`LiveTradeSync` 构造时通过 `raw_instrument_map` 检测歧义：同一 raw 映射到多个完整 ID（包括 `BTCUSDT.BINANCE` 与 `BTCUSDT-PERP.BINANCE`）会直接拒绝启动，不再由字典覆盖静默选择。该保护只覆盖当前“单 worker、单 Binance 账户、raw 可唯一映射”的边界；Rust `PositionUpdate` 同样不含 venue，不能据此宣称已支持跨 venue 同 raw 的实时事件归属。下一阶段应在 exchange session/account 事件信封中携带 venue，并把 venue 作为持仓/成交同步键。
 
-## 7. 不采用的做法
+## 7. 下一阶段设计
+
+股票、到期期货、合约规格版本、行情 venue 隔离、公司行为/交割、乘数账务和多币种结算的详细方案见 [multi-market-instruments.md](./multi-market-instruments.md)。该文档是实施设计，不代表这些市场已经接入。
+
+## 8. 不采用的做法
 
 - 不全仓把 `symbol` 替换为 `instrument`：这会把交易所协议字段改坏，也会让字符串 ID 与结构化 Instrument 混淆。
 - 不把 venue 硬编码为 BINANCE：OKX、传统交易所和多场所共存都要求显式来源。

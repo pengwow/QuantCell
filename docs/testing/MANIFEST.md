@@ -22,7 +22,7 @@
 | `/data-management` `/data-management/market-replay` | 数据管理 | `pages/data-management.md` | ✅ | L1+L2 | token 注入 |
 | `/setting` `/setting/account` `/setting/general` `/setting/env` `/setting/exchange` `/setting/exchange-account` `/setting/notifications` `/setting/model` `/setting/agentTokens` `/setting/info` `/setting/plugins` `/setting/desktop-backend` | 设置页群（11 子页；exchange-account 为账户总览设计 Demo，mock 数据） | `pages/settings.md` | ✅ | L1+L2 | token 注入；AI 提供商配置是全站 L2 的种子 |
 | `/agent` | 智能体工作台（`?tab=` 八视图） | `pages/agent.md` | ✅ | L1+L2 | token 注入；真实 LLM 任务按需 |
-| 插件注册的动态路由（`pluginRegistry`） | 插件页 | 按插件单独补 | ⏳ | 按需 | 安装对应插件 |
+| 插件注册的动态路由（`pluginRegistry`） | 插件动态菜单/页面、加载失败与卸载清理 | `pages/settings.md`（P1-P5） | ✅ | L1 + 条件式 L2 | 默认无启用插件；P4-P5 仅用自建测试插件，不启用来源不明的第三方代码 |
 | `POST /api/v1/strategies/preview`（后端 API，无独立前端页） | 价格计划预览 | `pages/strategy-worker.md`（W32-W34；另见 chart C14 / backtest B34。编辑器 tab 已于 2026-11-27 移除） | ✅ | L1 | token 注入；需实现 price_plan 协议的策略 |
 | `GET /api/v1/marketdata/price`（后端 API，无独立前端页） | 实时参考价：价格计划自动预览取价通道（binance 公共 ticker 回源，30s 只缓存成功结果） | `pages/strategy-worker.md`（W32/W34） | ✅ | L1 | 仅实时数据无降级（502 如实暴露）；未支持交易所/市场类型 400 |
 | `GET /api/v1/marketdata/klines`（后端 API，无独立前端页） | 真实K线：价格计划预览回源（binance 公共 REST，spot/margin → api / futures → fapi；interval 白名单，limit 1-500 缺省 120；无缓存） | `pages/strategy-worker.md`（W32/W34/W35/W37） | ✅ | L1 | 回源失败 502 不降级；周期非法 422；未支持交易所/市场类型 400 |

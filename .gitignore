@@ -99,11 +99,12 @@ docs/*
 !docs/theme.md
 # 智能体工作台功能文档（docs/testing/pages/agent.md 雷区引用）
 !docs/agent_workbench.md
-# 策略标的架构契约：仅放行这一份文件，architecture 下其余文档仍按 docs/* 忽略
+# 标的身份与多市场架构契约：仅放行明确列出的文件，其余文档仍按 docs/* 忽略
 !docs/architecture/
 docs/architecture/*
 !docs/architecture/strategy-instrument.md
 !docs/architecture/instrument-identity.md
+!docs/architecture/multi-market-instruments.md
 # 前端设计规范 + 像素基准 demo（check-spec.mjs 守护一致性）必须入库
 !docs/design-spec.md
 !docs/design/
