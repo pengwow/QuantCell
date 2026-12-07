@@ -115,10 +115,11 @@ def test_deploy_spec_creates_rl_strategy_and_postable_worker_body(tmp_path, clea
     assert worker["strategy_name"] == strategy["name"]
     assert worker["strategy_file_name"] is None
     assert worker["trading_config"] == {
-        "exchange": "binance",
+        "asset_class": "crypto",
+        "venue": "BINANCE",
+        "instrument_class": "swap",
         "instruments_config": {"type": "instruments", "instrument_ids": []},
         "interval": "1h",
-        "market_type": "futures",
         "trading_mode": "paper",
     }
     assert worker["config"] == {"initial_capital": 100_000.0}

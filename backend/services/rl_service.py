@@ -1437,15 +1437,17 @@ class RLService:
             "strategy_id": strategy_id,
             "strategy_name": strategy_name,
             "strategy_file_name": None,
-            # RL paper v1 边界（strategy_manager.start_rl_paper）：binance + 永续 + 这些周期
+            # RL paper v1 边界（strategy_manager.start_rl_paper）：BINANCE 永续 + 这些周期。
+            # 市场身份走 asset_class/venue/instrument_class，不再发 exchange/market_type。
             "trading_config": {
-                "exchange": "binance",
+                "asset_class": "crypto",
+                "venue": "BINANCE",
+                "instrument_class": "swap",
                 "instruments_config": {
                     "type": "instruments",
                     "instrument_ids": [instrument_id_norm] if instrument_id_norm else [],
                 },
                 "interval": "1h",
-                "market_type": "futures",
                 "trading_mode": "paper",
             },
             "config": {"initial_capital": initial_capital},
