@@ -199,15 +199,26 @@ def get_meta(
     market: str = Path(..., description="市场"),
     symbol: str = Path(..., description="交易对"),
     interval: str | None = Query(None, description="K 线类周期（kline 缺省取该标的第一个可用周期）"),
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：crypto 已接入；stock / futures 归档根未接，返回 supported=false + meta=null",
+        pattern="^(crypto|stock|futures)$",
+    ),
 ) -> dict:
-    """读取 _meta.json; 不存在时 meta=null（kline 按本地 parquet 现算）。"""
+    """读取 _meta.json; 不存在时 meta=null（kline 按本地 parquet 现算）。
+
+    股票 / 期货的归档根还没接：返回 `supported=false` + `meta=null`，
+    与「归档里确实没有这个标的」（`supported=true` + `meta=null`）区分开。
+    """
+    if asset_class != "crypto":
+        return {"success": True, "supported": False, "asset_class": asset_class, "meta": None}
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
-        return {"success": True, "meta": kline_browse_service.get_meta(market_e.value, symbol, interval)}
+        return {"success": True, "supported": True, "meta": kline_browse_service.get_meta(market_e.value, symbol, interval)}
     kind_e, market_e = _parse_kind_market(kind, market)
     svc = _get_service()
     meta = svc.get_meta(kind_e, market_e, symbol)
-    return {"success": True, "meta": meta}
+    return {"success": True, "supported": True, "meta": meta}
 
 
 # =================== 5b) GET /symbol-coverage ===================

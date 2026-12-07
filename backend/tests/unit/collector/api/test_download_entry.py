@@ -14,7 +14,7 @@ def _request(asset_class: str, **overrides) -> DownloadCryptoRequest:
     return DownloadCryptoRequest(**payload)
 
 
-def test_stock_and_futures_return_501_not_a_fake_task(monkeypatch):
+def test_futures_returns_501_not_a_fake_task(monkeypatch):
     called = {"crypto": 0}
 
     def _boom(*_args, **_kwargs):
@@ -23,11 +23,10 @@ def test_stock_and_futures_return_501_not_a_fake_task(monkeypatch):
 
     monkeypatch.setattr(data_api, "download_crypto", _boom)
 
-    for asset in ("stock", "futures"):
-        with pytest.raises(HTTPException) as exc:
-            data_api.download_data(_request(asset), BackgroundTasks())
-        assert exc.value.status_code == 501
-        assert exc.value.detail == f"adapter_not_ready: {asset}"
+    with pytest.raises(HTTPException) as exc:
+        data_api.download_data(_request("futures"), BackgroundTasks())
+    assert exc.value.status_code == 501
+    assert exc.value.detail == "adapter_not_ready: futures"
     assert called["crypto"] == 0
 
 

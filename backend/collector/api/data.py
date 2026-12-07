@@ -532,6 +532,36 @@ def download_data(request: DownloadCryptoRequest, background_tasks: BackgroundTa
 
     保留旧端点 `/download/crypto` 供存量调用方，新调用方走这里。
     """
+    if request.asset_class == "stock":
+        from collector.services.stock_collection import (
+            StockAdapterNotReady,
+            create_stock_collection_task,
+            run_stock_daily_collection,
+            validate_stock_request,
+        )
+
+        try:
+            validate_stock_request(data_type=request.data_type, intervals=request.interval)
+        except StockAdapterNotReady as exc:
+            # 能力没接就明说，不建一个「成功但没数据」的任务
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not request.start or not request.end:
+            raise HTTPException(status_code=400, detail="股票日线采集必须提供 start / end（YYYY-MM-DD）")
+
+        task_id = create_stock_collection_task(
+            symbols=request.symbols,
+            start=request.start,
+            end=request.end,
+        )
+        background_tasks.add_task(
+            run_stock_daily_collection, task_id, request.symbols, request.start, request.end
+        )
+        return ApiResponse(
+            code=0,
+            message="股票日线采集任务已创建",
+            data={"task_id": task_id, "asset_class": "stock"},
+        )
+
     if request.asset_class != "crypto":
         raise HTTPException(
             status_code=501,

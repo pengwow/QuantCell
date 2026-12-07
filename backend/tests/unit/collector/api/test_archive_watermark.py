@@ -32,3 +32,14 @@ def test_crypto_still_returns_real_watermark(monkeypatch):
     assert payload["asset_class"] == "crypto"
     assert payload["total_bytes"] == 2048
     assert payload["watermarks"][0]["kind"] == "kline"
+
+
+def test_archive_meta_reports_unsupported_for_stock_and_futures(monkeypatch):
+    """归档 meta：股票 / 期货返回 supported=false + meta=null，别和「没有该标的」混。"""
+    from collector.api.archive import get_meta
+
+    for asset in ("stock", "futures"):
+        payload = get_meta(kind="kline", market="XSHG", symbol="600519.XSHG", interval="1d", asset_class=asset)
+        assert payload["supported"] is False
+        assert payload["meta"] is None
+        assert payload["asset_class"] == asset
