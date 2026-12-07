@@ -198,7 +198,7 @@ export default function MarketSelectionFields({
       emit({ assetClass: nextAsset, venue: nextVenue, instrumentClass: nextClass }, 'catalog');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, feature, assetField, venueField, classField, venueFilter, autoFill]);
+  }, [catalog, feature, assetField, venueField, classField, venueFilter, autoFill, assetClass]);
 
   const handleAssetClassChange = (next: AssetClass) => {
     if (!catalog) return;
@@ -318,95 +318,86 @@ export default function MarketSelectionFields({
 
   return (
     <div className="qc-market-fields">
-      <Form.Item label={t('market_asset_class')} required>
+      <Form.Item
+        name={assetField}
+        label={t('market_asset_class')}
+        required
+        rules={[{ required: true, message: t('market_asset_class_required') }]}
+      >
         {assetClassVariant === 'cards' ? (
-          <Form.Item name={assetField} noStyle rules={[{ required: true, message: t('market_asset_class_required') }]}>
-            <AssetClassCards
-              choices={choices}
-              disabled={disabled}
-              labelFor={(choice) => labelFor.asset(choice.key, choice.label)}
-              reasonFor={(choice) => labelFor.reason(choice.reason)}
-              onChange={handleAssetClassChange}
-            />
-          </Form.Item>
+          <AssetClassCards
+            choices={choices}
+            disabled={disabled}
+            labelFor={(choice) => labelFor.asset(choice.key, choice.label)}
+            reasonFor={(choice) => labelFor.reason(choice.reason)}
+            onChange={handleAssetClassChange}
+          />
         ) : (
-          <Form.Item
-            name={assetField}
-            noStyle
-            rules={[{ required: true, message: t('market_asset_class_required') }]}
-          >
-            <Select
-              placeholder={t('market_asset_class_placeholder')}
-              disabled={disabled}
-              options={choices.map((choice) => ({
-                value: choice.key,
-                label: labelFor.asset(choice.key, choice.label),
-                disabled: choice.disabled,
-                title: choice.disabled ? labelFor.reason(choice.reason) : undefined,
-              }))}
-              onChange={handleAssetClassChange}
-            />
-          </Form.Item>
+          <Select
+            placeholder={t('market_asset_class_placeholder')}
+            disabled={disabled}
+            options={choices.map((choice) => ({
+              value: choice.key,
+              label: labelFor.asset(choice.key, choice.label),
+              disabled: choice.disabled,
+              title: choice.disabled ? labelFor.reason(choice.reason) : undefined,
+            }))}
+            onChange={handleAssetClassChange}
+          />
         )}
       </Form.Item>
 
       <Form.Item
+        name={venueField}
         label={t('market_venue')}
-        required={!assetChoice?.disabled}
-        validateStatus={groupError && assetClass && !venue ? 'error' : undefined}
+        required
+        rules={[{ required: true, message: t('market_venue_required') }]}
       >
-        <Form.Item
-          name={venueField}
-          noStyle
-          rules={[{ required: true, message: t('market_venue_required') }]}
-        >
-          <Select
-            placeholder={t('market_venue_placeholder')}
-            disabled={fieldsDisabled || Boolean(assetChoice?.disabled)}
-            options={venueOptions.map((option) => ({
-              value: option.key,
-              label: option.label,
-              disabled: option.disabled,
-              title: option.reason,
-            }))}
-            onChange={handleVenueChange}
-            allowClear
-          />
-        </Form.Item>
+        <Select
+          placeholder={t('market_venue_placeholder')}
+          disabled={fieldsDisabled || Boolean(assetChoice?.disabled)}
+          options={venueOptions.map((option) => ({
+            value: option.key,
+            label: option.label,
+            disabled: option.disabled,
+            title: option.reason,
+          }))}
+          onChange={handleVenueChange}
+          allowClear
+        />
       </Form.Item>
 
       {classVisible && (
-        <Form.Item label={t('market_instrument_class')} required>
-          <Form.Item
-            name={classField}
-            noStyle
-            rules={[{ required: true, message: t('market_instrument_class_required') }]}
-          >
-            {assetClassVariant === 'cards' ? (
-              <Segmented
-                disabled={fieldsDisabled || !assetClass || !venue}
-                options={classOptions.map((option) => ({
-                  value: option.key,
-                  label: option.label,
-                  disabled: option.disabled,
-                }))}
-                onChange={(value) => handleClassChange(value as InstrumentClass)}
-              />
-            ) : (
-              <Select
-                placeholder={t('market_instrument_class_placeholder')}
-                disabled={fieldsDisabled || !assetClass || !venue}
-                options={classOptions.map((option) => ({
-                  value: option.key,
-                  label: option.label,
-                  disabled: option.disabled,
-                  title: option.reason,
-                }))}
-                onChange={handleClassChange}
-                allowClear
-              />
-            )}
-          </Form.Item>
+        <Form.Item
+          name={classField}
+          label={t('market_instrument_class')}
+          required
+          rules={[{ required: true, message: t('market_instrument_class_required') }]}
+        >
+          {assetClassVariant === 'cards' ? (
+            <Segmented
+              disabled={fieldsDisabled || !assetClass || !venue}
+              options={classOptions.map((option) => ({
+                value: option.key,
+                label: option.label,
+                disabled: option.disabled,
+              }))}
+              onChange={(value) => handleClassChange(value as InstrumentClass)}
+            />
+          ) : (
+            <Select
+              placeholder={t('market_instrument_class_placeholder')}
+              disabled={fieldsDisabled || !assetClass || !venue}
+              options={classOptions.map((option) => ({
+                value: option.key,
+                label: option.label,
+                disabled: option.disabled,
+                title: option.reason,
+              }))}
+              onChange={handleClassChange}
+              allowClear
+            />
+          )}
         </Form.Item>
       )}
 

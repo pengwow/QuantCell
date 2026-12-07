@@ -50,6 +50,8 @@ import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides
 import InstrumentSelect from '@/components/InstrumentSelect';
 import MarketSelectionFields from '@/market/MarketSelectionFields';
 import type { MarketSelection } from '@/market/types';
+import { isSelectionReady } from '@/market/selection';
+import { fetchMarketCatalog } from '@/market/catalog';
 import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
@@ -244,7 +246,14 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       const values = await form.validateFields();
       setLoading(true);
 
-      if (!values.asset_class || !values.venue || !values.instrument_class) {
+      const catalog = await fetchMarketCatalog();
+      if (
+        !isSelectionReady(catalog, 'worker', {
+          assetClass: values.asset_class,
+          venue: values.venue,
+          instrumentClass: values.instrument_class,
+        })
+      ) {
         message.error(t('market_not_ready'));
         return;
       }

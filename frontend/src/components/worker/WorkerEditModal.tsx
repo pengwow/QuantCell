@@ -48,6 +48,8 @@ import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides
 import InstrumentSelect from '@/components/InstrumentSelect';
 import MarketSelectionFields from '@/market/MarketSelectionFields';
 import type { MarketSelection } from '@/market/types';
+import { isSelectionReady } from '@/market/selection';
+import { fetchMarketCatalog } from '@/market/catalog';
 import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
@@ -529,7 +531,14 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       setLoading(true);
 
       // 自选组已展开为完整 instrument_id；旧 raw symbol 不会在本地补 venue。
-      if (!values.asset_class || !values.venue || !values.instrument_class) {
+      const catalog = await fetchMarketCatalog();
+      if (
+        !isSelectionReady(catalog, 'worker', {
+          assetClass: values.asset_class,
+          venue: values.venue,
+          instrumentClass: values.instrument_class,
+        })
+      ) {
         message.error(t('market_not_ready'));
         return;
       }

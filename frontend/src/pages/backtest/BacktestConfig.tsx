@@ -56,6 +56,7 @@ import {
   isSelectionReady,
 } from '@/market/selection';
 import { useMarketCatalog } from '@/market/useMarketCatalog';
+import { fetchMarketCatalog } from '@/market/catalog';
 import type { MarketSelection } from '@/market/types';
 import InstrumentParamOverrides from '../../components/strategyParams/InstrumentParamOverrides';
 import {
@@ -1143,13 +1144,10 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         venue: values.venue,
         instrumentClass: values.instrumentClass,
       };
-      if (!catalog) {
-        message.error(t('market_load_failed'));
-        setLoading(false);
-        return;
-      }
-      if (!isSelectionReady(catalog, 'backtest', selection)) {
-        message.error(marketReason(getSelectionDisabledReason(catalog, 'backtest', selection)));
+      // 目录失败后用户可能在字段组里重试成功；提交时取一次缓存，不依赖首次 hook 结果。
+      const submitCatalog = catalog ?? (await fetchMarketCatalog());
+      if (!isSelectionReady(submitCatalog, 'backtest', selection)) {
+        message.error(marketReason(getSelectionDisabledReason(submitCatalog, 'backtest', selection)));
         setLoading(false);
         return;
       }
