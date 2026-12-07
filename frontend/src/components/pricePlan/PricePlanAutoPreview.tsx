@@ -10,12 +10,13 @@ import PricePlanKlineChart from './PricePlanKlineChart';
 import { usePricePlan } from '../../hooks/usePricePlan';
 import { useSymbolPrice } from '../../hooks/useSymbolPrice';
 import { instrumentIdToRawSymbol, type InstrumentId } from '@/utils/instrumentId';
+import type { InstrumentClass } from '@/market/types';
 
 interface PricePlanAutoPreviewProps {
   strategyName: string;
   instrumentIds: InstrumentId[];
-  exchange: string | null | undefined;
-  marketType: string | null | undefined;
+  venue: string | null | undefined;
+  instrumentClass: InstrumentClass | null | undefined;
   params?: Record<string, unknown>;
   paramsByInstrument?: Record<InstrumentId, Record<string, unknown>>;
 }
@@ -23,8 +24,8 @@ interface PricePlanAutoPreviewProps {
 const PricePlanAutoPreview: React.FC<PricePlanAutoPreviewProps> = ({
   strategyName,
   instrumentIds,
-  exchange,
-  marketType,
+  venue,
+  instrumentClass,
   params,
   paramsByInstrument,
 }) => {
@@ -35,6 +36,9 @@ const PricePlanAutoPreview: React.FC<PricePlanAutoPreviewProps> = ({
     : (instrumentIds[0] ?? null);
 
   // 行情端点仍是 raw symbol；venue 由当前完整身份显式提供。
+  // 行情接口沿用旧口径：exchange 小写、market_type=futures 表示永续。
+  const exchange = venue ? venue.toLowerCase() : undefined;
+  const marketType = instrumentClass === 'swap' ? 'futures' : instrumentClass === 'spot' ? 'spot' : undefined;
   const rawSymbol = current ? instrumentIdToRawSymbol(current) : null;
   const {
     data: price,

@@ -290,8 +290,8 @@ const Worker = () => {
           <StartPlanConfirm
             strategyName={name as string}
             instrumentIds={instrumentIds}
-            exchange={worker.trading_config?.exchange ?? null}
-            marketType={worker.trading_config?.market_type ?? null}
+            venue={worker.trading_config?.venue ?? null}
+            instrumentClass={worker.trading_config?.instrument_class ?? null}
             params={workerParams}
             paramsByInstrument={
               (worker.config?.strategy_params_by_instrument ?? {}) as Record<string, Record<string, unknown>>
@@ -880,7 +880,7 @@ const Worker = () => {
                     {workerKind(worker) && renderTypeChip(worker)}
                     {renderStatusChip(worker.status)}
                   </Space>
-                  {infoRow(t('exchange'), <span className="qc-mono" style={{ fontSize: 12 }}>{worker.trading_config?.exchange || '—'}</span>)}
+                  {infoRow(t('exchange'), <span className="qc-mono" style={{ fontSize: 12 }}>{worker.trading_config?.venue || '—'}</span>)}
                   {infoRow(t('timeframe'), <span className="qc-mono" style={{ fontSize: 12 }}>{worker.trading_config?.interval || '—'}</span>)}
                   {infoRow(
                     t('total_profit'),
@@ -1061,11 +1061,14 @@ const Worker = () => {
     if (typeof cfg.max_position_size === 'number') {
       configRows.push(kv(t('max_position_size'), String(cfg.max_position_size)));
     }
-    const marketType = worker.trading_config?.market_type;
-    if (marketType) {
-      const marketLabel =
-        marketType === 'futures' ? t('futures') : marketType === 'spot' ? t('spot') : marketType;
-      configRows.push(kv(t('market_type'), marketLabel, marketLabel === marketType));
+    const instrumentClass = worker.trading_config?.instrument_class;
+    if (instrumentClass) {
+      const classLabel =
+        instrumentClass === 'swap' ? t('futures')
+          : instrumentClass === 'spot' ? t('spot')
+            : instrumentClass === 'equity' ? t('backtest_contract_equity')
+              : instrumentClass;
+      configRows.push(kv(t('market_instrument_class'), classLabel));
     }
 
     return (
@@ -1109,7 +1112,7 @@ const Worker = () => {
             ? kv(`${t('bt_col_kind')} · ${t('trading_mode')}`, [kindLabel, modeLabel].filter(Boolean).join(' · '), false)
             : null}
           {worker.strategy_info?.name ? kv(t('strategy_name'), worker.strategy_info.name) : null}
-          {kv(t('exchange'), worker.trading_config?.exchange || '—')}
+          {kv(t('exchange'), worker.trading_config?.venue || '—')}
           {kv(t('interval'), worker.trading_config?.interval || '—')}
           {kv(t('worker_runtime'), formatWorkerRuntime(worker))}
           {worker.started_at ? kv(t('worker_started_at'), formatTimestamp(worker.started_at)) : null}
@@ -1255,7 +1258,7 @@ const Worker = () => {
             // 次级行：策略名 · 交易所 · 周期（真实字段拼装，缺项省略；单行省略 + title 看全文）
             const secondary = [
               worker.strategy_info?.name,
-              worker.trading_config?.exchange,
+              worker.trading_config?.venue,
               worker.trading_config?.interval,
             ]
               .filter(Boolean)

@@ -33,6 +33,8 @@ export interface MarketSelectionFieldsProps {
   showInstrumentClass?: 'auto' | boolean;
   venueFilter?: (venue: string) => boolean;
   disabled?: boolean;
+  /** 关掉目录到达后的资产类别兜底（Worker unresolved 迁移要求用户显式重选）。 */
+  autoFill?: boolean;
   onSelectionChange?: (
     selection: Partial<MarketSelection>,
     reason: 'user' | 'catalog',
@@ -89,6 +91,7 @@ export default function MarketSelectionFields({
   showInstrumentClass = 'auto',
   venueFilter,
   disabled,
+  autoFill = true,
   onSelectionChange,
   children,
 }: MarketSelectionFieldsProps) {
@@ -131,7 +134,7 @@ export default function MarketSelectionFields({
 
   // 目录到手后补齐缺省值：只填空，不覆盖已加载草稿；disabled 的当前值原样保留。
   useEffect(() => {
-    if (!catalog) return;
+    if (!catalog || !autoFill) return;
     const choices = getAssetClassChoices(catalog, feature);
     const currentAsset = form.getFieldValue(assetField) as AssetClass | undefined;
     const currentVenue = form.getFieldValue(venueField) as string | undefined;
@@ -195,7 +198,7 @@ export default function MarketSelectionFields({
       emit({ assetClass: nextAsset, venue: nextVenue, instrumentClass: nextClass }, 'catalog');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, feature, assetField, venueField, classField, venueFilter]);
+  }, [catalog, feature, assetField, venueField, classField, venueFilter, autoFill]);
 
   const handleAssetClassChange = (next: AssetClass) => {
     if (!catalog) return;
