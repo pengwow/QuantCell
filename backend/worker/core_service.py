@@ -221,20 +221,22 @@ class WorkerCoreService:
         try:
             with self.get_db() as db:
                 # spec §6/2026-11-28：创建表单的参数通道 —— 从顶层 dict 摘出塞进 config：
-                # params → strategy_params（公共）、params_by_symbol → strategy_params_by_symbol（按标的）。
+                # params → strategy_params（公共）、params_by_instrument →
+                # strategy_params_by_instrument（按完整标的 ID）。
                 # 不能留在顶层：WorkerCreate extra="forbid" 会拒收，且易与命令参数混淆。
                 params_override = data.pop("params", None)
-                by_symbol_override = data.pop("params_by_symbol", None)
-                if params_override is not None or by_symbol_override is not None:
+                by_instrument_override = data.pop("params_by_instrument", None)
+                if params_override is not None or by_instrument_override is not None:
                     config = dict(data.get("config") or {})
                     if params_override is not None:
                         config["strategy_params"] = params_override
-                    if by_symbol_override is not None:
+                    if by_instrument_override is not None:
                         # 函数内 import：worker 包与 strategy 包存在循环依赖（见 _persist_worker_price_plan 注释）
-                        from strategy.param_resolver import normalize_symbol_key
+                        from strategy.param_resolver import normalize_instrument_id_key
 
-                        config["strategy_params_by_symbol"] = {
-                            normalize_symbol_key(sym): dict(overrides) for sym, overrides in by_symbol_override.items()
+                        config["strategy_params_by_instrument"] = {
+                            normalize_instrument_id_key(instrument_id): dict(overrides)
+                            for instrument_id, overrides in by_instrument_override.items()
                         }
                     data["config"] = config
                 # crud 层按 WorkerCreate schema 落库；这里把 dict 边界数据转成 schema，
@@ -590,19 +592,14 @@ class WorkerCoreService:
             "stop": self.stop_worker,
             "restart": self.restart_worker,
         }[operation]
-        final_state = WorkerState.RUNNING if operation in ("start", "restart") else WorkerState.STOPPED
-
         for wid in list(batch_result.success_ids):
             try:
+                # start/stop/restart 的 manager 实现已负责 running/stopped/error
+                # 终态。批量层不再在锁外补写，避免旧操作覆盖之后的新一代实例。
                 await asyncio.to_thread(op_fn, wid)
-                await worker_state_manager.transition(wid, final_state.value)
                 logger.info(f"[WorkerCoreService] 批量{operation}: Worker {wid} 执行成功")
             except Exception as e:
                 logger.warning(f"[WorkerCoreService] 批量{operation}: Worker {wid} 执行失败: {e}")
-                try:
-                    await worker_state_manager.transition(wid, "error", error_message=str(e))
-                except Exception:
-                    pass
                 batch_result.success_ids.remove(wid)
                 batch_result.failed_dict[wid] = str(e)
         return batch_result
@@ -753,7 +750,7 @@ class WorkerCoreService:
         Args:
             worker_id: Worker ID
             ref_price: 启动参考价（锚定固化价格计划；None 时计划落 pending）。
-                多标的 worker 可传 {symbol: price}（启动确认弹窗逐标的采集），
+                多标的 worker 可传 {instrument_id: price}（启动确认弹窗逐标的采集），
                 缺价标的传 None 由固化端落 pending
 
         Returns:
@@ -791,7 +788,7 @@ class WorkerCoreService:
         本方法运行在工作线程（asyncio.to_thread / CLI 主线程），必须用
         asyncio.run 起新 loop 驱动 async 的 start_strategy；state 管理器的
         锁已是 threading.Lock（worker_state.py），跨 loop 调用安全。
-        ref_price 标量或 {symbol: price} dict 原样透传（归一化在 strategy_manager）。
+        ref_price 标量或 {instrument_id: price} dict 原样透传（身份校验在 strategy_manager）。
         """
         import asyncio
 
@@ -819,7 +816,12 @@ class WorkerCoreService:
         from .strategy_manager import worker_system
 
         try:
-            asyncio.run(worker_system.stop_strategy(worker_id))
+            stopped = asyncio.run(worker_system.stop_strategy(worker_id))
+            if not stopped:
+                # manager 已保留运行条目并落 error；此时绝不能向上层返回 stopped。
+                raise WorkerOperationException(
+                    "停止", worker_id, message="driver 线程未能在超时内退出，已拒绝收口 driver"
+                )
         except WorkerNotFoundException:
             # DB 有记录但 strategy_manager 无运行时（如 API 重启后从未启动过
             # 的 worker）：对齐 orchestrator 时代对无响应 daemon 的幂等语义，
@@ -838,40 +840,46 @@ class WorkerCoreService:
         logger.info(f"[WorkerCoreService] 异步启动 Worker {worker_id}, ref_price={ref_price}")
         # 不调用 _ensure_initialized()：进程内路径不依赖 trading_system，CLI/API 必须同语义
         try:
-            success = await worker_state_manager.transition(worker_id, "starting")
-            if not success:
-                state = await worker_state_manager.get_state(worker_id)
-                current_status = state.status if state else "unknown"
-                if current_status == "running":
-                    return {
-                        "worker_id": worker_id,
-                        "status": "running",
-                        "message": "Worker 已经处于运行状态",
-                    }
-                if current_status == "starting":
-                    return {
-                        "worker_id": worker_id,
-                        "status": "starting",
-                        "message": "Worker 正在启动中...",
-                    }
-                msg = "启动"
-                raise WorkerOperationException(msg, worker_id, f"当前状态 ({current_status}) 不允许启动")
+            # DB 预检必须在 starting 之前：否则 DB 异常使 manager 根本没有执行，
+            # 而 core 已不再做锁外 error 补写，会把 worker 永久留在 starting。
+            with self.get_db() as db:
+                worker = crud.get_worker(db, worker_id)
+                if not worker:
+                    raise WorkerNotFoundException(worker_id)
 
-            # 后台异步执行启动逻辑，避免阻塞 API 响应
+            # 这里只做只读状态预检，不提前写 starting。真正的 starting 由
+            # manager 取得生命周期锁后写入，避免抢锁失败留下无 run 的 starting。
+            state = await worker_state_manager.get_state(worker_id)
+            current_status = state.status if state else "unknown"
+            if current_status == "running":
+                return {
+                    "worker_id": worker_id,
+                    "status": "running",
+                    "message": "Worker 已经处于运行状态",
+                }
+            if current_status == "starting":
+                return {
+                    "worker_id": worker_id,
+                    "status": "starting",
+                    "message": "Worker 正在启动中...",
+                }
+            try:
+                current_state = WorkerState(current_status)
+            except ValueError:
+                current_state = None
+            if current_state is not None and not current_state.can_transition_to(WorkerState.STARTING):
+                raise WorkerOperationException("启动", worker_id, f"当前状态 ({current_status}) 不允许启动")
+
+            # 后台异步执行启动逻辑，避免阻塞 API 响应。
+            # manager 已负责 running/error 终态，这里不再补写，避免锁外旧 runner 覆盖新代。
             async def _runner():
                 try:
                     result = await asyncio.to_thread(self.start_worker, worker_id, ref_price)
-                    # start_strategy 成功路径（_finalize_start）内部已 transition(running)，
-                    # 此处补转会被 running→running 拒绝并返回 False；保留它作为
-                    # 启动实现变化时的幂等兜底（拒绝不抛错、调用方不检查返回值）
-                    trans_kwargs = {"pid": result["pid"]} if result.get("pid") else {}
-                    await worker_state_manager.transition(worker_id, "running", **trans_kwargs)
                     logger.info(f"[async_start_worker] Worker {worker_id} 启动完成: {result}")
                 except WorkerNotFoundException:
                     raise
                 except Exception as e:
-                    logger.exception(f"[async_start_worker] Worker {worker_id} 启动失败")
-                    await worker_state_manager.transition(worker_id, "error", error_message=str(e))
+                    logger.exception(f"[async_start_worker] Worker {worker_id} 启动失败: {e}")
 
             self._spawn_background_task(_runner())
 
@@ -930,8 +938,14 @@ class WorkerCoreService:
         与 CLI 行为完全一致：停驱动线程 → 收口 driver → DB/状态机置 stopped。
         """
         logger.info(f"[WorkerCoreService] 异步停止 Worker {worker_id}")
-        # 不调用 _ensure_initialized()，原因同 async_start_worker
+        # 不调用 _ensure_initialized()，原因同 async_start_worker。
+        # 同 start：DB 预检先于 stopping，避免预检异常把状态留在 stopping。
         try:
+            with self.get_db() as db:
+                worker = crud.get_worker(db, worker_id)
+                if not worker:
+                    raise WorkerNotFoundException(worker_id)
+
             success = await worker_state_manager.transition(worker_id, "stopping")
             if not success:
                 state = await worker_state_manager.get_state(worker_id)
@@ -954,16 +968,13 @@ class WorkerCoreService:
             async def _runner():
                 try:
                     result = await asyncio.to_thread(self.stop_worker, worker_id)
-                    # stop_worker 内部成功后只直写 DB stopped，必须补一次状态机
-                    # 转换同步内存缓存；否则缓存停在 stopping，DB 却是 stopped，
-                    # 缓存命中后不再水合 → Worker 永久卡死在 stopping
-                    await worker_state_manager.transition(worker_id, "stopped")
                     logger.info(f"[async_stop_worker] Worker {worker_id} 停止完成: {result}")
                 except WorkerNotFoundException:
                     raise
                 except Exception as e:
-                    logger.exception(f"[async_stop_worker] Worker {worker_id} 停止失败")
-                    await worker_state_manager.transition(worker_id, "error", error_message=str(e))
+                    # stop_strategy 超时已直接 await error；其他异常由 stop_worker
+                    # 向上返回，不能在锁外再无条件补写 error 覆盖后续新实例。
+                    logger.exception(f"[async_stop_worker] Worker {worker_id} 停止失败: {e}")
 
             self._spawn_background_task(_runner())
 
@@ -1052,13 +1063,31 @@ class WorkerCoreService:
             logger.error(f"[WorkerCoreService] 同步重启 Worker {worker_id} 失败: {e}")
             raise
 
-    async def _wait_for_terminal_state(self, worker_id: int, timeout: float) -> None:
-        """等待 Worker 状态收敛到终态（stopped/error）。
+    async def _wait_for_successful_stop(self, worker_id: int, timeout: float) -> bool:
+        """等待停止成功收口；error/超时都返回 False，禁止 restart 自动拉起。
 
-        stop 是后台任务（进程内直调停止，驱动线程退出 + SIGTERM 兜底），
-        必须等它真正收尾后才能执行后续 start，否则 start 撞上
-        stopping 过渡态必然被状态机拒绝。
+        stopped 只代表状态机转换，还必须确认 StrategyManager 中旧 run 已清理，
+        防止 DB/缓存被其他路径写成 stopped 而驱动线程仍然存活。
         """
+        from .strategy_manager import worker_system
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            state = await worker_state_manager.get_state(worker_id)
+            if state is not None and state.status == "error":
+                return False
+            if state is None or state.status == "stopped":
+                if await asyncio.to_thread(worker_system.is_stop_settled, worker_id):
+                    return True
+                # stopped 可能先于 driver shutdown 完成；继续等到本方法超时，
+                # 不能因一次未清理就取消本来可以安全进行的 restart。
+            await asyncio.sleep(0.2)
+        logger.warning(f"[WorkerCoreService] 等待 Worker {worker_id} 停止收敛超时（{timeout}s）")
+        return False
+
+    async def _wait_for_terminal_state(self, worker_id: int, timeout: float) -> None:
+        """兼容既有调用：只等待状态进入 stopped/error，不判断 restart 是否可拉起。"""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         while loop.time() < deadline:
@@ -1066,7 +1095,6 @@ class WorkerCoreService:
             if state is None or state.status in ("stopped", "error"):
                 return
             await asyncio.sleep(0.2)
-        # 超时未收敛：不吞掉，让后续 start 按当前状态给出明确错误
         logger.warning(f"[WorkerCoreService] 等待 Worker {worker_id} 停止收敛超时（{timeout}s）")
 
     async def async_restart_worker(self, worker_id: int) -> dict:
@@ -1091,9 +1119,15 @@ class WorkerCoreService:
             if stop_result.get("status", "") == "stopping":
 
                 async def _runner() -> None:
-                    # stop 是后台任务，先等它收敛到 stopped/error 再启动；
-                    # 超时余量 = stop 链路（asyncio.to_thread + 策略收尾 join）的经验值
-                    await self._wait_for_terminal_state(worker_id, timeout=15.0)
+                    # 只有 stopped 且旧 run 已清理才拉起；停止失败留下的 error/活动线程
+                    # 必须保留现场，不能用 restart 覆盖成 starting 并形成两个 driver。
+                    stopped_cleanly = await self._wait_for_successful_stop(worker_id, timeout=15.0)
+                    if not stopped_cleanly:
+                        logger.error(
+                            f"[async_restart_worker] Worker {worker_id} 未成功停止，已取消自动拉起；"
+                            "请排查残留驱动后手动启动"
+                        )
+                        return
                     try:
                         await self.async_start_worker(worker_id)
                     except Exception as e:
@@ -1106,6 +1140,11 @@ class WorkerCoreService:
                     "message": "重启请求已接收：停止中，收尾后自动拉起",
                 }
 
+            # stopped 幂等返回也可能是“状态已停、driver shutdown 尚未结束”，
+            # 与 stopping 分支一样等待 settle，不能只做一次检查就决定。
+            if not await self._wait_for_successful_stop(worker_id, timeout=15.0):
+                logger.error(f"[async_restart_worker] Worker {worker_id} 旧 run 尚未清理，取消自动拉起")
+                return {"worker_id": worker_id, "status": "error", "message": "旧驱动尚未停止，已取消重启"}
             return await self.async_start_worker(worker_id)
         except Exception as e:
             logger.error(f"[WorkerCoreService] 异步重启 Worker {worker_id} 失败: {e}")
@@ -1510,7 +1549,7 @@ class WorkerCoreService:
     def get_worker_trades(
         self,
         worker_id: int,
-        symbol: str | None = None,
+        instrument_id: str | None = None,
         side: str | None = None,
         order_type: str | None = None,
         pnl_status: str | None = None,
@@ -1526,7 +1565,7 @@ class WorkerCoreService:
 
         Args:
             worker_id: Worker ID
-            symbol: 交易对筛选
+            instrument_id: 统一标的 ID 筛选
             side: 买卖方向 buy/sell
             order_type: 订单类型 market/limit/stop
             pnl_status: 盈亏状态 profit/loss/flat/closed/open
@@ -1551,7 +1590,7 @@ class WorkerCoreService:
                 trades, total = crud.get_worker_trades_paginated(
                     db,
                     worker_id,
-                    symbol=symbol,
+                    instrument_id=instrument_id,
                     side=side,
                     order_type=order_type,
                     pnl_status=pnl_status,
@@ -1576,7 +1615,7 @@ class WorkerCoreService:
     async def async_get_worker_trades(
         self,
         worker_id: int,
-        symbol: str | None = None,
+        instrument_id: str | None = None,
         side: str | None = None,
         order_type: str | None = None,
         pnl_status: str | None = None,
@@ -1591,7 +1630,7 @@ class WorkerCoreService:
         return await asyncio.to_thread(
             self.get_worker_trades,
             worker_id,
-            symbol,
+            instrument_id,
             side,
             order_type,
             pnl_status,
@@ -1606,7 +1645,7 @@ class WorkerCoreService:
     def get_worker_trades_grouped(
         self,
         worker_id: int,
-        symbol: str | None = None,
+        instrument_id: str | None = None,
         direction: str | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
@@ -1627,7 +1666,7 @@ class WorkerCoreService:
                 items, total_groups = crud.get_worker_trades_grouped(
                     db,
                     worker_id,
-                    symbol=symbol,
+                    instrument_id=instrument_id,
                     direction=direction,
                     start_time=start_time,
                     end_time=end_time,
@@ -1648,7 +1687,7 @@ class WorkerCoreService:
     async def async_get_worker_trades_grouped(
         self,
         worker_id: int,
-        symbol: str | None = None,
+        instrument_id: str | None = None,
         direction: str | None = None,
         start_time: datetime | None = None,
         end_time: datetime | None = None,
@@ -1659,7 +1698,7 @@ class WorkerCoreService:
         return await asyncio.to_thread(
             self.get_worker_trades_grouped,
             worker_id,
-            symbol,
+            instrument_id,
             direction,
             start_time,
             end_time,

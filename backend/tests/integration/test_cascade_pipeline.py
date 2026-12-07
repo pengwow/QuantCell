@@ -49,12 +49,12 @@ def test_cascade_pipeline_produces_action_and_recording(monkeypatch, tmp_path):
             "target_ratio": 0.1,
             "replay_file": "it.jsonl",
         },
-        instrument_ids=[{"symbol": "BTCUSDT"}],
+        instrument_ids=["BTCUSDT.BINANCE"],
         bar_types=["BTCUSDT-1h"],
         run_mode="backtest",
     )
 
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     last = None
     for price in [100, 101, 102, 103, 104, 105, 106, 107, 108, 109]:
         bar = {"close": price, "open": price, "high": price, "low": price, "volume": 1.0}

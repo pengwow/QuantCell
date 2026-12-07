@@ -45,6 +45,7 @@ def test_config_defaults():
     assert config.retrain_timesteps == 10000
     assert config.hpo_trials == 20
     assert config.hpo_timesteps == 5000
+    assert config.instrument_id == ""  # 实际优化入口必须显式传入完整 ID，不默认 venue
 
 
 def test_worker_constructs_with_valid_worker_id():
@@ -200,7 +201,7 @@ def test_retrain_delegates_to_patched_rl_service(monkeypatch):
     monkeypatch.setattr("services.rl_service.RLService", rl_cls)
     monkeypatch.setattr("services.rl_service.RLTrainConfig", cfg_cls)
 
-    wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=3))
+    wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=3, instrument_id="BTCUSDT.BINANCE"))
     path = wl._retrain()
     assert path == "/tmp/models/worker_3.pkl"
     assert cfg_cls.call_args.kwargs["model_name"] == "worker_3"
@@ -226,7 +227,7 @@ def test_optimize_params_uses_patched_hpo_runner(monkeypatch):
     # 调用时才取模块属性，patch 一定生效
     monkeypatch.setattr("backtest.hpo_runner.HPORunner", fake_runner_cls)
 
-    wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=1))
+    wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=1, instrument_id="BTCUSDT.BINANCE"))
     result = wl._optimize_params()
 
     assert result == {"fast": 5, "slow": 20}
@@ -242,5 +243,5 @@ def test_load_market_data_uses_patched_backtest_provider(monkeypatch):
     monkeypatch.setattr("backtest.data_provider.BacktestDataProvider", provider_cls)
     wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=1))
     df = wl._load_market_data("ETHUSDT", "1h")
-    provider_cls.return_value.load_klines.assert_called_once_with("ETHUSDT", "1h")
+    provider_cls.return_value.load_klines.assert_called_once_with("ETHUSDT", "1h", "spot")
     assert df is provider_cls.return_value.load_klines.return_value

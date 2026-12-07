@@ -35,7 +35,7 @@ class StrategyLoaderService:
         strategy = StrategyLoaderService.load_strategy(
             "dual_ma",
             params={"fast_period": 10, "slow_period": 30},
-            instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+            instrument_ids=["BTCUSDT.BINANCE"],
             bar_types=["BTCUSDT-1h"],
         )
     """
@@ -314,13 +314,13 @@ class StrategyLoaderService:
         当前 8 策略模板统一签名 `__init__(self, config: StrategyConfig)`，
         因此走 config 分支：
         - 用 StrategyConfig（或策略专属 Config 子类）构造配置对象
-        - symbol 从 instrument_ids[0]["symbol"] 提取
+        - instrument_id 取 instrument_ids[0]，策略域始终使用完整 SYMBOL.VENUE
         - params 原样透传 strategy_params
 
         Args:
             strategy_class: 策略类
             strategy_params: 策略参数字典
-            instrument_ids: 品种列表（list[dict]，含 symbol）
+            instrument_ids: 完整标的 ID 列表
             bar_types: bar 类型列表
             config_class: 可选，策略专属 Config 子类，None 时回退 StrategyConfig
 
@@ -341,20 +341,22 @@ class StrategyLoaderService:
             param_names = []
 
         if "config" in param_names:
-            if instrument_ids is None or bar_types is None:
-                raise StrategyLoadError(f"策略 {strategy_class.__name__} 需要传入 instrument_ids 和 bar_types。")
-            if not instrument_ids or not bar_types:
-                raise StrategyLoadError(f"策略 {strategy_class.__name__} 要求 instrument_ids 和 bar_types 非空。")
-
             config_cls = config_class or StrategyConfig
 
-            # 提取 symbol：instrument_ids 形如 [{"symbol": "BTCUSDT", "venue": "BINANCE"}]
-            first = instrument_ids[0]
-            symbol = first["symbol"] if isinstance(first, dict) else str(first)
+            from instrument_ids import InstrumentId
 
+            # 回测编排必须传入本次完整 ID；纯策略静态检查应走不实例化的加载路径，
+            # 不能借默认 config 猜一个 venue。
+            first = instrument_ids[0] if instrument_ids else None
+            if isinstance(first, dict):
+                # bar-type 描述字典只接受新键，不回退旧 symbol/venue 拼装。
+                first = first.get("instrument_id")
+            if not first:
+                raise StrategyLoadError(f"策略 {strategy_class.__name__} 缺少 instrument_id，无法初始化运行配置")
+            instrument_id = str(InstrumentId(first))
             config = config_cls(
                 name=strategy_class.__name__,
-                symbol=symbol,
+                instrument_id=instrument_id,
                 params=dict(strategy_params),
             )
             return strategy_class(config)

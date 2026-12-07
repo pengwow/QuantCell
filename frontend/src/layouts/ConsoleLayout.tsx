@@ -133,7 +133,7 @@ const ConsoleLayout = () => {
         </div>
       </header>
 
-      <div className="qc-app-body">
+      <div className="qc-app-body" data-collapsed={siderCollapsed}>
         <aside
           className="qc-sider"
           data-collapsed={siderCollapsed}
@@ -143,18 +143,23 @@ const ConsoleLayout = () => {
           <div className="qc-sider-foot">
             {/* 布局层没有可靠的健康数据源，不展示「系统正常」类状态点 */}
             <span className="qc-ver">v{__APP_VERSION__}</span>
-            <button
-              type="button"
-              className="qc-icon-btn qc-collapse-btn"
-              aria-expanded={!siderCollapsed}
-              aria-label="折叠 / 展开侧栏"
-              title="折叠 / 展开侧栏"
-              onClick={() => setSiderCollapsed(!siderCollapsed)}
-            >
-              <IconChevronsLeft size={15} stroke={1.4} />
-            </button>
           </div>
         </aside>
+        {/*
+          收放钮（骑缝小圆圈，垂直居中，还原旧版形态）。
+          放在 qc-app-body 层级而非 aside 内：qc-sider 是 overflow:hidden，
+          骑出右缘的半圆会被剪掉；定位锚点见 global.css 的 .qc-collapse-btn。
+        */}
+        <button
+          type="button"
+          className="qc-collapse-btn"
+          aria-expanded={!siderCollapsed}
+          aria-label="折叠 / 展开侧栏"
+          title="折叠 / 展开侧栏"
+          onClick={() => setSiderCollapsed(!siderCollapsed)}
+        >
+          <IconChevronsLeft size={15} stroke={1.4} />
+        </button>
 
         <main className="qc-main">
           <Outlet />

@@ -4,10 +4,14 @@ import os
 from pathlib import Path
 from typing import Any
 
+from utils.logger import LogType, get_logger
 from utils.paths import get_persistent_dir
 
 from .base import Tool
+from .cli_adapter import build_cli_tools
 from .registry import ToolRegistry
+
+logger = get_logger(__name__, LogType.APPLICATION)
 
 
 def _discover_tool_classes() -> list[type[Tool]]:
@@ -55,12 +59,15 @@ def _discover_tool_classes() -> list[type[Tool]]:
     return tool_classes
 
 
-def create_registry(workspace: Path | str | None = None, **kwargs) -> ToolRegistry:
+def create_registry(workspace: Path | str | None = None, include_dynamic: bool = True, **kwargs) -> ToolRegistry:
     """
     创建并初始化工具注册表（自动注册所有工具）
 
     Args:
         workspace: 工作空间路径
+        include_dynamic: 是否合并 agent_tools 表中 status=active 的动态工具
+            （spec: unify-agent-tool-integration Task 6；动态工具激活校验取内置
+            工具清单时传 False，避免把 DB 工具算进"内置"）
         allowed_dir: 允许访问的根目录（默认为 workspace）
         **kwargs: 其他参数（如 working_dir, timeout 等）
 
@@ -121,6 +128,28 @@ def create_registry(workspace: Path | str | None = None, **kwargs) -> ToolRegist
 
         except Exception:
             pass  # 跳过无法实例化的工具
+
+    # CLI 反射工具（spec: unify-agent-tool-integration Task 3）：
+    # build_cli_tools 内部已逐命令防御，这里再兜底 import/装配级失败，不阻断 registry 构建
+    try:
+        for tool in build_cli_tools():
+            registry.register(tool)
+    except Exception as exc:
+        logger.warning(f"[create_registry] CLI 工具装配失败: {type(exc).__name__}: {exc}")
+
+    # DB 动态工具合并（spec: unify-agent-tool-integration Task 6）：
+    # agent_tools 表 status=active 的 manifest 经适配器实例化后注册，同名覆盖内置
+    # （覆盖合法性由激活门禁保证）。函数内 import：toolkit 依赖 DB 模型，且
+    # toolkit.service 反向引用 create_registry 做冲突校验，顶层 import 会成环；
+    # DB 不可用（CLI/单测无 bind）时 load_* 内部静默返回空，registry 照常构建。
+    if include_dynamic:
+        try:
+            from agent.toolkit.service import load_active_dynamic_tools
+
+            for tool in load_active_dynamic_tools():
+                registry.register(tool)
+        except Exception as exc:
+            logger.debug(f"[create_registry] 动态工具合并跳过: {type(exc).__name__}: {exc}")
 
     return registry
 

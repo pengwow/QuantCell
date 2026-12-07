@@ -71,10 +71,10 @@ class TestOmsReexports:
 
 class TestOrderFactories:
     def test_market_order_returns_order(self):
-        order = market_order(symbol="BTCUSDT", side="Buy", quantity=0.1)
+        order = market_order(instrument_id="BTCUSDT.BINANCE", side="Buy", quantity=0.1)
         assert isinstance(order, Order)
         d = order.to_dict()
-        assert d["symbol"] == "BTCUSDT"
+        assert d["instrument_id"] == "BTCUSDT.BINANCE"
         assert d["side"] in ("Buy", "buy")
 
     def test_limit_order_returns_order(self):
@@ -91,7 +91,7 @@ class TestOrderFactories:
 
     def test_order_to_dict_uses_decimal_strings(self):
         """quantity/price 字段在 to_dict 中以字符串形式返回(Decimal 精度)。"""
-        order = market_order(symbol="BTCUSDT", side="Buy", quantity=0.1)
+        order = market_order(instrument_id="BTCUSDT.BINANCE", side="Buy", quantity=0.1)
         d = order.to_dict()
         assert d["quantity"] == "0.1"
 
@@ -110,7 +110,7 @@ class TestOrderManager:
         mgr.deposit("USDT", 100_000.0)
 
         # 1) 提交订单 (limit_order 返回 dict, submit 接受 Order 对象;用 market_order)
-        oid = mgr.submit(market_order(symbol="BTCUSDT", side="Buy", quantity=0.1, idempotency_key="k1"))
+        oid = mgr.submit(market_order(instrument_id="BTCUSDT.BINANCE", side="Buy", quantity=0.1, idempotency_key="k1"))
         assert isinstance(oid, str) and len(oid) > 0
         assert mgr.active_count() == 1
         assert mgr.get_order_status(oid).kind == "Submitted"
@@ -123,7 +123,7 @@ class TestOrderManager:
         mgr.add_fill(
             order_id=oid,
             fill_id="f1",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             price=50_000.0,
             quantity=0.1,
             fee=0.0,
@@ -160,7 +160,7 @@ class TestOrderManager:
         """submit 后 history_count 至少为 1(订单进入 history)。"""
         mgr = OrderManager()
         mgr.deposit("USDT", 100_000.0)
-        oid = mgr.submit(market_order(symbol="BTCUSDT", side="Buy", quantity=0.1, idempotency_key="k4"))
+        oid = mgr.submit(market_order(instrument_id="BTCUSDT.BINANCE", side="Buy", quantity=0.1, idempotency_key="k4"))
         mgr.update_status(oid, make_order_status("Acknowledged"))
         # submit 之后订单就进入 history, history_count >= 1
         assert mgr.history_count() >= 1
@@ -168,7 +168,7 @@ class TestOrderManager:
         mgr.add_fill(
             order_id=oid,
             fill_id="f4",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             price=50_000.0,
             quantity=0.1,
             fee=0.0,

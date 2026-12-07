@@ -182,7 +182,7 @@ def test_kernel_backtest_rejects_window_obs_model(tmp_path):
 
     svc = RLService()
     with pytest.raises(ValueError, match="暂不支持内核推理"):
-        svc._run_kernel_backtest(str(model_path), _ohlcv(rows=20), "BTCUSDT", "1h", 100_000.0)
+        svc._run_kernel_backtest(str(model_path), _ohlcv(rows=20), "BTCUSDT.BINANCE", "1h", 100_000.0)
 
 
 def test_run_backtest_rebuilds_window_obs_from_meta(monkeypatch, tmp_path):
@@ -222,7 +222,7 @@ def test_run_backtest_rebuilds_window_obs_from_meta(monkeypatch, tmp_path):
         )(),
     )
 
-    svc.run_backtest(str(model_path), "BTCUSDT")
+    svc.run_backtest(str(model_path), "BTCUSDT.BINANCE")
 
     assert captured["obs_mode"] == OBS_MODE_OHLCV_WINDOW
     assert captured["obs_window"] == 4

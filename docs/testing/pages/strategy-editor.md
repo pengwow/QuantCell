@@ -9,7 +9,7 @@
 
 | # | 操作 | 预期（可观测信号） | 层级 |
 |---|---|---|---|
-| E1 | 打开 `/strategy-editor` | 页头为 `PageContainer`：标题 `qc-page-title`（16px/650，未载入策略时「创建策略/编辑策略」，载入后=真实策略名）+ 返回箭头；动作区 4 个 **30px 带字钮**（重置 / 去回测 / 保存 / AI 生成策略，末位 primary 550 字重），全部保留 Tooltip 与 `aria-label` | L1 |
+| E1 | 打开 `/strategy-editor` | 页头为 `PageContainer`：标题 `qc-page-title`（16px/650，未载入策略时「创建策略/编辑策略」，载入后=真实策略名）+ 返回箭头；载入策略后标题带 `qc-page-title-editable`（cursor pointer、hover 主色虚线下划）；动作区 4 个 **30px 带字钮**（重置 / 去回测 / 保存 / AI 生成策略，末位 primary 550 字重），全部保留 Tooltip 与 `aria-label` | L1 |
 | E1a | 载入已保存策略（如 `zz_test_doc`） | 标题旁出现 `qc-chip info` 版本 chip（`v{真实版本号}`）；`qc-page-sub` mono 副标显示「更新时间 {YYYY-MM-DD HH:mm} · 来源: 数据库」（真实 `updated_at` + 数据来源，不写死） | L2 |
 | E2 | 切换"编辑器 / 预览"页签 | 两个页签均为 §6.8 下划线制式（2px 主色底边），无胶囊/size large；代码区（Monaco，`quantcell-dark` 主题）渲染不白屏 | L1 |
 | E6 | 在编辑器里看代码区容器（§6.16） | 容器 `background rgb(30,30,30)`、`border-radius 10px`、`1px` 边框；`body` 切亮色后编辑器仍 `rgb(30,30,30)`（chrome 恒深，不随主题） | L1 |
@@ -31,8 +31,11 @@
 | E15 | 点「AI 生成策略」打开弹窗 | 弹窗标题右侧出现「kernel 兼容契约」chip（info 档色 + mono 形制，沿用 `qc-chip info` 口径）；不挤压标题、窄窗下不换行错位 | L1 |
 | E16 | 载入已保存策略后点工具栏「版本历史」 | 右侧抽屉（标题「版本历史」，宽 920px）内为**左时间轴 + 右快照预览**双栏：左侧每条 = 时间 + 版本号 + `hash · 大小 · 行数`（当前条圆点高亮），点击即选中；右侧 = meta 行（版本 / 创建 / 大小 / 行数 / hash / 「当前文件」标记）+ 只读 Monaco 快照全文 + 底部「对比当前文件」开关与「载入编辑器」按钮；切换快照时 meta 与代码同步切（无第二次请求，按 id 缓存）；未载入策略时该钮 disabled；抽屉展开无 console error | L2 |
 | E17 | 在编辑器里改代码但不保存 → 打开「版本历史」→ 点「载入编辑器」→ 确认 | Popconfirm 提示「把 {label} 载入编辑器？」，`dirty` 时额外出现「编辑器里尚未保存的改动会丢失」；确认后**只写编辑缓冲区**：`code` = 快照全文、页头出现「未保存」chip、保存按钮高亮，抽屉关闭并提示「已载入 {label} 到编辑器，保存后才会生成新快照」；此时 `GET /strategy/{name}/versions` 的 `count` 不变、磁盘文件未改（无任何写请求）；点「保存」后才 `POST /strategy/upload`，`count` +1（内容与最近快照相同则按 `code_hash` 去重不涨），「未保存」chip 消失 | L2 |
+| E18 | 载入策略后点击页头标题 | 标题切换为 Input（预填当前名），Enter/失焦提交；提交后页头标题与预览页「名称」行一致；改名只改内存，点「保存」后 `POST /strategy/upload` 的 `strategy_name` = 新名（另存为新策略）；未载入策略时标题不可点 | L2 |
+| E19 | 用一个与现有策略同名的模板再次创建（如已存在 `cascade_signal`） | 编辑器标题自动为 `cascade_signal_copy`（再撞则 `_copy2`…），保存后列表出现**两条**策略、旧 `cascade_signal` 文件内容未被覆盖；上传 .py 创建（文件名与现有策略同名）同样加 `_copy` | L2 |
 
 ## 历史雷区
+- **页头标题不可编辑 / 模板创建变"修改"**（已修 2026-12-01）：VI 收口（2026-11-21）把页头换成 `PageContainer` 静态标题，旧版「点击标题切换 Input 改名」丢失；且模板创建默认名 = 模板 id，同名保存时后端按 name upsert（覆盖文件 + 更新同一条 DB 记录），"创建"退化成"修改"。已修：`PageContainer` 增加 `titleNode` 槽恢复点击改名（E18）；模板/上传创建默认名与现有策略名防撞，撞名自动加 `_copy` 后缀（E19）。注意「未载入策略时标题不可点」，改名只进内存、保存才落盘
 - **模板参数表单同名重复**（已修 2026-11-27）：`self.get_param("direction", "long")` 带 Literal 注解在策略的两个方法里各出现一次时，`strategy/service.py::_extract_params_from_get_param` 的 AnnAssign 分支漏检 `seen` 去重，templates 接口返回两个 `direction`、创建表单重复渲染同名字段。已修为「首次绑定为准」；E3b 的「不重复渲染」是回归哨。自写策略里同一参数多处取值属正常写法，提取器必须兜住
 - **价格计划 tab 已从编辑器移除**（2026-11-27）：编辑器态没有货币对/运行时参考价，参考价全靠手填不实用。价格计划展示只保留 worker 链路（创建弹窗自检 / 启动确认 / 详情 plan tab / 列表摘要）与 backtest 回放 overlay；后端 `POST /api/v1/strategies/preview` 仍被 worker 链路使用，勿删。验证项见 `pages/strategy-worker.md` W32-W36。chart 页价格计划控制条已于 2026-11-28 移除（C14 同步删除）
 - **成对括号配色**（2026-11-20）：Monaco 默认开启 bracket pair colorization，`()`/`[]`/`{}` 会染金/紫/粉，与基准 demo 的单色括号不一致。修法是在主题里把 `editorBracketHighlight.foreground1..6` 统一到 `#d4d4d4`（`src/monaco/quantcellTheme.ts`）；**注意 `options.bracketPairColorization.enabled: false` 经 `@monaco-editor/react` 传不进去，别走那条路**
@@ -40,7 +43,7 @@
 - **`[object Object]`**（已修 75077d29）：后端 400 错误体 `{detail:{message}}` 被整体塞进 Error。E4b 是回归哨——**凡错误断言先看文案可读性**
 - **自动化连发请求的假阴性**：多次触发发送会互相 abort，abort 气泡被 `bubbleItems` 的 `status!=='abort'` 过滤，看起来像"错误静默"。必须**整页刷新后单发单验**（2026-11-19 L1 实录，绕了两小时弯路）
 - ~~**AI 入口是图标按钮**~~（2026-11-21 已改带字钮）：AI 生成现为页头带字 primary 按钮（含 `aria-label`），可按文本定位；旧脚本若用 `button[aria-label*="AI"]` 仍兼容
-- **页头结构（2026-11-21 收口 §5/§6.1/§6.16）**：标题/版本 chip 坐在 `PageContainer` 里；`PageContainer` 无「标题旁」插槽，版本 chip 落在动作区首位（规范化缺口已记录，见该页车道报告）；名称内联编辑入口在预览页「名称」行，**标题随 name state 实时同步**
+- **页头结构（2026-11-21 收口 §5/§6.1/§6.16）**：标题/版本 chip 坐在 `PageContainer` 里；`PageContainer` 无「标题旁」插槽，版本 chip 落在动作区首位（规范化缺口已记录，见该页车道报告）；名称内联编辑入口在预览页「名称」行，**标题随 name state 实时同步**（2026-12-01 起页头标题本身也可点击改名，见 E18）
 - **模板分类不存在**（已修 c9be36d5）：打包 sidecar 漏 `--add-data` 提示词模板，报"模板分类 'strategy_generation' 不存在或未加载"。若 E4 出现此文案 → 打包缺陷复发，查 `build-backend.sh`
 - **警告弹窗遮点击**：antd Modal 的 a11y 快照残缺，定位弹窗内元素用 DOM 直查（`.ant-modal`、`textarea`、`[aria-label]`），别依赖 ref；页面上同存多个 `.ant-modal`（创建向导 + 聊天窗）时按"含 textarea 的那个"取聊天窗
 - **SSE 正常结束 + error 事件**：流式错误以 `type:"error"` 事件在 200 流内返回（非 HTTP 错误码），断言气泡 `failed` 样式而非状态码

@@ -24,6 +24,7 @@ import relativeTime from 'dayjs/plugin/relativeTime';
 import PageContainer from '@/components/PageContainer';
 import { setPageTitle } from '@/utils/pageTitle';
 import { formatQuantity, formatUSD } from '@/utils/format';
+import { instrumentIdToRawSymbol } from '@/utils/instrumentId';
 import { archiveWorkerJournal, getPositions } from '../../api/workerApi';
 import { useWorkerStore } from '../../store/workerStore';
 import { useGuestRestriction } from '../../hooks/useGuestRestriction';
@@ -308,7 +309,13 @@ const WorkerDetail = () => {
           {
             key: 'plan',
             label: t('pricePlan.detail_tab_label'),
-            children: <WorkerPricePlanTab workerId={currentWorker.id} />,
+            children: (
+              <WorkerPricePlanTab
+                workerId={currentWorker.id}
+                exchange={currentWorker.trading_config?.exchange}
+                marketType={currentWorker.trading_config?.market_type}
+              />
+            ),
           },
         ]),
     {
@@ -324,14 +331,14 @@ const WorkerDetail = () => {
     : dayjs(lastUpdateTime).fromNow();
 
   // 页头副标（§5 page-sub）：mono 真值口径——编号 · 标的 · 交易所（状态位在右侧 actions 的 chip 上）
-  const symbolsText = currentWorker.trading_config?.symbols_config?.symbols?.join(', ') || '—';
+  const instrumentsText = currentWorker.trading_config?.instruments_config?.instrument_ids?.join(', ') || '—';
   const modeLabel =
     currentWorker.trading_config?.trading_mode === 'live'
       ? t('env_live')
       : currentWorker.trading_config?.trading_mode === 'testnet'
         ? t('env_testnet')
         : t('env_paper');
-  const subtitleText = `#${currentWorker.id} · ${symbolsText} · ${currentWorker.trading_config?.exchange || '—'}`;
+  const subtitleText = `#${currentWorker.id} · ${instrumentsText} · ${currentWorker.trading_config?.exchange || '—'}`;
 
   // 头部事实条（demo .ws-strip/.s-chip 口径）：中性描边胶囊 + label + mono 真值
   const pnlProfit = currentWorker.total_profit || 0;
@@ -341,8 +348,9 @@ const WorkerDetail = () => {
   // 未实现盈亏跨仓位加总恒有意义，取合计。多腿聚合的升级路径：按 symbol 分组后数量加权。
   const singlePosition = positions.length === 1 ? positions[0] : null;
   const unrealizedPnl = positions.reduce((sum, p) => sum + (p.unrealized_pnl || 0), 0);
-  const positionBase =
-    singlePosition && singlePosition.symbol.includes('/') ? singlePosition.symbol.split('/')[0] : '';
+  const positionBase = singlePosition
+    ? instrumentIdToRawSymbol(singlePosition.instrument_id).replace(/(USDT|USD|BUSD|BTC|ETH)$/, '')
+    : '';
 
   return (
     <PageContainer

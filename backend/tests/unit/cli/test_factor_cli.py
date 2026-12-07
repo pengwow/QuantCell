@@ -51,6 +51,7 @@ def test_list_builtin(runner):
     result = runner.invoke(factor_cli.app, ["list", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.stdout)
+    assert data["success"] is True  # echo_json 机器可读契约
     names = [f["name"] for f in data["factors"]]
     assert len(names) > 10  # 内置因子 30+
 
@@ -192,7 +193,26 @@ def test_instruments_json(runner):
     result = runner.invoke(factor_cli.app, ["instruments", "--json"])
     assert result.exit_code == 0
     data = json.loads(result.stdout)
+    assert data["success"] is True  # echo_json 机器可读契约
     assert "symbols" in data
+
+
+def test_get_json_contract(runner):
+    """get --json 输出 {"success": true, ...} + 因子明细字段"""
+    result = runner.invoke(factor_cli.app, ["get", "momentum_20d", "--json"])
+    assert result.exit_code == 0
+    data = json.loads(result.stdout)
+    assert data["success"] is True
+    assert data["name"] == "momentum_20d"
+
+
+def test_catalog_json_contract(runner):
+    """catalog --json 统一为 echo_json 契约（原先仅输出 {"factors": [...]} 无 success）"""
+    result = runner.invoke(factor_cli.app, ["catalog", "--json"])
+    assert result.exit_code == 0, result.stdout
+    data = json.loads(result.stdout)
+    assert data["success"] is True
+    assert isinstance(data["factors"], list)
 
 
 def test_analyze_unknown_factor(runner):

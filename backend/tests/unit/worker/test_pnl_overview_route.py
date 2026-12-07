@@ -35,7 +35,7 @@ def _trade(session, worker_id: int, pnl: float, hours_ago: float, tag: str) -> W
     trade = WorkerTrade(
         worker_id=worker_id,
         fill_id=f"t-{tag}",
-        symbol="BTC/USDT",
+        instrument_id="BTCUSDT.BINANCE",
         side="sell",
         order_type="market",
         quantity=0.01,

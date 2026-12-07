@@ -217,5 +217,115 @@ class TestFetchMarketData:
         assert "不支持" in data["error"]
 
 
+class TestJsonOutput:
+    """--json 机器可读输出契约：stdout 为单段可 json.loads 的 JSON，含 success 字段"""
+
+    @patch("ccxt.binance")
+    def test_klines_json_success(self, mock_exchange_cls):
+        """klines --json 输出全量结构化 K 线"""
+        from cli.market import app
+
+        mock_exchange = MagicMock()
+        mock_exchange.fetch_ohlcv.return_value = [
+            [1234567890000, 100.0, 110.0, 90.0, 105.0, 1000.0],
+            [1234567900000, 105.0, 115.0, 95.0, 110.0, 1200.0],
+        ]
+        mock_exchange_cls.return_value = mock_exchange
+
+        result = runner.invoke(app, ["klines", "--symbol", "BTCUSDT", "--timeframe", "1h", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["success"] is True
+        assert data["count"] == 2
+        assert data["klines"][0] == {
+            "timestamp": 1234567890000,
+            "open": 100.0,
+            "high": 110.0,
+            "low": 90.0,
+            "close": 105.0,
+            "volume": 1000.0,
+        }
+
+    @patch("ccxt.binance")
+    def test_klines_json_error_contract(self, mock_exchange_cls):
+        """取数异常时 --json 仍输出可解析 JSON（success=false）且退出码 1"""
+        from cli.market import app
+
+        mock_exchange_cls.side_effect = Exception("网络错误")
+
+        result = runner.invoke(app, ["klines", "--symbol", "BTCUSDT", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)
+        assert data["success"] is False
+        assert "网络错误" in data["error"]
+
+    @patch("ccxt.binance")
+    def test_ticker_json_success(self, mock_exchange_cls):
+        """ticker --json 输出稳定字段集（与 fetch 24h_ticker 口径一致）"""
+        from cli.market import app
+
+        mock_exchange = MagicMock()
+        mock_exchange.fetch_ticker.return_value = {
+            "last": 50000.0,
+            "change": 1200.0,
+            "percentage": 2.5,
+            "baseVolume": 1000.0,
+            "quoteVolume": 50000000.0,
+            "high": 51000.0,
+            "low": 49000.0,
+            "bid": 49999.0,
+            "ask": 50001.0,
+        }
+        mock_exchange_cls.return_value = mock_exchange
+
+        result = runner.invoke(app, ["ticker", "--symbol", "BTCUSDT", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["success"] is True
+        assert data["symbol"] == "BTCUSDT"
+        assert data["ticker"]["last"] == 50000.0
+
+    @patch("ccxt.binance")
+    def test_ticker_json_empty(self, mock_exchange_cls):
+        """空行情在 --json 下是 success=false + 退出码 1"""
+        from cli.market import app
+
+        mock_exchange = MagicMock()
+        mock_exchange.fetch_ticker.return_value = {}
+        mock_exchange_cls.return_value = mock_exchange
+
+        result = runner.invoke(app, ["ticker", "--symbol", "FAKEUSDT", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)
+        assert data["success"] is False
+        assert "未找到" in data["error"]
+
+    @patch("cli.market.get_crypto_symbols")
+    def test_symbols_json_success(self, mock_get):
+        """symbols --json 透传底层契约 JSON 并补统一格式"""
+        from cli.market import app
+
+        mock_get.return_value = json.dumps({"success": True, "total": 2, "symbols": []})
+
+        result = runner.invoke(app, ["symbols", "--json"])
+        assert result.exit_code == 0
+        data = json.loads(result.stdout)
+        assert data["success"] is True
+        assert data["total"] == 2
+
+    @patch("cli.market.fetch_market_data")
+    def test_fetch_json_failure_exit_1(self, mock_fetch):
+        """底层返回 success=false 时 --json 模式 stdout 仍可解析且退出码 1"""
+        from cli.market import app
+
+        mock_fetch.return_value = json.dumps({"success": False, "error": "不支持"})
+
+        result = runner.invoke(app, ["fetch", "--symbol", "BTCUSDT", "--data-type", "invalid", "--json"])
+        assert result.exit_code == 1
+        data = json.loads(result.stdout)
+        assert data["success"] is False
+        assert data["error"] == "不支持"
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

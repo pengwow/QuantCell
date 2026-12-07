@@ -94,18 +94,21 @@ def models():
 @app.command()
 def backtest(
     model: Annotated[str, typer.Option("--model", "-m", help="模型路径 (.zip)")],
-    symbol: Annotated[str, typer.Option("--symbol", "-s", help="交易对")] = "BTCUSDT",
+    instrument_id: Annotated[
+        str, typer.Option("--instrument-id", help="完整标的 ID，如 BTCUSDT.BINANCE")
+    ] = "BTCUSDT.BINANCE",
     interval: Annotated[str, typer.Option("--interval", "-i", help="K线周期")] = "1h",
+    candle_type: Annotated[str, typer.Option("--candle-type", help="spot 或 future")] = "spot",
     reward: Annotated[str, typer.Option("--reward", "-r", help="奖励函数")] = "pnl",
 ):
     """用训练好的模型回测"""
-    typer.echo(f"[RL Backtest] model={model}, symbol={symbol}")
+    typer.echo(f"[RL Backtest] model={model}, instrument_id={instrument_id}")
 
     svc = RLService()
-    result = svc.run_backtest(model, symbol, interval, reward_type=reward)
+    result = svc.run_backtest(model, instrument_id, interval, candle_type=candle_type, reward_type=reward)
 
     typer.echo(f"\n{'=' * 50}")
-    typer.echo(f"回测结果: {symbol} {interval}")
+    typer.echo(f"回测结果: {instrument_id} {interval}")
     typer.echo(f"{'=' * 50}")
     typer.echo(f"  总盈亏:       ${result['total_pnl']:>+10,.2f}")
     typer.echo(f"  收益率:       {result['total_return_pct']:>10.4f}%")
@@ -119,8 +122,12 @@ def backtest(
 
 @app.command()
 def lifecycle(
-    symbol: Annotated[str, typer.Option("--symbol", "-s", help="交易对")] = "BTCUSDT",
+    symbol: Annotated[str, typer.Option("--symbol", "-s", help="训练行情 raw symbol")] = "BTCUSDT",
+    instrument_id: Annotated[
+        str, typer.Option("--instrument-id", help="回测完整标的 ID，须与 symbol 同 raw")
+    ] = "BTCUSDT.BINANCE",
     interval: Annotated[str, typer.Option("--interval", "-i", help="K线周期")] = "1h",
+    candle_type: Annotated[str, typer.Option("--candle-type", help="spot 或 future")] = "spot",
     algorithm: Annotated[str, typer.Option("--algorithm", "-a", help="算法")] = "ppo",
     train_timesteps: Annotated[int, typer.Option("--train-steps", help="初始训练步数")] = 30000,
     retrain_timesteps: Annotated[int, typer.Option("--retrain-steps", help="重训练步数")] = 10000,
@@ -132,7 +139,9 @@ def lifecycle(
 
     config = LifecycleConfig(
         symbol=symbol,
+        instrument_id=instrument_id,
         interval=interval,
+        candle_type=candle_type,
         algorithm=algorithm,
         train_timesteps=train_timesteps,
         retrain_timesteps=retrain_timesteps,

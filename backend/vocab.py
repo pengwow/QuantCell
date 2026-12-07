@@ -149,7 +149,7 @@ VOCAB_DOMAINS: tuple[VocabDomain, ...] = (
                 "reserved",
                 "展开格式（expand_symbol），仅用于 Rust 引擎 instrument key、leverage 键"
                 "与前端展示；计价币后缀表按长度匹配（_SYMBOL_QUOTES：USDT/USDC/USD/BTC/ETH），"
-                "识别不出时原样返回不做猜测。",
+                "识别不出报价币时不再猜测拆分；含 ':' 的跨市场命名空间标识直接透传。",
             ),
         ),
     ),
@@ -276,11 +276,13 @@ def expand_symbol(symbol: str) -> str:
     """紧缩格式展开为 "BASE/QUOTE"（Rust 引擎可解析的 instrument key）。
 
     关键约束：已带 "/" 的 symbol 直接透传，避免 BTC/USDT → BTC//USDT 这种
-    双斜杠污染（会导致 leverage 键查询永远 miss，回退到 1x）。识别不出的
-    计价币原样返回紧缩大写，不做猜测。
+    双斜杠污染（会导致 leverage 键查询永远 miss，回退到 1x）。含 ":" 的值
+    是 CFFEX:IF2512 这类市场命名空间标识，必须整体保留，不能删除其中的
+    "-" / "_"。其余输入仍先清洗 "-" / "_"；识别不出计价币时返回清洗后的
+    大写值，不猜测拆分。
     """
     s = str(symbol or "").upper()
-    if "/" in s:
+    if "/" in s or ":" in s:
         return s
     s = s.replace("-", "").replace("_", "")
     for quote in _SYMBOL_QUOTES:

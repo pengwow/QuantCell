@@ -33,7 +33,7 @@ _CLOSED_KLINES = [
 def test_push_kernel_snapshot_shape(monkeypatch):
     """snapshot dict → kernel.snapshot 事件；非 dict 快照静默跳过。"""
     sent = _capture_broadcast(monkeypatch)
-    StrategyManager._push_kernel_snapshot(42, {"equity": 99500.5, "positions": {"BTC/USDT": 0.2}})
+    StrategyManager._push_kernel_snapshot(42, {"equity": 99500.5, "positions": {"BTCUSDT.BINANCE": 0.2}})
     # P2-10 起所有 wire 事件统一注入 schema_version（worker.events.EVENTS_SCHEMA_VERSION）
     assert sent == [
         {
@@ -41,7 +41,7 @@ def test_push_kernel_snapshot_shape(monkeypatch):
             "schema_version": EVENTS_SCHEMA_VERSION,
             "worker_id": 42,
             "equity": 99500.5,
-            "positions": {"BTC/USDT": 0.2},
+            "positions": {"BTCUSDT.BINANCE": 0.2},
         }
     ]
     # 非法快照静默：不推送也不抛
@@ -61,15 +61,17 @@ def test_paper_pump_round_pushes_snapshot(monkeypatch):
 
         class _HoldStrategy(BaseStrategy):
             def __init__(self):
-                super().__init__(StrategyConfig(name="hold_snap", symbol="BTCUSDT"))
+                super().__init__(StrategyConfig(name="hold_snap", instrument_id="BTCUSDT-PERP.BINANCE"))
 
             def on_bar(self, bar, ctx=None):
                 return Action(ActionType.Hold, 0.0, 0.0, "hold_snap", 0)
 
-        driver, _risk_enabled = mgr._assemble_rule_paper_driver(1, {"BTCUSDT": _HoldStrategy()}, {}, "1h", ["BTCUSDT"])
+        driver, _risk_enabled = mgr._assemble_rule_paper_driver(
+            1, {"BTCUSDT-PERP.BINANCE": _HoldStrategy()}, {}, "1h", ["BTCUSDT-PERP.BINANCE"]
+        )
         try:
             driver.start()
-            mgr._paper_pump_round(1, driver, ["BTC/USDT"], "1h", {}, limit=2)
+            mgr._paper_pump_round(1, driver, ["BTCUSDT"], ["BTCUSDT-PERP.BINANCE"], "1h", {}, limit=2)
         finally:
             driver.shutdown()
 

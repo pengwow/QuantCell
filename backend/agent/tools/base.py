@@ -26,6 +26,20 @@ class Tool(ABC):
     # True 时执行前需人工二次确认；当前以 registry 默认拦截 dangerous 工具落地
     requires_approval: bool = False
 
+    # ---- 统一工具接入元数据（spec: unify-agent-tool-integration Task 1）----
+    # 这些字段只供 registry / 审计 / 前端工具管理使用，不进入 to_schema() 的
+    # OpenAI function 定义，因此对 LLM 不可见，现有子类零改动即向后兼容。
+    # 版本遵循 Semver：参数破坏性变更升 MAJOR（动态 manifest 生命周期依赖此字段）
+    version: str = "1.0.0"
+    # 分类标签（general/trading/data 等），前端工具列表分组用
+    category: str = "general"
+    # 期望执行超时（秒）；registry 当前不强制，预留给长任务适配器
+    timeout_s: int = 60
+    # 幂等工具重试安全；非幂等（如下单）由上层避免自动重试
+    idempotent: bool = True
+    # 长任务标记：True 时走 submit→job_id 轮询模式（AsyncJobTool），不阻塞会话
+    long_running: bool = False
+
     @property
     @abstractmethod
     def name(self) -> str:

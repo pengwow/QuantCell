@@ -104,7 +104,7 @@ class MarketMaker(BaseStrategy):
     def on_stop(self, ctx: StrategyContext | None = None) -> None:
         """停止摘要：库存/估值/熔断状态一次性落日志，便于会话复盘。"""
         logger.info(
-            f"[MarketMaker] 停止摘要: symbol={self.config.symbol} bars={self._bars_seen} "
+            f"[MarketMaker] 停止摘要: instrument_id={self.config.instrument_id} bars={self._bars_seen} "
             f"est_pos={self._est_pos:.4f} cum_pnl≈{self._cum_pnl:.4%} halted={self._halted}"
         )
 

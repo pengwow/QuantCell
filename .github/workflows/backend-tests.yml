@@ -1,25 +1,12 @@
 name: Backend Tests
 
 # 后端 pytest（回测引擎 parity / 上游契约 / 集成 API）。
-#
-# 为什么需要 sibling checkout：QuantCell 通过本地 path 依赖拿引擎
-# （backend/pyproject.toml 的 [tool.uv.sources] axon-quant = { path = "../../axon_quant" }），
-# CI runner 上没有那个目录，所以这里把 axon_quant checkout 到 `<workspace>/axon_quant`，
-# 与 `<workspace>/QuantCell/backend` 正好构成 ../../axon_quant 的相对关系。
-#
-# axon_quant ref 与 backend/pyproject.toml 的下限（>=0.20.0）保持一致。
-# 0.19.0 的 BacktestRunner 没有 with_margin 方法，会导致 engine_service.py
-# 在调用处抛 AttributeError，保证金账务相关的 4 个测试全部失败。
-# 如遇 axon_quant 有紧急修复需临时指定，可通过 workflow_dispatch 覆盖 ref。
-# 注：inputs.axon_quant_ref 仅在 workflow_dispatch 事件下有值，push/PR 触发时走 fallback。
+# 引擎依赖 axon-quant 自 0.27.0 起走 PyPI registry（wheel 矩阵齐全），不再需要
+# sibling checkout 上游仓库与 Rust 工具链现场编译；引擎契约断言由
+# tests/conformance/ 实跑 PyPI wheel 里的 Rust .so 把关。
 
 on:
   workflow_dispatch:
-    inputs:
-      axon_quant_ref:
-        description: "axon_quant 仓库的 ref（默认 0.25.0，rl.run_kernel_backtest 仅 0.25.0+ 才有）"
-        required: false
-        default: "0.25.0"
   pull_request:
     branches: [main, develop]
     paths:
@@ -30,9 +17,6 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
-
-env:
-  CARGO_TERM_COLOR: always
 
 jobs:
   backend-tests:
@@ -45,22 +29,9 @@ jobs:
         with:
           path: QuantCell
 
-      - name: Checkout axon_quant（sibling，供 path 依赖构建）
-        uses: actions/checkout@v4
-        with:
-          repository: pengwow/axon_quant
-          ref: ${{ inputs.axon_quant_ref || '0.25.0' }}
-          path: axon_quant
-
-      # uv 会就地构建 axon-quant 扩展（其 pyproject 用 maturin），故需要 Rust 工具链
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: axon_quant
-
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.14" # backend/.python-version 与 requires-python(>=3.14)
+          python-version: "3.15" # backend/.python-version 与 requires-python(>=3.15,<3.16)
 
       - name: uv sync
         working-directory: QuantCell/backend

@@ -33,8 +33,9 @@ def test_subclass_must_implement_on_bar():
 
 
 def test_strategy_config_defaults():
-    """StrategyConfig 默认值。"""
+    """纯策略配置允许暂不绑定合约，但进入引擎前必须显式提供完整 ID。"""
     cfg = StrategyConfig(name="dual_ma")
+    assert cfg.instrument_id == ""
     assert cfg.interval == 1.0
     assert cfg.position_limit == 0.1
     assert cfg.params == {}
@@ -42,7 +43,7 @@ def test_strategy_config_defaults():
 
 def test_strategy_context_defaults():
     """StrategyContext 默认空容器。"""
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     assert ctx.closes == []
     assert ctx.positions == {}
     assert ctx.orders == []
@@ -51,7 +52,7 @@ def test_strategy_context_defaults():
 def test_subclass_can_be_instantiated():
     """StubStrategy 可正常实例化 + on_bar 返回 Action。"""
     s = StubStrategy(StrategyConfig(name="stub"))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     action = s.on_bar({"close": 100}, ctx)
     assert str(action.action_type) == "hold"
     assert action.model_id == "stub"

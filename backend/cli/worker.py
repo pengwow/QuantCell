@@ -63,17 +63,22 @@ def worker_create(
     name: str = typer.Option(..., "--name", help="Worker名称"),
     strategy_id: str = typer.Option(..., "--strategy-id", help="策略ID"),
     exchange: str = typer.Option("binance", "--exchange", help="交易所"),
-    symbol: str = typer.Option("", "--symbol", help="交易对"),
+    instrument_id: str = typer.Option(..., "--instrument-id", help="完整统一标的 ID，必填，如 BTCUSDT-PERP.BINANCE"),
 ):
     """创建新 Worker"""
     try:
-        # 交易参数统一走 trading_config（旧扁平 exchange/symbol 字段已被 WorkerCreate 拒绝）
+        from instrument_ids import InstrumentId
+
+        parsed = InstrumentId(instrument_id)
+        if parsed.venue != exchange.upper():
+            raise ValueError(f"标的 {parsed} 的 venue 与 exchange {exchange} 不一致")
+        # 交易参数统一走 trading_config；API/CLI 不再接收旧 symbols_config/symbol。
         data = {
             "name": name,
             "strategy_id": strategy_id,
             "trading_config": {
                 "exchange": exchange,
-                "symbols_config": {"type": "symbols", "symbols": [symbol or "BTCUSDT"]},
+                "instruments_config": {"type": "instruments", "instrument_ids": [str(parsed)]},
             },
         }
         result = _service.create_worker(data)
@@ -326,13 +331,13 @@ def worker_logs(
 @app.command("trades")
 def worker_trades(
     worker_id: str = typer.Argument(..., help="Worker ID"),
-    symbol: str | None = typer.Option(None, "--symbol", help="按交易对筛选"),
+    instrument_id: str | None = typer.Option(None, "--instrument-id", help="按统一标的 ID 筛选"),
     side: str | None = typer.Option(None, "--side", help="按方向筛选 (buy/sell)"),
 ):
     """查看成交记录"""
     wid = _to_int(worker_id, "Worker ID")
     try:
-        data = _service.get_worker_trades(wid, symbol=symbol, side=side, page_size=100)
+        data = _service.get_worker_trades(wid, instrument_id=instrument_id, side=side, page_size=100)
         items = data.get("items", [])
         if not items:
             typer.echo("暂无成交记录")
@@ -340,7 +345,7 @@ def worker_trades(
         for t in items:
             typer.echo(
                 f"ID: {t.get('id')}, "
-                f"交易对: {t.get('symbol')}, "
+                f"标的: {t.get('instrument_id')}, "
                 f"方向: {t.get('side')}, "
                 f"价格: {t.get('price')}, "
                 f"数量: {t.get('quantity')}"

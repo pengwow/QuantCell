@@ -121,13 +121,14 @@ from unittest.mock import MagicMock
 
 
 def _fake_trade_sync(open_orders=None, raises=False):
-    ccxt = MagicMock()
+    adapter = MagicMock()
     if raises:
-        ccxt.fetch_open_orders.side_effect = RuntimeError("network down")
+        adapter.fetch_open_orders.side_effect = RuntimeError("network down")
     else:
-        ccxt.fetch_open_orders.return_value = open_orders or []
-    ts = SimpleNamespace(exchange=SimpleNamespace(exchange=ccxt), ccxt_symbol="ETH/USDT:USDT")
-    return ts, ccxt
+        adapter.fetch_open_orders.return_value = open_orders or []
+    # 统一身份用于归属/锁，raw_symbol 仅用于交易所撤单端点。
+    ts = SimpleNamespace(adapter=adapter, instrument_id="ETHUSDT.BINANCE", raw_symbol="ETHUSDT")
+    return ts, adapter
 
 
 def test_cancel_skips_without_trade_sync():
@@ -137,13 +138,14 @@ def test_cancel_skips_without_trade_sync():
 
 
 def test_cancel_fetches_and_cancels_all_orders():
-    ts, ccxt = _fake_trade_sync(open_orders=[{"id": "1"}, {"id": "2"}])
+    ts, adapter = _fake_trade_sync(open_orders=[{"order_id": "1"}, {"order_id": "2"}])
     wlog = MagicMock()
     rar.best_effort_cancel_open_orders(ts, wlog)
-    ccxt.fetch_open_orders.assert_called_once_with("ETH/USDT:USDT")
-    assert ccxt.cancel_order.call_args_list == [
-        (("1", "ETH/USDT:USDT"),),
-        (("2", "ETH/USDT:USDT"),),
+    adapter.fetch_open_orders.assert_called_once_with("ETHUSDT")
+    # OpenOrder dict 的原生订单号（order_id）直传 Rust cancel 端点
+    assert adapter.cancel_exchange_order.call_args_list == [
+        (("ETHUSDT",), {"order_id": "1"}),
+        (("ETHUSDT",), {"order_id": "2"}),
     ]
 
 
@@ -155,8 +157,8 @@ def test_cancel_swallows_fetch_failure():
 
 
 def test_cancel_swallows_per_order_failure():
-    ts, ccxt = _fake_trade_sync(open_orders=[{"id": "1"}])
-    ccxt.cancel_order.side_effect = RuntimeError("order gone")
+    ts, adapter = _fake_trade_sync(open_orders=[{"order_id": "1"}])
+    adapter.cancel_exchange_order.side_effect = RuntimeError("order gone")
     wlog = MagicMock()
     rar.best_effort_cancel_open_orders(ts, wlog)  # 不抛即通过
     wlog.warning.assert_called()
@@ -188,12 +190,12 @@ def test_try_auto_recover_honors_gate(monkeypatch):
 
 def test_try_auto_recover_runs_cancel_before_archive_and_records(data_dir):
     calls: list[str] = []
-    ts, ccxt = _fake_trade_sync(open_orders=[{"id": "9"}])
+    ts, adapter = _fake_trade_sync(open_orders=[{"order_id": "9"}])
 
-    def _cancel(order_id, symbol):
+    def _cancel(*a, **k):
         calls.append("cancel")
 
-    ccxt.cancel_order.side_effect = _cancel
+    adapter.cancel_exchange_order.side_effect = _cancel
     wlog = MagicMock()
 
     def _archive(worker_id: int) -> list[dict]:

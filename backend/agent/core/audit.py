@@ -20,6 +20,11 @@ logger = get_logger(__name__, LogType.APPLICATION)
 # (user, token_src, scope)：token_src 为 "jwt" 或 "#<id>"；scope 为 "read"/"write"/"full"
 agent_caller: ContextVar[tuple[str, str, str] | None] = ContextVar("agent_caller", default=None)
 
+# (worker_id, session_id)：请求级执行上下文，由 chat / chat/stream 路由设置。
+# record_tool_call 自动取用填充审计新列，registry 也经它查 worker dangerous 白名单
+# 与审批记录的会话归属（spec: unify-agent-tool-integration Task 7）。
+agent_exec_ctx: ContextVar[tuple[int | None, str | None] | None] = ContextVar("agent_exec_ctx", default=None)
+
 # 键名包含这些片段即视为敏感（宁可多脱敏）
 _SECRET_KEY_PARTS = ("api_key", "apikey", "secret", "token", "password", "passwd", "authorization")
 
@@ -53,10 +58,30 @@ def args_digest(params: Any) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def record_tool_call(tool: str, params: Any, result_status: str, duration_ms: int | None = None) -> None:
-    """审计一条工具调用。数据库未初始化（单测/极早期调用）时降级为仅日志。"""
+def record_tool_call(
+    tool: str,
+    params: Any,
+    result_status: str,
+    duration_ms: int | None = None,
+    *,
+    version: str | None = None,
+    error_code: str | None = None,
+    worker_id: int | None = None,
+    session_id: str | None = None,
+) -> None:
+    """审计一条工具调用。数据库未初始化（单测/极早期调用）时降级为仅日志。
+
+    新增参数均为关键字 + 默认 None，保持既有调用方向后兼容。
+    worker_id / session_id 优先取显式入参，否则从 agent_exec_ctx 请求级上下文
+    补齐（chat 路由设置）；两者都拿不到时留空。
+    """
     caller = agent_caller.get()
     user, token_src, _scope = caller or (None, None, None)
+    # 未显式传 worker/session 时从请求级执行上下文补齐（路由设置；CLI 等无上下文留空）
+    if worker_id is None or session_id is None:
+        ctx_worker, ctx_session = agent_exec_ctx.get() or (None, None)
+        worker_id = worker_id if worker_id is not None else ctx_worker
+        session_id = session_id if session_id is not None else ctx_session
     try:
         args_json = json.dumps(redact_secrets(params), ensure_ascii=False, default=str)[:_MAX_ARGS_JSON_LENGTH]
     except TypeError, ValueError:
@@ -70,6 +95,10 @@ def record_tool_call(tool: str, params: Any, result_status: str, duration_ms: in
         "user": user or None,
         "token": token_src,
         "duration_ms": duration_ms,
+        "version": version,
+        "error_code": error_code,
+        "worker_id": worker_id,
+        "session_id": session_id,
     }
     try:
         # 函数内 import：SessionLocal 初始无 bind，运行期读模块属性 + 检测 bind，

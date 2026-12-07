@@ -7,11 +7,14 @@ import time
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.sse import EventSourceResponse, format_sse_event
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
+from collector.db.database import get_db
 from config.capabilities import Capability, require_capability
 from utils.auth import get_current_user
 from utils.logger import LogType, get_logger
@@ -20,9 +23,14 @@ from utils.rbac import Permission, require_permission
 
 from ..config.manager import ToolParamManager, mask_sensitive_value
 from ..config.schemas import BatchUpdateRequest, ImportConfigRequest, SetValueRequest
-from ..core.audit import MAX_LIMIT, parse_time_bound, query_tool_calls
+from ..core.approval import ApprovalError, approval_manager
+from ..core.audit import MAX_LIMIT, agent_exec_ctx, parse_time_bound, query_tool_calls
 from ..core.daily_review import get_daily_review
 from ..core.factory import get_agent
+from ..core.metrics import MAX_DAYS, get_tool_metrics
+from ..toolkit.cli_commands import list_cli_command_candidates
+from ..toolkit.manifest import ToolManifest, ToolStatus
+from ..toolkit.service import ToolRegistryError, ToolRegistryService, record_to_dict, refresh_agent_dynamic_tools
 
 logger = get_logger(__name__, LogType.APPLICATION)
 
@@ -353,6 +361,9 @@ async def chat(request: ChatRequest, current_user: dict = Depends(get_current_us
 
     返回包含意图分类、角色类型、建议操作和结构化数据的响应
     """
+    # 请求级执行上下文：审计填充 worker_id/session_id + registry dangerous 白名单
+    # 查询（Task 7）。contextvar 随本请求的 task 拷贝传播，无需 finally 复位
+    agent_exec_ctx.set((request.worker_id, request.session_id))
     try:
         agent = get_agent()
         response = await agent.process_message(
@@ -408,6 +419,9 @@ async def chat_stream(request: ChatRequest, current_user: dict = Depends(get_cur
             // 解析 SSE 事件...
         });
     """
+    # 请求级执行上下文（同 /chat）：SSE 消费与 Agent 后台 task 都在本请求 task 的
+    # context 拷贝内，registry 审批分支据此取 worker/session
+    agent_exec_ctx.set((request.worker_id, request.session_id))
     agent = get_agent()
 
     # 意图检测和角色识别（在流式处理开始前完成）
@@ -807,6 +821,198 @@ async def list_tool_audit(
         logger.error(f"查询工具调用审计失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
     return {"success": True, "total": total, "limit": limit, "offset": offset, "audits": audits}
+
+
+@router.get("/tools/metrics", dependencies=[Depends(require_permission(Permission.AI_READ))])
+async def query_tool_metrics(
+    tool_name: str | None = Query(None, description="精确工具名；不传则聚合全部工具"),
+    days: int = Query(7, ge=1, le=MAX_DAYS, description=f"聚合窗口天数（1~{MAX_DAYS}），默认 7 天"),
+    db: Session = Depends(get_db),
+):
+    """工具指标聚合：按「工具 × 日」统计调用量、成功率、拦截次数与耗时分位数。
+
+    数据源为 agent_tool_audit 审计表。success_rate 为 success 行占比；
+    blocked 统计 blocked_approval / blocked_scope 等以 blocked 开头的状态；
+    p50_ms / p95_ms 为 duration_ms 的最近秩分位数（仅统计非 NULL 行，无数据为 null）。
+    与 /tools/params/{tool_name} 路径段数不同，不存在路由冲突。
+    """
+    try:
+        return {"success": True, **get_tool_metrics(db, tool_name=tool_name, days=days)}
+    except Exception as e:
+        logger.error(f"聚合工具指标失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== 动态工具注册表管理 API ====================
+#
+# spec: unify-agent-tool-integration Task 6。路由层只做参数透传 + HTTPException
+# 映射，业务规则（manifest 校验、状态机、激活门禁、快照回滚）全在 ToolRegistryService。
+# 路径段 /tools/registry 与既有 /tools/params/*、/tools/metrics 不冲突。
+
+
+class ToolStatusRequest(BaseModel):
+    """状态流转请求体（非法目标状态由 Literal 在 422 层拦截）。"""
+
+    status: ToolStatus
+
+
+def _registry_service(db: Session) -> ToolRegistryService:
+    return ToolRegistryService(db)
+
+
+@router.get("/tools/registry", dependencies=[Depends(require_permission(Permission.AI_READ))])
+async def list_tool_registry(db: Session = Depends(get_db)):
+    """动态工具注册表列表：含 status/version/adapter/risk_level 等管理视图字段。"""
+    try:
+        items = [record_to_dict(r) for r in _registry_service(db).list()]
+        return {"success": True, "items": items}
+    except Exception as e:
+        logger.error(f"查询工具注册表失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/tools/registry", status_code=201, dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def create_tool_registry_entry(
+    manifest: ToolManifest,
+    db: Session = Depends(get_db),
+    current_user: dict = Depends(get_current_user),
+):
+    """创建动态工具（恒为 draft，激活需走状态流转端点）。非法 manifest 由 pydantic 422。"""
+    try:
+        record = _registry_service(db).create(manifest, created_by=str(current_user.get("sub") or "") or None)
+        return {"success": True, "record": record_to_dict(record, include_manifest=True)}
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"创建工具注册记录失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/tools/registry/{record_id}", dependencies=[Depends(require_permission(Permission.AI_READ))])
+async def get_tool_registry_entry(record_id: int, db: Session = Depends(get_db)):
+    """查询单条动态工具记录（含完整 manifest）。"""
+    try:
+        record = _registry_service(db).get(record_id)
+        return {"success": True, "record": record_to_dict(record, include_manifest=True)}
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"查询工具注册记录失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.put("/tools/registry/{record_id}", dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def update_tool_registry_entry(record_id: int, manifest: ToolManifest, db: Session = Depends(get_db)):
+    """更新 manifest（仅 draft/disabled 可改；active 需先下线，防止运行中语义漂移）。"""
+    try:
+        record = _registry_service(db).update(record_id, manifest)
+        return {"success": True, "record": record_to_dict(record, include_manifest=True)}
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"更新工具注册记录失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.delete("/tools/registry/{record_id}", dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def delete_tool_registry_entry(record_id: int, db: Session = Depends(get_db)):
+    """删除记录（active 需先下线；审计历史在 agent_tool_audit，不受影响）。"""
+    try:
+        _registry_service(db).delete(record_id)
+        return {"success": True, "message": f"工具记录 {record_id} 已删除"}
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"删除工具注册记录失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/tools/registry/{record_id}/status", dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def transition_tool_registry_status(record_id: int, request: ToolStatusRequest, db: Session = Depends(get_db)):
+    """生命周期状态流转（draft→active、active⇄disabled、active→deprecated→archived、draft→archived）。
+
+    激活时执行门禁校验并写 manifest 快照；dangerous 工具激活额外落一条
+    tool_registry_admin 审计（service 内部完成）。成功后刷新已缓存 Agent 的
+    注册表，使 GET /api/v1/agent/tools 与后续会话即时可见。
+    """
+    try:
+        record = _registry_service(db).transition(record_id, request.status)
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"工具状态流转失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    refresh_agent_dynamic_tools()
+    return {"success": True, "record": record_to_dict(record, include_manifest=True)}
+
+
+@router.post("/tools/registry/{record_id}/rollback", dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def rollback_tool_registry_entry(record_id: int, db: Session = Depends(get_db)):
+    """回滚到上一激活快照并置 active。"""
+    try:
+        record = _registry_service(db).rollback(record_id)
+    except ToolRegistryError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    except Exception as e:
+        logger.error(f"工具快照回滚失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    refresh_agent_dynamic_tools()
+    return {"success": True, "record": record_to_dict(record, include_manifest=True)}
+
+
+@router.get("/tools/cli-commands", dependencies=[Depends(require_permission(Permission.AI_READ))])
+async def list_cli_commands():
+    """可包装为工具的 CLI 命令候选清单（前端创建动态工具表单下拉用）。
+
+    遍历白名单 CLI 模块反射 typer 命令：module/func 即 manifest.entry 坐标，
+    parameters 为 typer 签名反射出的 JSON Schema，选中后可直接预览。
+    反射含模块 import，放线程池执行避免阻塞事件循环。
+    """
+    try:
+        items = await asyncio.to_thread(list_cli_command_candidates)
+        return {"success": True, "items": items}
+    except Exception as e:
+        logger.error(f"获取 CLI 命令候选失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== dangerous 工具人工审批 API ====================
+#
+# spec: unify-agent-tool-integration Task 7。registry.execute 命中 dangerous 工具时
+# 挂起等待审批，并经 SSE 推送 approval_required 事件；前端审批卡调本组端点
+# confirm/reject，唤醒挂起的工具执行（confirm 返回一次性 token，仅放行一次）。
+
+
+class ApprovalActionRequest(BaseModel):
+    """审批动作请求体（非法 action 由 Literal 在 422 层拦截）。"""
+
+    action: Literal["confirm", "reject"]
+
+
+@router.get("/approvals", dependencies=[Depends(require_permission(Permission.AI_READ))])
+async def list_pending_approvals(
+    session_id: str | None = Query(None, description="按会话 ID 过滤；缺省返回全部 pending"),
+):
+    """列出待人工确认的 dangerous 工具审批（pending，created_at 升序）。"""
+    try:
+        return {"success": True, "items": approval_manager.list_pending(session_id)}
+    except Exception as e:
+        logger.error(f"查询待审批列表失败: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post("/approvals/{approval_id}", dependencies=[Depends(require_permission(Permission.AI_WRITE))])
+async def resolve_pending_approval(approval_id: str, request: ApprovalActionRequest):
+    """处理一条审批：confirm 生成一次性放行 token 并唤醒挂起的工具执行；reject 回注拒绝提示。
+
+    - 404：审批不存在或已过期（等待方已按超时退出）
+    - 409：审批已处理，防止重复确认多次放行
+    """
+    try:
+        record = approval_manager.resolve(approval_id, request.action == "confirm")
+    except ApprovalError as e:
+        raise HTTPException(status_code=e.status_code, detail=str(e))
+    return {"success": True, "approval_id": record.approval_id, "status": record.status, "token": record.token}
 
 
 # ==================== 工具参数管理 API ====================

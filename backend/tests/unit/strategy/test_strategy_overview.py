@@ -89,13 +89,13 @@ def add_worker(
     status: str,
     *,
     interval: str | None = None,
-    symbols: list[str] | None = None,
+    instrument_ids: list[str] | None = None,
     trading_mode: str = "paper",
 ) -> None:
     from worker.models import Worker
 
     config: dict = {
-        "symbols_config": {"type": "symbols", "symbols": symbols or []},
+        "instruments_config": {"type": "instruments", "instrument_ids": instrument_ids or []},
         "trading_mode": trading_mode,
     }
     if interval is not None:
@@ -127,7 +127,7 @@ def add_task(
         "status": status,
         "created_at": created_at.isoformat(),
         "timeframes": ["1h"],
-        "symbols": ["BTC/USDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
     }
     if total_return is not None:
         task["metrics_summary"] = {"total_return": total_return, "max_drawdown": None}
@@ -147,7 +147,7 @@ def test_no_worker_is_undeployed(env):
     assert row["state"] == "undeployed"
     assert row["worker_count"] == 0
     assert row["interval"] is None
-    assert row["symbols"] == []
+    assert row["instrument_ids"] == []
     assert row["latest_backtest"] is None
     assert row["kind"] == "rule"
 
@@ -160,7 +160,7 @@ def test_running_paper_is_paper_and_passes_config_through(env):
         "paper_only",
         "running",
         interval="1h",
-        symbols=["BTC/USDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         trading_mode="paper",
     )
 
@@ -169,7 +169,7 @@ def test_running_paper_is_paper_and_passes_config_through(env):
     assert row["state"] == "paper"
     assert row["worker_count"] == 1
     assert row["interval"] == "1h"
-    assert row["symbols"] == ["BTC/USDT"]
+    assert row["instrument_ids"] == ["BTCUSDT.BINANCE"]
 
 
 def test_running_live_wins_over_paper(env):
@@ -195,16 +195,16 @@ def test_paused_worker_is_paused(env):
     assert row["worker_count"] == 1
 
 
-def test_multi_worker_interval_most_active_and_symbols_union(env):
+def test_multi_worker_interval_most_active_and_instrument_ids_union(env):
     add_strategy(env, "multi_w")
     # 更活跃的 running-paper 带一个标的，paused 的旧 worker 带另一个标的和 4h 周期
-    add_worker(env, "w-multi-a", "multi_w", "running", interval="1h", symbols=["BTC/USDT"])
-    add_worker(env, "w-multi-b", "multi_w", "paused", interval="4h", symbols=["ETH/USDT"])
+    add_worker(env, "w-multi-a", "multi_w", "running", interval="1h", instrument_ids=["BTCUSDT.BINANCE"])
+    add_worker(env, "w-multi-b", "multi_w", "paused", interval="4h", instrument_ids=["ETHUSDT.BINANCE"])
 
     row = item_of(env, "multi_w")
 
     assert row["interval"] == "1h"
-    assert row["symbols"] == ["BTC/USDT", "ETH/USDT"]
+    assert row["instrument_ids"] == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
     assert row["worker_count"] == 2
     assert row["state"] == "paper"
 

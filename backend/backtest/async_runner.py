@@ -37,7 +37,7 @@ def run_backtest_task(
     service_task_id = service.create_task(
         strategy_name=strategy_name,
         strategy_params=strategy_params or {},
-        symbols=backtest_config.get("symbols", []),
+        instrument_ids=backtest_config.get("instrument_ids", []),
         timeframes=[backtest_config.get("interval", "1h")],
         engine_type=backtest_config.get("engine_type", "default"),
         config=backtest_config,

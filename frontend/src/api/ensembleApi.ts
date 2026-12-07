@@ -64,6 +64,9 @@ export const ensembleApi = {
   deleteEnsemble: (id: string) => apiRequest.delete(`/ensemble/${id}`),
   predict: (ensembleId: string, observation: Record<string, number>) =>
     apiRequest.post<EnsemblePredictResult>(`/ensemble/${ensembleId}/predict`, { observation }),
-  backtestEnsemble: (id: string, data: { symbol: string; interval: string; initial_capital: number }) =>
+  backtestEnsemble: (
+    id: string,
+    data: { instrument_id: string; interval: string; candle_type: string; initial_capital: number },
+  ) =>
     apiRequest.post<EnsembleBacktestResult>(`/ensemble/${id}/backtest`, data),
 };

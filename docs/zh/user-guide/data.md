@@ -68,4 +68,4 @@ REST 接口按品种 / 周期 / 时间范围提供行情（挂 `/api/v1/marketda
 ## 数据约定
 
 - 时间戳统一为 **纳秒精度 ISO 8601（RFC 3339）**，保留所有尾随零
-- 品种符号统一 `BASE/QUOTE` 格式（如 `BTC/USDT`），适配器内部完成交易所符号映射
+- 行情采集与下载保留交易所 raw symbol（如 `BTCUSDT`）；策略、回测、worker 与账务使用完整 `SYMBOL.VENUE`（如 `BTCUSDT.BINANCE`，永续为 `BTCUSDT-PERP.BINANCE`），适配器只在交易所边界转换

@@ -121,7 +121,7 @@ export const batchOperation = (data: BatchOperationRequest): Promise<BatchOperat
 /**
  * 启动 Worker
  * @param workerId Worker ID
- * @param refPrice 参考价：数字=单标的锚点（旧口径）；对象=多标的 { symbol: refPrice }（发 ref_prices）
+ * @param refPrice 参考价：数字=单标的锚点；对象=多标的 { instrument_id: refPrice }（发 ref_prices）。
  */
 export const startWorker = (
   workerId: number,
@@ -671,7 +671,7 @@ export const updateStrategyParameters = (
 };
 
 /**
- * 获取按标的策略参数覆盖（config.strategy_params_by_symbol，键为 BASE/QUOTE 形态）
+ * 获取按完整 instrument_id 的策略参数覆盖（config.strategy_params_by_instrument）。
  */
 export const getWorkerParamOverrides = (workerId: number): Promise<Record<string, Record<string, unknown>>> => {
   return apiRequest.get(`/workers/${workerId}/strategy/param-overrides`);
@@ -745,7 +745,7 @@ export const getRiskStatus = (workerId: number): Promise<RiskStatusOut> => {
  */
 export const getPositions = (
   workerId: number,
-  params?: { status?: string; symbol?: string; side?: string }
+  params?: { status?: string; instrument_id?: string; side?: string }
 ): Promise<PositionInfo[]> => {
   return apiRequest.get(`/workers/${workerId}/strategy/positions`, params);
 };
@@ -753,14 +753,14 @@ export const getPositions = (
 /**
  * 获取订单信息
  * @param workerId Worker ID
- * @param params 筛选参数：status/symbol/side/order_type/start_time/end_time + 分页 page/page_size
+ * @param params 筛选参数：status/instrument_id/side/order_type/start_time/end_time + 分页。
  * @returns 分页对象（后端契约为 {items,total,page,page_size}，非数组）
  */
 export const getOrders = (
   workerId: number,
   params?: {
     status?: string;
-    symbol?: string;
+    instrument_id?: string;
     side?: string;
     order_type?: string;
     start_time?: string;

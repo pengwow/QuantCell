@@ -119,7 +119,7 @@ def test_replay_does_not_fallback_to_heuristic(tmp_path: Path) -> None:
             params={"mode": "llm", "fast": 3, "slow": 5, "llm_provider": ReplayProvider(empty)},
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     strategy.on_start(ctx)
 
     with pytest.raises(ReplayMissError):
@@ -137,7 +137,7 @@ def test_llm_backtest_without_replay_file_is_rejected_4xx(tmp_path: Path, monkey
             params={"mode": "llm", "llm_replay_path": str(missing)},
         ),
         backtest_config=BacktestConfig(
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2024-07-01 00:00:00",
             end_time="2024-07-02 00:00:00",
         ),
@@ -167,7 +167,7 @@ def test_llm_signal_backtest_replay_is_reproducible(tmp_path: Path, monkeypatch)
     rec_params = wrap_llm_provider("llm_signal", dict(params), "paper")
     assert isinstance(rec_params["llm_provider"], RecordingProvider)
     rec_strategy = LLMSignalStrategy(RuntimeStrategyConfig(name="llm_signal", params=rec_params))
-    first = BacktestLoop(initial_cash=100_000.0).run(rec_strategy, data, symbol="BTCUSDT")
+    first = BacktestLoop(initial_cash=100_000.0).run(rec_strategy, data, instrument_id="BTCUSDT.BINANCE")
 
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert len(records) == len(data), "signal_interval=1 时每根 bar 都应有一条 LLM 记录"
@@ -178,7 +178,7 @@ def test_llm_signal_backtest_replay_is_reproducible(tmp_path: Path, monkeypatch)
     replay_provider = replay_params["llm_provider"]
     assert isinstance(replay_provider, ReplayProvider)
     replay_strategy = LLMSignalStrategy(RuntimeStrategyConfig(name="llm_signal", params=replay_params))
-    second = BacktestLoop(initial_cash=100_000.0).run(replay_strategy, data, symbol="BTCUSDT")
+    second = BacktestLoop(initial_cash=100_000.0).run(replay_strategy, data, instrument_id="BTCUSDT.BINANCE")
 
     assert replay_provider.hits == len(data), "逐 bar fingerprint 必须全部命中"
     assert second.total_pnl == first.total_pnl
@@ -210,4 +210,6 @@ def test_kernel_path_replay_miss_fails_backtest() -> None:
     strategy = _ReplayMissStrategy(RuntimeStrategyConfig(name="llm_signal", params={"mode": "llm"}))
 
     with pytest.raises(RuntimeError, match="ReplayMissError"):
-        EventDrivenBacktestService(data_provider=None)._run_rust_single(strategy, data, "BTCUSDT", 100_000.0)
+        EventDrivenBacktestService(data_provider=None)._run_rust_single(
+            strategy, data, instrument_id="BTCUSDT.BINANCE", init_cash=100_000.0
+        )

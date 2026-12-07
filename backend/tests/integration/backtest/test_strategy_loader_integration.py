@@ -20,7 +20,7 @@ class TestStrategyLoaderIntegration:
         strategy = StrategyLoaderService.load_strategy(
             "dual_ma",
             strategy_params={"fast": 10, "slow": 30},
-            instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+            instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
             bar_types=["1h"],
         )
         assert strategy is not None
@@ -33,13 +33,12 @@ class TestStrategyLoaderIntegration:
         strategy = StrategyLoaderService.load_strategy(
             "dual_ma",
             strategy_params={"fast": 5, "slow": 20, "position_limit": 0.2},
-            instrument_ids=[{"symbol": "ETHUSDT", "venue": "BINANCE"}],
+            instrument_ids=[{"instrument_id": "ETHUSDT.BINANCE"}],
             bar_types=["15m"],
         )
         assert strategy is not None
         assert strategy.config.params == {"fast": 5, "slow": 20, "position_limit": 0.2}
-        # symbol 从 instrument_ids 中提取
-        assert strategy.config.symbol == "ETHUSDT"
+        assert strategy.config.instrument_id == "ETHUSDT.BINANCE"
 
     def test_load_strategy_invalid_name(self):
         """测试加载不存在的策略"""
@@ -47,19 +46,17 @@ class TestStrategyLoaderIntegration:
             StrategyLoaderService.load_strategy(
                 "non_existent_strategy",
                 strategy_params={},
-                instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+                instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
                 bar_types=["1h"],
             )
 
-    def test_load_strategy_missing_instrument_ids(self):
-        """测试缺少 instrument_ids 参数"""
-        with pytest.raises(StrategyLoadError, match="需要传入 instrument_ids"):
-            StrategyLoaderService.load_strategy("dual_ma", strategy_params={}, instrument_ids=None, bar_types=["1h"])
-
-    def test_load_strategy_empty_instrument_ids(self):
-        """测试空的 instrument_ids 参数"""
-        with pytest.raises(StrategyLoadError, match="instrument_ids 和 bar_types 非空"):
-            StrategyLoaderService.load_strategy("dual_ma", strategy_params={}, instrument_ids=[], bar_types=["1h"])
+    @pytest.mark.parametrize("instrument_ids", [None, []])
+    def test_load_strategy_requires_explicit_instrument_id(self, instrument_ids):
+        """缺 venue 的历史请求不能通过默认 BTCUSDT.BINANCE 静默获得身份。"""
+        with pytest.raises(StrategyLoadError, match="缺少 instrument_id"):
+            StrategyLoaderService.load_strategy(
+                "dual_ma", strategy_params={}, instrument_ids=instrument_ids, bar_types=["1h"]
+            )
 
     def test_find_strategy_class_excludes_abstract(self):
         """测试策略类查找排除抽象基类"""
@@ -114,7 +111,7 @@ class TestStrategyLoaderIntegration:
                 strategy = StrategyLoaderService.load_strategy(
                     strategy_name,
                     strategy_params={},
-                    instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+                    instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
                     bar_types=["1h"],
                 )
                 assert strategy is not None
@@ -131,7 +128,7 @@ class TestStrategyLoaderIntegration:
         strategy = StrategyLoaderService.load_strategy(
             "dual_ma",
             strategy_params={},
-            instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+            instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
             bar_types=["1h"],
         )
         assert strategy is not None
@@ -143,7 +140,7 @@ class TestStrategyLoaderIntegration:
 
         assert config is not None, f"策略对象缺少 config 属性，可用属性: {dir(strategy)}"
         assert hasattr(config, "name")
-        assert hasattr(config, "symbol")
+        assert config.instrument_id == "BTCUSDT.BINANCE"
         assert hasattr(config, "params")
         assert hasattr(config, "position_limit")
 

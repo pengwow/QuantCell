@@ -16,6 +16,7 @@ from axon_bridge import (
     spot_instrument,
     swap_instrument,
 )
+from instrument_ids import split_legacy_crypto_symbol
 from strategy.base import BaseStrategy, StrategyContext
 from strategy.target import ratio_to_target_qty
 
@@ -117,7 +118,7 @@ class BacktestLoop:
         self,
         strategy: BaseStrategy,
         data: pd.DataFrame,
-        symbol: str = "BTCUSDT",
+        instrument_id: str,
         force_liquidate: bool = False,
         features: dict | None = None,
         feature_dataframe: pd.DataFrame | None = None,
@@ -132,7 +133,7 @@ class BacktestLoop:
         Args:
             strategy: BaseStrategy 实例（on_bar(bar, ctx) → Action）
             data: OHLCV DataFrame，索引为 DatetimeIndex 或含 timestamp 列
-            symbol: 交易对符号
+            instrument_id: 完整统一标的 ID（SYMBOL.VENUE）；仅在引擎边界转 raw/base-quote
             force_liquidate: 回测结束时是否强制平仓
             features: 特征字典（键值对，注入 StrategyContext）
             feature_dataframe: 特征 DataFrame（序列特征）
@@ -146,9 +147,13 @@ class BacktestLoop:
         # 信任边界：清洗归一（单调时间/无 NaN/Inf），后续循环直接依赖
         data = clean_ohlcv_df(data)
 
-        # 从 symbol 如 BTCUSDT 提取 base/quote；futures 用永续品种接资金费结算
-        base, quote = self._parse_symbol(symbol)
-        instrument = (
+        # 完整 ID 只用于策略/结果；结构化引擎 Instrument 仍由 raw symbol 拆 BASE/QUOTE。
+        from instrument_ids import InstrumentId, to_raw_symbol
+
+        instrument_id = str(InstrumentId(instrument_id))
+        raw_symbol = to_raw_symbol(instrument_id)
+        base, quote = split_legacy_crypto_symbol(raw_symbol)
+        engine_instrument = (
             swap_instrument(base, quote, settle=settle, contract_size=contract_size)
             if trading_mode == "futures"
             else spot_instrument(base, quote)
@@ -181,8 +186,10 @@ class BacktestLoop:
                 mark = float(row.get("mark_price", 0.0) or 0.0)
                 funding_lookup[funding_ns] = (rate, mark)
 
+        # 策略 config/ctx 使用完整 ID；engine_instrument 保留期货 swap 等结算标签。
+        strategy.config.instrument_id = instrument_id
         ctx = StrategyContext(
-            symbol=symbol,
+            instrument_id=instrument_id,
             account_equity=self._initial_cash,
             features=features or {},
             feature_dataframe=feature_dataframe,
@@ -213,9 +220,13 @@ class BacktestLoop:
             ts = int(row[_ts]) if _ts else int(pd.Timestamp(idx).timestamp() * 1000000000)
             close_price = float(row["close"])
 
-            # axon API: begin_bar(price=, instrument=)
+            # 完整 ID 驱动 seed/mark 缓存，结构化 instrument 只提供合约规格
             engine.set_clock(ts)
-            engine.begin_bar(price=close_price, instrument=instrument)
+            engine.begin_bar_for_id(
+                instrument_id=instrument_id,
+                price=close_price,
+                instrument=engine_instrument,
+            )
 
             bar = {
                 "open": float(row["open"]),
@@ -223,7 +234,7 @@ class BacktestLoop:
                 "low": float(row["low"]),
                 "close": close_price,
                 "volume": float(row["volume"]),
-                "symbol": symbol,
+                "instrument_id": instrument_id,
                 # 键名统一为 timestamp（纳秒）：与 worker.Kernel 的 bar 契约一致（R5），
                 # 此前这里用 timestamp_ns，两条回测路径的 bar 形状不一致
                 "timestamp": ts,
@@ -251,7 +262,7 @@ class BacktestLoop:
             if str(action.action_type) in ("buy", "sell"):
                 ratio = float(getattr(action, "target_position", 0.0) or 0.0)
                 qty = ratio_to_target_qty(ratio, self._initial_cash, close_price) if close_price > 0 else 0.0
-                engine.set_target_position(instrument, qty)
+                engine.set_target_position_for_id(instrument_id, engine_instrument, qty)
                 # 只统计策略实际发出的买卖决策（剔除 hold bar）
                 total_orders += 1
 
@@ -265,8 +276,9 @@ class BacktestLoop:
             if funding_lookup is not None and ts in funding_lookup:
                 rate, mark = funding_lookup[ts]
                 # mark_price 缺数据时用 close 兜底,保证 funding 有价格基准
-                engine.push_funding(
-                    instrument=instrument,
+                engine.push_funding_for_id(
+                    instrument_id=instrument_id,
+                    instrument=engine_instrument,
                     funding_rate=rate,
                     mark_price=mark if mark > 0 else close_price,
                     timestamp_ns=ts,
@@ -312,7 +324,7 @@ class BacktestLoop:
         # 构建 round-trip trades: 引擎已配对好开+平(result.trades),直接映射为前端契约
         trade_records = self._format_round_trip_trades(
             list(getattr(result, "trades", [])),
-            symbol,
+            instrument_id,
             list(getattr(result, "fills_detail", [])),
         )
 
@@ -351,7 +363,9 @@ class BacktestLoop:
         )
 
     @staticmethod
-    def _format_round_trip_trades(engine_trades: list[dict], symbol: str, fills_detail: list[dict]) -> list[dict]:
+    def _format_round_trip_trades(
+        engine_trades: list[dict], instrument_id: str, fills_detail: list[dict]
+    ) -> list[dict]:
         """把引擎已配对好的 round-trip(result.trades)映射为前端契约。
 
         引擎 apply_fill 6 状态机在平仓/反手时 push TradeRecord,已含开仓均价/时间:
@@ -430,9 +444,9 @@ class BacktestLoop:
 
             trades.append(
                 {
-                    # 编入 symbol 保证多品种聚合后全局唯一（每品种独立编号 rt-N 会撞号，前端 rowKey 报 duplicate key）
-                    "trade_id": f"rt-{symbol}-{len(trades) + 1}",
-                    "symbol": symbol,
+                    # 完整 ID 同时用于行唯一键与跨标的归因。
+                    "trade_id": f"rt-{instrument_id}-{len(trades) + 1}",
+                    "instrument_id": instrument_id,
                     "timestamp": entry_ts_sec,  # 开仓秒级
                     "formatted_time": entry_dt.strftime("%Y-%m-%d %H:%M:%S"),
                     "entry_time": entry_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
@@ -454,12 +468,3 @@ class BacktestLoop:
             )
 
         return trades
-
-    @staticmethod
-    def _parse_symbol(symbol: str) -> tuple[str, str]:
-        """解析 'BTCUSDT' / 'BTC-USDT' 为 (base, quote)。"""
-        s = symbol.upper().replace("-", "").replace("_", "")
-        for q in ("USDT", "USDC", "USD", "BTC", "ETH"):
-            if s.endswith(q) and len(s) > len(q):
-                return s[: -len(q)], q
-        return "BTC", "USDT"

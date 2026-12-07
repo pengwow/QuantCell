@@ -41,8 +41,14 @@ logger = get_logger(__name__, LogType.APPLICATION)
 class PaperTradeSync:
     """经 driver.fills_since / trades_since 游标增量拉取内核成交与配对盈亏，落库到 worker_trades。"""
 
-    def __init__(self, worker_id: int):
+    def __init__(self, worker_id: int, instrument_ids: list[str]):
+        from instrument_ids import InstrumentId
+
+        if not instrument_ids:
+            raise ValueError("PaperTradeSync 至少需要一个 instrument_id")
         self.worker_id = worker_id
+        self.instrument_ids = [str(InstrumentId(value)) for value in instrument_ids]
+        self._instrument_id_set = frozenset(self.instrument_ids)
         self._cursor = 0
         self._trades_cursor = 0
         # 成交广播信封的 strategy_id：worker↔strategy 绑定运行期不变，
@@ -96,7 +102,7 @@ class PaperTradeSync:
                             db,
                             worker_id=self.worker_id,
                             client_order_id=f"paper:{self.worker_id}:{order_key}",
-                            symbol=data["symbol"],
+                            instrument_id=data["instrument_id"],
                             side=data["side"],
                             order_type=data["order_type"],
                             quantity=data["quantity"],
@@ -115,12 +121,13 @@ class PaperTradeSync:
                 inserted += 0 if exists else 1
                 if not exists:
                     # 新落库的模拟成交同步广播到前端 WebSocket（旁路，失败不影响入账）
-                    inst = fill["instrument"]
+                    instrument_id = str(fill["instrument_id"])
+                    if instrument_id not in self._instrument_id_set:
+                        raise ValueError(f"paper 成交属于未配置的 instrument_id: {instrument_id}")
                     ws_fill_events.broadcast_strategy_fill(
                         worker_id=str(self.worker_id),
                         strategy_id=self._strategy_id(),
-                        # instrument 是 ("swap", base, quote, ...) tuple，取 base/quote
-                        symbol=f"{inst[1]}/{inst[2]}",
+                        instrument_id=instrument_id,
                         side=str(fill.get("taker_side") or ""),  # 引擎侧 "Buy"/"Sell"，广播侧 lower
                         price=float(fill.get("price") or 0.0),
                         quantity=float(fill.get("quantity") or 0.0),
@@ -235,13 +242,24 @@ class PaperTradeSync:
             logger.warning(f"PaperTradeSync: 读取引擎持仓 snapshot 失败 (worker_id={self.worker_id}): {e}")
             return 0
 
-        # snapshot 键与 fill symbol 同为 "BASE/QUOTE" 口径（_to_trade_data 同规则归一）
-        engine_positions = {str(sym).replace("_", "/"): float(qty or 0.0) for sym, qty in positions.items()}
+        # 新引擎快照直接以完整 instrument_id 为键，不能再用 BASE/QUOTE 反查，
+        # 否则同一 raw 的现货与永续会被合并到错误持仓。
+        engine_positions: dict[str, float] = {}
+        for key, qty in positions.items():
+            instrument_id = str(key)
+            if instrument_id not in self._instrument_id_set:
+                logger.warning(
+                    f"PaperTradeSync: 跳过未配置的引擎仓位 worker_id={self.worker_id} instrument_id={instrument_id}"
+                )
+                continue
+            engine_positions[instrument_id] = float(qty or 0.0)
 
         written = 0
         try:
             with get_db_session() as db:
-                derived = {d["symbol"]: d for d in crud.derive_positions_from_trades(db, self.worker_id)}
+                derived = {
+                    item["instrument_id"]: item for item in crud.derive_positions_from_trades(db, self.worker_id)
+                }
                 # 行查找不带 status 过滤：position_id 是稳定业务键（paper:{wid}:{symbol}），
                 # 引擎重启重演重新持仓时 CLOSED 行要能复活为 OPEN；只查 OPEN 会查不到
                 # 已关闭行而走新建分支，UNIQUE(position_id) 冲突导致整轮对账白跑。
@@ -249,7 +267,7 @@ class PaperTradeSync:
                 worker_rows = (
                     db.query(crud.WorkerPosition).filter(crud.WorkerPosition.worker_id == self.worker_id).all()
                 )
-                rows_by_symbol = {row.symbol: row for row in worker_rows}
+                rows_by_instrument = {row.instrument_id: row for row in worker_rows}
 
                 # paper 杠杆取引擎配置（富化列；两平/强平/保证金比率 live 专属，paper 恒 NULL）
                 try:
@@ -259,18 +277,21 @@ class PaperTradeSync:
                 paper_leverage = _config.get("leverage")
 
                 # 引擎有仓的 symbol：upsert（quantity/方向以引擎为准）
-                for symbol, qty in engine_positions.items():
+                for instrument_id, qty in engine_positions.items():
                     if qty == 0.0:
                         continue
-                    row = rows_by_symbol.get(symbol)
-                    dv = derived.get(symbol) or {}
+                    row = rows_by_instrument.get(instrument_id)
+                    dv = derived.get(instrument_id) or {}
                     entry_price = float(dv.get("entry_price") or 0.0)
                     current_price = float(dv.get("current_price") or 0.0)
                     if entry_price == 0.0 or abs(dv.get("quantity", 0.0) - abs(qty)) > 1e-12:
                         # derive 缺行（反手）或数量与引擎不一致：entry 退回最后一笔 fill 价
                         last = (
                             db.query(crud.WorkerTrade.price)
-                            .filter(crud.WorkerTrade.worker_id == self.worker_id, crud.WorkerTrade.symbol == symbol)
+                            .filter(
+                                crud.WorkerTrade.worker_id == self.worker_id,
+                                crud.WorkerTrade.instrument_id == instrument_id,
+                            )
                             .order_by(crud.WorkerTrade.entry_time.desc())
                             .first()
                         )
@@ -291,8 +312,8 @@ class PaperTradeSync:
                     else:
                         row = crud.WorkerPosition(
                             worker_id=self.worker_id,
-                            position_id=f"paper:{self.worker_id}:{symbol}",
-                            symbol=symbol,
+                            position_id=f"paper:{self.worker_id}:{instrument_id}",
+                            instrument_id=instrument_id,
                         )
                         db.add(row)
                         row.opened_at = None
@@ -316,8 +337,8 @@ class PaperTradeSync:
                     row.updated_at = datetime.now()
 
                 # 引擎已无仓的 OPEN 行：标 CLOSED 留痕
-                for symbol, row in rows_by_symbol.items():
-                    if engine_positions.get(symbol, 0.0) == 0.0:
+                for instrument_id, row in rows_by_instrument.items():
+                    if engine_positions.get(instrument_id, 0.0) == 0.0:
                         if row.status != "CLOSED":
                             row.status = "CLOSED"
                             row.quantity = 0.0
@@ -334,16 +355,17 @@ class PaperTradeSync:
 
     def _to_trade_data(self, fill: dict) -> dict:
         """PaperDriver.fills_since 的 fill dict → WorkerTrade 字段映射（键名严格一致）。"""
-        # instrument 是 ("spot", base, quote) / ("swap", base, quote, settle, size)，
-        # 统一取前三位拼 DB symbol 口径（与 LiveTradeSync 的 "BASE/QUOTE" 一致）
-        inst = fill["instrument"]
+        # instrument 仅为合约规格元组；跨模块账务关联只使用显式完整 ID。
+        instrument_id = str(fill["instrument_id"])
+        if instrument_id not in self._instrument_id_set:
+            raise ValueError(f"paper 成交属于未配置的 instrument_id: {instrument_id}")
         quantity = float(fill["quantity"])
         price = float(fill["price"])
 
         return {
             "worker_id": self.worker_id,
             "fill_id": f"paper:{self.worker_id}:{fill['fill_id']}:{fill['timestamp_ns']}",
-            "symbol": f"{inst[1]}/{inst[2]}",
+            "instrument_id": instrument_id,
             "side": normalize_side(fill["taker_side"]),  # 引擎侧 "Buy"/"Sell" → ccxt 口径
             # paper 引擎单向净仓：声明值固定 both、无只减仓概念（铁律2 因此处为固定声明而非推导）
             "position_side": "both",

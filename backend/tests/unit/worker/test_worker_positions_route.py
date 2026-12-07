@@ -16,8 +16,8 @@ from worker.routes import crud, router
 DERIVED_ROW = {
     "id": None,
     "worker_id": 1,
-    "position_id": "derived:1:BTCUSDT",
-    "symbol": "BTCUSDT",
+    "position_id": "derived:1:BTCUSDT.BINANCE",
+    "instrument_id": "BTCUSDT.BINANCE",
     # 对齐 derive_positions_from_trades 真实契约：canonical 键 + deprecated 别名双送
     "position_side": "long",
     "side": "long",
@@ -82,8 +82,8 @@ def test_closed_query_does_not_derive(client, monkeypatch):
     assert r["code"] == 0 and r["data"] == []
 
 
-def test_symbol_side_filters_apply_to_derived(client):
-    r = client.get("/api/v1/workers/1/strategy/positions?symbol=ETHUSDT").json()
+def test_instrument_side_filters_apply_to_derived(client):
+    r = client.get("/api/v1/workers/1/strategy/positions?instrument_id=ETHUSDT.BINANCE").json()
     assert r["data"] == []
     r = client.get("/api/v1/workers/1/strategy/positions?side=LONG").json()
     assert r["data"] == [DERIVED_ROW]  # 大写入参按小写比对命中

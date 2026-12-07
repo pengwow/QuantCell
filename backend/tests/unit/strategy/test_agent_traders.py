@@ -50,6 +50,29 @@ class TestStrategyTrader:
         assert result["confidence"] == 0.8
         assert result["target_position"] == 0.1
 
+    def test_decide_builds_full_instrument_id_context(self):
+        captured = []
+
+        class CaptureStrategy(MockStrategy):
+            def on_bar(self, bar, ctx=None):
+                captured.append((bar, ctx))
+                return super().on_bar(bar, ctx)
+
+        trader = StrategyTrader(CaptureStrategy(), id="test_ctx")
+        trader.decide(
+            {
+                "symbol": "BTCUSDT",
+                "instrument_id": "BTCUSDT.BINANCE",
+                "close": 50000,
+                "features": {"rsi": 50.0},
+            }
+        )
+        assert len(captured) == 1
+        bar, ctx = captured[0]
+        assert bar["instrument_id"] == "BTCUSDT.BINANCE"
+        assert "symbol" not in bar
+        assert ctx.instrument_id == "BTCUSDT.BINANCE"
+
     def test_decide_sell(self):
         """sell 策略正确转换"""
         strategy = MockStrategy(action="sell", confidence=0.6)

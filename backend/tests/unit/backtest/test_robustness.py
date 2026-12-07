@@ -101,11 +101,11 @@ def test_format_axon_results_reports_deflated_sharpe():
     """formatter 挂接：robustness 字段 + metrics 展示项。"""
     formatted = ResultFormatterService.format_axon_results(
         results={"equity_curve": _two_year_curve(), "trades": []},
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
-    entry = formatted["BTCUSDT_1h"]
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
     value = entry["robustness"]["deflated_sharpe"]
     assert value is not None and 0.0 <= value <= 1.0
     metric = next(m for m in entry["metrics"] if m["key"] == "deflated_sharpe")
@@ -116,11 +116,11 @@ def test_format_axon_results_deflated_sharpe_none_when_insufficient():
     """数据不足（仅等值两点、无法分年）→ 稳健性组各指标为 None / 最低档。"""
     formatted = ResultFormatterService.format_axon_results(
         results={"equity_curve": [{"timestamp": MS_2023, "equity": 100.0}], "trades": []},
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
-    entry = formatted["BTCUSDT_1h"]
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
     rb = entry["robustness"]
     # PBO 单品种无比较对象；DSR 无法分年；评级双 None → C
     assert rb["deflated_sharpe"] is None
@@ -288,11 +288,11 @@ def test_format_axon_results_reports_robustness_suite():
     """formatter 挂接：robustness 五键齐备，metrics 含 pbo / robustness_grade 展示项。"""
     formatted = ResultFormatterService.format_axon_results(
         results={"equity_curve": _two_year_curve(), "trades": []},
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
-    entry = formatted["BTCUSDT_1h"]
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
     rb = entry["robustness"]
     assert set(rb) == {"deflated_sharpe", "pbo", "sharpe_ci", "cost_curve", "grade"}
     assert rb["pbo"] is None  # 单品种回测无品种间比较对象

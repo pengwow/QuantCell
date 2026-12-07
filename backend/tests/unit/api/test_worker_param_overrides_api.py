@@ -32,7 +32,9 @@ def worker_row(db):
         schemas.WorkerCreate(
             name=f"param-ov-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
-            trading_config=schemas.TradingConfig(symbols_config=schemas.SymbolsConfig(symbols=["BTCUSDT", "ETHUSDT"])),
+            trading_config=schemas.TradingConfig(
+                instruments_config=schemas.InstrumentsConfig(instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+            ),
         ),
     )
 
@@ -40,13 +42,13 @@ def worker_row(db):
 def test_param_overrides_roundtrip_normalizes_keys(db, worker_row):
     r = client.put(
         f"/api/v1/workers/{worker_row.id}/strategy/param-overrides",
-        json={"overrides": {"BTCUSDT": {"lower": 100.0, "empty": None}, "ETHUSDT": {}}},
+        json={"overrides": {"BTCUSDT.BINANCE": {"lower": 100.0, "empty": None}, "ETHUSDT.BINANCE": {}}},
     )
     assert r.status_code == 200, r.text
     r2 = client.get(f"/api/v1/workers/{worker_row.id}/strategy/param-overrides")
     assert r2.status_code == 200
     data = r2.json()["data"]
-    assert data["BTC/USDT"] == {"lower": 100.0, "empty": None}  # 键已规范化；None 原样保留（读取端过滤）
+    assert data["BTCUSDT.BINANCE"] == {"lower": 100.0, "empty": None}
 
 
 def test_update_worker_does_not_wipe_strategy_params(db, worker_row):

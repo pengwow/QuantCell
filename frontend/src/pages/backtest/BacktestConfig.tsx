@@ -29,7 +29,7 @@ import {
   theme,
 } from 'antd';
 import { PlusOutlined, InfoCircleOutlined, EyeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
-import { backtestApi, configApi } from '../../api';
+import { backtestApi, configApi, exchangeApi } from '../../api';
 import { dataApi } from '../../api/dataApi';
 import { factorApi } from '../../api/factor';
 import type { FactorDetail } from '../../api/factor';
@@ -41,14 +41,21 @@ import PageContainer from '@/components/PageContainer';
 import { usePageBack } from '@/hooks/usePageBack';
 import { setPageTitle } from '@/utils/pageTitle';
 import SymbolSelect from '@/components/SymbolSelect';
-import SymbolParamOverrides from '../../components/strategyParams/SymbolParamOverrides';
+import InstrumentParamOverrides from '../../components/strategyParams/InstrumentParamOverrides';
 import {
   buildMarginSpecsPayload,
   pickDirectSymbols,
   type MarginSpecRow,
 } from './marginSpecs';
+import { cnAFormPayload, validateCnAForm } from './cnAConfig';
 import { formatCashGrouped, formatFeePercent } from './bcFormat';
 import type { Dayjs } from 'dayjs';
+import {
+  findInstrumentIdByRawSymbol,
+  instrumentIdToRawSymbol,
+  instrumentIdVenue,
+  type InstrumentId,
+} from '@/utils/instrumentId';
 // 页面级样式（.bc-grid / .bc-form 等）：全局原语在 global.css 的 .qc-*，此处只补页面缺口
 import './backtest.css';
 
@@ -87,19 +94,24 @@ const extractConfigScalar = (item: unknown): string | number | undefined => {
 // 回测主表单值
 interface BacktestFormValues {
   strategy?: string;
-  symbols?: string[];
+  instrumentIds?: InstrumentId[];
+  /** 仅用于未确定 venue 时提示；回测身份提交不使用 raw symbol。 */
+  exchange?: string;
   timeRange?: [Dayjs, Dayjs];
   interval?: string;
   factorNames?: string[];
   commission?: number;
+  commissionRate?: number;
+  stampDutyRate?: number;
+  transferFeeRate?: number;
   initialCash?: number;
   params?: Record<string, unknown>;
   tradingMode?: string;
   capitalMode?: 'per_symbol' | 'shared';
-  // 按标的参数覆盖（提交进 strategy_config.strategy_params_by_symbol；同时进 localStorage 供恢复）
-  params_by_symbol?: Record<string, Record<string, unknown>>;
-  // 以品种为键存行值：用下标对齐品种在增删时会串写到别的行，symbol 作 key 从根上避免
-  margin_specs?: Record<string, MarginSpecRow>;
+  // 按完整 instrument_id 覆盖参数（提交进 strategy_config.strategy_params_by_instrument）
+  params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
+  // 以 instrument_id 为键存行值，避免增删品种后下标错位。
+  margin_specs?: Record<InstrumentId, MarginSpecRow>;
 }
 
 const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy: propStrategy }) => {
@@ -113,16 +125,19 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const watchedStrategy = Form.useWatch('strategy', form);
   // 主题 token：策略下拉的描述文字取 token 颜色，保证亮暗主题下都协调
   const { token } = theme.useToken();
-  // symbols 可在表单中动态增删，这里按实时值判断是否多品种回测，决定「资金使用方式」是否可用
-  const watchedSymbols = Form.useWatch('symbols', form);
-  const isMultiSymbol = (watchedSymbols?.length ?? 0) > 1;
+  // instrument_ids 可在表单中动态增删，这里按实时值判断是否多品种回测。
+  const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
+  const isMultiSymbol = (watchedInstrumentIds?.length ?? 0) > 1;
+  const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
   // 保证金区块只在永续合约下出现（币本位由后端拦截，前端没有 market 选择器）
   const watchedTradingMode = Form.useWatch('tradingMode', form);
+  const isCnA = watchedTradingMode === 'equity';
   // 行渲染只依赖已注册的 symbols：若反过来依赖 margin_specs 的 watch 值，
   // 字段又要先渲染才注册，两者互锁会导致整个区块永远不渲染
-  const specSymbols = pickDirectSymbols(watchedSymbols);
+  const specInstrumentIds = pickDirectSymbols(watchedInstrumentIds);
   // 页头副标取表单实时值（真实口径）：初始资金/手续费随表单联动，runner 取后端默认 kernel
   const watchedCommission = Form.useWatch('commission', form);
+  const watchedCommissionRate = Form.useWatch('commissionRate', form);
   const watchedInitialCash = Form.useWatch('initialCash', form);
   // 资金使用方式（.qc-seg 形制）：value 沿用后端契约 per_symbol/shared，文案沿用既有词条
   const capitalOptions = [
@@ -138,8 +153,10 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [selectedStrategy, setSelectedStrategy] = useState<Strategy | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
-  // 按标的参数覆盖（spec 2026-11-28）：{symbol: {param: value}}，提交进 strategy_config.strategy_params_by_symbol
-  const [paramsBySymbol, setParamsBySymbol] = useState<Record<string, Record<string, unknown>>>({});
+  // 按完整 instrument_id 覆盖参数：{instrument_id: {param: value}}。
+  const [paramsByInstrument, setParamsByInstrument] = useState<
+    Record<InstrumentId, Record<string, unknown>>
+  >({});
 
   // LLM 类型判定：与后端 _strategy_kind 同口径（策略 params 里 name=mode 的取值 llm，
   // 见 backend/strategy/service.py:353）。表单值优先（用户可覆盖 mode），未改过时回落到档案默认值
@@ -174,7 +191,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const [progressVisible, setProgressVisible] = useState<boolean>(false);
   // 回测前数据预检弹窗状态
   const [precheckVisible, setPrecheckVisible] = useState(false);
-  const [precheckMissing, setPrecheckMissing] = useState<Array<{ symbol: string; interval: string; expected_path: string }>>([]);
+  const [precheckMissing, setPrecheckMissing] = useState<Array<{ instrument_id: InstrumentId; interval: string; expected_path: string }>>([]);
   const [precheckDownloading, setPrecheckDownloading] = useState(false);
   const [precheckDownloadProgress, setPrecheckDownloadProgress] = useState(0);
   const [precheckDownloadMsg, setPrecheckDownloadMsg] = useState('');
@@ -202,6 +219,41 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const stopPollingRef = React.useRef<(() => void) | null>(null);
 
   const [factorOptions, setFactorOptions] = useState<FactorDetail[]>([]);
+  const [exchangeOptions, setExchangeOptions] = useState<{ value: string; label: string }[]>([]);
+  const [loadingExchanges, setLoadingExchanges] = useState(false);
+  const [cnAPools, setCnAPools] = useState<Array<{ id: string | number; name: string; color?: string; symbols: string[] }>>([]);
+
+  const loadExchanges = async () => {
+    setLoadingExchanges(true);
+    try {
+      const response = await configApi.getConfig();
+      const group = response && typeof response.exchange === 'object' && response.exchange !== null
+        ? response.exchange as Record<string, unknown>
+        : {};
+      const enabled = Object.entries(group).flatMap(([key, value]) => {
+        const parts = key.split('.');
+        if (parts[0] !== 'exchange' || parts[2] !== 'is_enabled' || String(value) !== 'true') return [];
+        const scope = parts[1];
+        return [{
+          value: scope,
+          label: String(group[`exchange.${scope}.name`] || scope),
+        }];
+      });
+      if (enabled.length > 0) {
+        setExchangeOptions(enabled);
+        return;
+      }
+      // 与 Worker 创建弹窗一致：配置中没有启用项时展示当前支持的交易所，
+      // 但 venue 仍必须由用户明确选择，不使用默认选中项。
+      const supported = await exchangeApi.getSupportedExchanges();
+      setExchangeOptions((supported.exchanges ?? []).map((value) => ({ value, label: value })));
+    } catch (error) {
+      console.error('Failed to load exchanges for instrument mapping:', error);
+      setExchangeOptions([]);
+    } finally {
+      setLoadingExchanges(false);
+    }
+  };
 
   const loadSystemConfig = async () => {
     try {
@@ -308,14 +360,16 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         const config = JSON.parse(lastConfig);
         console.log('[BacktestConfig] Last saved config loaded:', config);
         
-        // 填充交易标的
-        if (config.symbols && config.symbols.length > 0) {
-          form.setFieldsValue({
-            symbols: config.symbols,
-          });
-          console.log('[BacktestConfig] Symbols auto-filled:', config.symbols);
+        // 旧草稿的 symbols/paramsBySymbol 没有可靠 venue，按要求忽略并重新选择；
+        // 不做静默猜测，也不提交旧字段别名。
+        const instrumentIds = Array.isArray(config.instrumentIds)
+          ? config.instrumentIds.filter((value: unknown): value is InstrumentId =>
+              typeof value === 'string' && value.includes('.'))
+          : [];
+        if (instrumentIds.length > 0) {
+          form.setFieldsValue({ instrumentIds });
         }
-        
+
         // 填充其他配置（如果存在）
         if (config.interval) {
           form.setFieldsValue({ interval: config.interval });
@@ -329,6 +383,18 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         if (config.tradingMode) {
           form.setFieldsValue({ tradingMode: config.tradingMode });
         }
+        if (config.commissionRate !== undefined) {
+          form.setFieldsValue({ commissionRate: config.commissionRate });
+        }
+        if (config.stampDutyRate !== undefined) {
+          form.setFieldsValue({ stampDutyRate: config.stampDutyRate });
+        }
+        if (config.transferFeeRate !== undefined) {
+          form.setFieldsValue({ transferFeeRate: config.transferFeeRate });
+        }
+        if (config.exchange) {
+          form.setFieldsValue({ exchange: config.exchange });
+        }
         if (config.capitalMode !== undefined) {
           form.setFieldsValue({ capitalMode: config.capitalMode });
         }
@@ -337,9 +403,9 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             timeRange: [dayjs(config.startTime), dayjs(config.endTime)],
           });
         }
-        // 按标的覆盖恢复（上次保存的口径；策略未选时 state 先存着，选完策略后覆盖入口即用）
-        if (config.paramsBySymbol && typeof config.paramsBySymbol === 'object') {
-          setParamsBySymbol(config.paramsBySymbol);
+        // 只恢复新草稿的 instrument 覆盖；旧 symbol 键不转换、不提交。
+        if (config.paramsByInstrument && typeof config.paramsByInstrument === 'object') {
+          setParamsByInstrument(config.paramsByInstrument);
         }
       }
     } catch (error) {
@@ -348,18 +414,22 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   };
 
   // 保存回测配置到 localStorage
-  const saveBacktestConfig = (values: BacktestFormValues, symbols: string[]) => {
+  const saveBacktestConfig = (values: BacktestFormValues, instrumentIds: InstrumentId[]) => {
     try {
       const config = {
-        symbols: symbols,
+        instrumentIds,
+        exchange: values.exchange,
         interval: values.interval,
         commission: values.commission,
+        commissionRate: values.commissionRate,
+        stampDutyRate: values.stampDutyRate,
+        transferFeeRate: values.transferFeeRate,
         initialCash: values.initialCash,
         tradingMode: values.tradingMode || 'spot',
         capitalMode: values.capitalMode,
         startTime: values.timeRange?.[0]?.format('YYYY-MM-DD HH:mm:ss'),
         endTime: values.timeRange?.[1]?.format('YYYY-MM-DD HH:mm:ss'),
-        paramsBySymbol: values.params_by_symbol,
+        paramsByInstrument: values.params_by_instrument,
         savedAt: new Date().toISOString(),
       };
       localStorage.setItem('lastBacktestConfig', JSON.stringify(config));
@@ -372,6 +442,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   useEffect(() => {
     loadStrategies();
     loadSystemConfig();
+    loadExchanges();
     loadLastBacktestConfig();
 
     // 组件卸载时清理资源
@@ -390,6 +461,22 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       .listDetail()
       .then((r) => setFactorOptions(r.factors.filter((f) => f.supported)))
       .catch(() => setFactorOptions([]));
+  }, []);
+
+  // A 股不能复用 CryptoSymbol 选项，但自选组是跨市场的；单独加载组及成分，
+  // 由 SymbolSelect 在选择组时按六位代码映射 XSHG/XSHE。
+  useEffect(() => {
+    dataApi.getDataPools().then((response) => {
+      const pools = Array.isArray(response)
+        ? response
+        : (response.data ?? response.pools ?? response.items ?? []);
+      setCnAPools(pools.map((pool) => ({
+        id: pool.id,
+        name: pool.name,
+        color: pool.color ?? undefined,
+        symbols: pool.symbols ?? [],
+      })));
+    }).catch(() => setCnAPools([]));
   }, []);
 
   // 处理从策略管理页面传递过来的策略信息
@@ -420,7 +507,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
       if (fullStrategy.tags && fullStrategy.tags.includes('demo')) {
         form.setFieldsValue({
-          symbols: ['BTC/USDT'],
+          // demo 也必须由用户明确选择 venue，不能硬编码 BINANCE。
           timeRange: [dayjs('2024-01-01'), dayjs('2024-02-01')],
           interval: '15m',
           initialCash: 100000,
@@ -477,7 +564,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
       if (strategy.tags && strategy.tags.includes('demo')) {
         form.setFieldsValue({
-          symbols: ['BTC/USDT'],
+          // demo 也必须由用户明确选择 venue，不能硬编码 BINANCE。
           timeRange: [dayjs('2024-01-01'), dayjs('2024-02-01')],
           interval: '15m',
           initialCash: 100000,
@@ -577,9 +664,9 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       },
       execution: {
         percent: data.execution?.progress || 0,
-        current: data.execution?.completed_symbols || 0,
-        total: data.execution?.total_symbols || 1,
-        currentSymbol: data.execution?.current_symbol || '',
+        current: data.execution?.completed_instruments || 0,
+        total: data.execution?.total_instruments || 1,
+        currentInstrument: data.execution?.current_instrument_id || '',
         message: data.execution?.message || t('backtest_preparing_execution'),
       },
       analysis: {
@@ -682,7 +769,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         percent: 0,
         current: 0,
         total: 1,
-        currentSymbol: '',
+        currentInstrument: '',
         message: t('backtest_step_waiting_data'),
       },
       analysis: {
@@ -788,11 +875,48 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     const pendingData = pendingBacktestDataRef.current;
     if (!pendingData) return;
 
-    // 去重缺失品种和周期
-    const missingSymbols = [...new Set(precheckMissing.map(m => m.symbol))];
+    // 预检返回完整 instrument_id；创建采集任务时在显式边界反解 raw symbol + venue。
+    const missingInstrumentIds = [...new Set(precheckMissing.map(m => m.instrument_id))];
     const missingIntervals = [...new Set(precheckMissing.map(m => m.interval))];
+    const missingSymbols = [...new Set(missingInstrumentIds.map(instrumentIdToRawSymbol))];
+    const missingVenues = [...new Set(missingInstrumentIds.map(instrumentIdVenue))];
     const cfg = pendingData.backtest_config;
 
+    if (cfg.trading_mode === 'equity' && cfg.market === 'cn_a') {
+      const startDate = String(cfg.start_time ?? '').slice(0, 10);
+      const endDate = String(cfg.end_time ?? '').slice(0, 10);
+      setPrecheckDownloading(true);
+      setPrecheckDownloadMsg(t('cn_a_downloading'));
+      try {
+        let completed = 0;
+        for (const instrumentId of missingInstrumentIds) {
+          await backtestApi.downloadCnADaily({
+            instrument_id: instrumentId,
+            start_date: startDate,
+            end_date: endDate,
+          });
+          completed += 1;
+          setPrecheckDownloadProgress(Math.round((completed / missingInstrumentIds.length) * 100));
+        }
+        setPrecheckVisible(false);
+        setProgressVisible(true);
+        message.success(t('cn_a_download_done'));
+        // 重新走 execute，而不是复用预检的“缺失列表”：最终完整性/公司行为由后端门禁判定。
+        await executeBacktest(pendingData);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : t('backtest_unknown_error');
+        setPrecheckDownloadMsg(t('cn_a_download_failed', { message: detail }));
+        message.error(detail);
+      } finally {
+        setPrecheckDownloading(false);
+      }
+      return;
+    }
+
+    if (missingVenues.length !== 1) {
+      message.error(t('instrument_single_venue_download_required'));
+      return;
+    }
     setPrecheckDownloading(true);
     setPrecheckDownloadProgress(0);
     setPrecheckDownloadMsg(t('backtest_download_creating_task'));
@@ -806,6 +930,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         interval: missingIntervals,
         start: cfg.start_time,
         end: cfg.end_time,
+        exchange: missingVenues[0].toLowerCase(),
         candle_type: cfg.trading_mode === 'futures' ? 'future' : 'spot',
       });
       const taskId = downloadRes?.task_id || downloadRes?.data?.task_id;
@@ -867,32 +992,33 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         return;
       }
 
-      // 3. 剔除下载失败的品种，启动回测
-      const allSymbols: string[] = cfg.symbols || [];
-      const remainingSymbols = failedSymbols.length > 0
-        ? allSymbols.filter(s => !failedSymbols.includes(s))
-        : allSymbols;
+      // 3. 剔除下载失败的品种，启动回测；下载进度是 raw，与完整 ID 精确反查比较。
+      const allInstrumentIds: InstrumentId[] = cfg.instrument_ids || [];
+      const failedRawSet = new Set(failedSymbols);
+      const remainingInstrumentIds = failedSymbols.length > 0
+        ? allInstrumentIds.filter(id => !failedRawSet.has(instrumentIdToRawSymbol(id)))
+        : allInstrumentIds;
 
       setPrecheckVisible(false);
       setPrecheckDownloading(false);
       // 预检阶段已关闭进度弹窗，这里重新打开以展示回测进度
       setProgressVisible(true);
 
-      if (remainingSymbols.length === 0) {
+      if (remainingInstrumentIds.length === 0) {
         message.error(t('backtest_no_data_at_all'));
         setProgressVisible(false);
         return;
       }
 
       if (failedSymbols.length > 0) {
-        message.warning(t('backtest_download_skipped_some', { failed: failedSymbols.length, remaining: remainingSymbols.length }));
+        message.warning(t('backtest_download_skipped_some', { failed: failedSymbols.length, remaining: remainingInstrumentIds.length }));
       } else {
         message.success(t('backtest_download_done_start'));
       }
 
       const modifiedData = {
         ...pendingData,
-        backtest_config: { ...cfg, symbols: remainingSymbols },
+        backtest_config: { ...cfg, instrument_ids: remainingInstrumentIds },
       };
       await executeBacktest(modifiedData);
     } catch (e: any) {
@@ -918,28 +1044,45 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         return;
       }
 
-      // 自选组已由 SymbolSelect 在选择时展开成组内标的（不再提交 pool_ 值）
-      const symbols: string[] = values.symbols || [];
+      // 自选组已由 SymbolSelect 按当前 exchange/market_type 展开为完整 ID。
+      const instrumentIds: InstrumentId[] = values.instrumentIds || [];
 
-      if (symbols.length === 0) {
+      if (instrumentIds.length === 0) {
         message.error(t('backtest_symbols_required_msg'));
         setLoading(false);
         return;
       }
+      const venues = [...new Set(instrumentIds.map(instrumentIdVenue))];
+      if (!isCnA && venues.length !== 1) {
+        message.error(t('instrument_single_venue_backtest_required'));
+        setLoading(false);
+        return;
+      }
+      if (isCnA) {
+        const cnError = validateCnAForm({
+          instrumentIds,
+          interval: values.interval,
+          capitalMode: values.capitalMode || 'per_symbol',
+        });
+        if (cnError) {
+          message.error(t(cnError));
+          setLoading(false);
+          return;
+        }
+      }
 
-      // 按标的覆盖：逐标的过滤空值、剔除空覆盖标的（留空=继承，与创建弹窗 cleanStrategyParams 口径一致）
-      const cleanedBySymbol = Object.fromEntries(
-        Object.entries(paramsBySymbol)
-          .map(([sym, raw]) => [
-            sym,
+      // 逐 instrument_id 过滤空值、剔除空覆盖（留空=继承公共参数）。
+      const cleanedByInstrument = Object.fromEntries(
+        Object.entries(paramsByInstrument)
+          .map(([instrumentId, raw]) => [
+            instrumentId,
             Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== '' && v !== null && v !== undefined)),
           ] as const)
           .filter(([, ov]) => Object.keys(ov as Record<string, unknown>).length > 0),
-      );
+      ) as Record<InstrumentId, Record<string, unknown>>;
 
-      // 保存回测配置到 localStorage（含按标的覆盖，供下次打开恢复）
-      values.params_by_symbol = cleanedBySymbol;
-      saveBacktestConfig(values, symbols);
+      values.params_by_instrument = cleanedByInstrument;
+      saveBacktestConfig(values, instrumentIds);
 
       setProgressVisible(true);
       setCurrentStep(0);
@@ -959,10 +1102,12 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         strategy_config: {
           strategy_name: values.strategy,
           params: strategyParams,
-          strategy_params_by_symbol: cleanedBySymbol,
+          strategy_params_by_instrument: cleanedByInstrument,
         },
         backtest_config: {
-          symbols: symbols,
+          instrument_ids: instrumentIds,
+          // A 股 venue 已包含在完整 ID 中，不能再把 XSHG 当加密交易所写入 venue。
+          ...(isCnA ? {} : { venue: venues[0].toLowerCase() }),
           start_time: startTime.format('YYYY-MM-DD HH:mm:ss'),
           end_time: endTime.format('YYYY-MM-DD HH:mm:ss'),
           interval: values.interval,
@@ -970,30 +1115,44 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           initial_cash: values.initialCash,
           factor_names: values.factorNames && values.factorNames.length > 0 ? values.factorNames : null,
           trading_mode: values.tradingMode || 'spot',
-          capital_mode: values.capitalMode || 'per_symbol',
+          capital_mode: isCnA ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
+          ...(isCnA
+            ? cnAFormPayload(values)
+            : { market: '', base_currency: 'USDT' }),
           // 只有永续合约允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
           margin_specs:
             values.tradingMode === 'futures'
-              ? buildMarginSpecsPayload(values.margin_specs, symbols)
+              ? buildMarginSpecsPayload(values.margin_specs, instrumentIds)
               : [],
         },
       };
 
       // 回测前数据预检：检查哪些品种缺少本地数据
       // candle_type 跟随交易模式: 现货 spot / 永续合约 future
-      const candleType = values.tradingMode === 'futures' ? 'future' : 'spot';
+      const candleType = isCnA ? 'stock' : (values.tradingMode === 'futures' ? 'future' : 'spot');
       try {
         const precheck = await backtestApi.precheckData({
-          symbols: symbols,
-          intervals: [values.interval || '15m'],
+          instrument_ids: instrumentIds,
           candle_type: candleType,
+          intervals: [values.interval || '15m'],
+          ...(isCnA
+            ? {
+                start_date: startTime.format('YYYY-MM-DD'),
+                end_date: endTime.format('YYYY-MM-DD'),
+              }
+            : {}),
         });
         if (!precheck.all_available && precheck.missing.length > 0) {
           // 回测尚未启动，关闭进度弹窗，避免盖住下方的"数据缺失提醒"弹窗
           setProgressVisible(false);
           // 有缺失品种：弹窗提示，等待用户确认下载
           pendingBacktestDataRef.current = backtestData;
-          setPrecheckMissing(precheck.missing);
+          // 预检响应仍是 raw symbol；在本次提交的完整 ID 中按反解值精确匹配。
+          setPrecheckMissing(precheck.missing.map((item) => ({
+            instrument_id: findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ?? item.symbol,
+            interval: item.interval,
+            expected_path: item.expected_path,
+          })));
           setPrecheckVisible(true);
           setLoading(false);
           return;
@@ -1073,10 +1232,15 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     <PageContainer
       title={t('backtest_config')}
       onBack={handleBack}
-      subtitle={t('bc_subtitle', {
-        cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-        fee: formatFeePercent(watchedCommission ?? 0.001),
-      })}
+      subtitle={isCnA
+        ? t('cn_a_subtitle', {
+            cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+            fee: formatFeePercent(watchedCommissionRate ?? 0.00025),
+          })
+        : t('bc_subtitle', {
+            cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+            fee: formatFeePercent(watchedCommission ?? 0.001),
+          })}
       actions={
         <>
           <Button
@@ -1187,19 +1351,50 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
               </Form.Item>
 
               <Form.Item
-                name="symbols"
-                label={t('backtest_symbols')}
-                rules={[{ required: true, message: t('backtest_symbols_required') }]}
+                name="instrumentIds"
+                label={t('backtest_instruments')}
+                rules={[{ required: true, message: t('backtest_instruments_required') }]}
               >
                 <SymbolSelect
                   mode="multiple"
-                  placeholder={t('backtest_symbols_placeholder')}
+                  placeholder={isCnA ? t('cn_a_instruments_placeholder') : t('backtest_instruments_placeholder')}
                   style={{ width: '100%' }}
-                  query={{ type: 'spot', exchange: 'binance' }}
+                  // A 股不展示 CryptoSymbol 驱动的直接标的；自选组是跨市场数据，
+                  // 单独加载并按代码段展开，避免误展示加密交易对。
+                  source={isCnA ? { dataPools: cnAPools, directSymbols: [] } : undefined}
+                  query={!isCnA && watchedExchange ? {
+                    type: watchedTradingMode === 'futures' ? 'future' : 'spot',
+                    exchange: watchedExchange,
+                  } : undefined}
+                  instrumentMode={{
+                    exchange: watchedExchange,
+                    marketType: watchedTradingMode,
+                    market: isCnA ? 'cn_a' : 'crypto',
+                  }}
                   maxTagCount={3}
                   maxTagPlaceholder={(omittedValues) => t('backtest_max_tags_more', { num: omittedValues.length })}
                 />
               </Form.Item>
+
+              {!isCnA && (
+                <Form.Item
+                  name="exchange"
+                  label={t('instrument_venue')}
+                  rules={[{ required: true, message: t('instrument_venue_required') }]}
+                >
+                  <Select
+                    loading={loadingExchanges}
+                    placeholder={t('instrument_venue_select_placeholder')}
+                    options={exchangeOptions}
+                    onChange={() => {
+                      // 切换 venue/market 后旧完整 ID 可能指向另一交易所或永续口径，
+                      // 不做静默改写；要求用户重新选择，避免提交与界面上下文不一致。
+                      form.setFieldValue('instrumentIds', []);
+                      setParamsByInstrument({});
+                    }}
+                  />
+                </Form.Item>
+              )}
 
               {/* demo .m2col 位：时间范围一个 RangePicker 占两列，起止两个输入框即两个日期位 */}
               <Form.Item
@@ -1219,8 +1414,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 label={t('bc_kline_interval')}
                 rules={[{ required: true, message: t('backtest_interval_required') }]}
               >
-                {/* demo .qc-seg 形制：档位与原 Select 全集一致，不设第二种能力 */}
-                <Segmented className="qc-mono" options={INTERVAL_OPTIONS} />
+                {/* A 股首轮只放行 1d；禁用其他档位，避免提交后才被后端拒绝。 */}
+                <Segmented
+                  className="qc-mono"
+                  options={INTERVAL_OPTIONS.map((option) => ({ ...option, disabled: isCnA && option.value !== '1d' }))}
+                />
               </Form.Item>
 
               <Form.Item
@@ -1229,9 +1427,36 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 rules={[{ required: true, message: t('backtest_trading_mode_required') }]}
                 extra={t('backtest_trading_mode_extra')}
               >
-                <Select placeholder={t('backtest_trading_mode_required')}>
+                <Select
+                  placeholder={t('backtest_trading_mode_required')}
+                  onChange={(mode) => {
+                    // 现货/永续/A 股身份规则不同，切换后要求重新选择完整 ID；
+                    // 同时清理市场专属字段，防止 USDT/杠杆/费率残留到下一种模式。
+                    form.setFieldValue('instrumentIds', []);
+                    form.setFieldValue('margin_specs', {});
+                    setParamsByInstrument({});
+                    if (mode === 'equity') {
+                      form.setFieldsValue({
+                        interval: '1d',
+                        capitalMode: 'per_symbol',
+                        baseCurrency: 'CNY',
+                        commissionRate: 0.00025,
+                        stampDutyRate: 0.0005,
+                        transferFeeRate: 0.00001,
+                      });
+                    } else {
+                      form.setFieldsValue({
+                        baseCurrency: 'USDT',
+                        commissionRate: null,
+                        stampDutyRate: 0,
+                        transferFeeRate: 0,
+                      });
+                    }
+                  }}
+                >
                   <Option value="spot">{t('trading_mode_spot')}</Option>
                   <Option value="futures">{t('backtest_futures')}</Option>
+                  <Option value="equity">{t('trading_mode_cn_a_equity')}</Option>
                 </Select>
               </Form.Item>
 
@@ -1246,23 +1471,34 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             {/* 卡 2 · 成本与账户 */}
             <Card title={t('backtest_cost_account')} className="qc-card bc-card">
               <div className="bc-m2col">
-                <Form.Item
-                  name="commission"
-                  label={t('bc_commission_side')}
-                  rules={[{ required: true, message: t('backtest_commission_placeholder') }]}
-                >
-                  <InputNumber
-                    placeholder={t('backtest_commission_placeholder')}
-                    min={0}
-                    max={1}
-                    step={0.0001}
-                    style={{ width: '100%' }}
-                  />
-                </Form.Item>
+                {isCnA ? (
+                  <Form.Item
+                    name="commissionRate"
+                    label={t('cn_a_commission_rate')}
+                    extra={t('cn_a_commission_extra')}
+                    rules={[{ required: true, message: t('cn_a_commission_required') }]}
+                  >
+                    <InputNumber min={0} max={1} step={0.00001} style={{ width: '100%' }} />
+                  </Form.Item>
+                ) : (
+                  <Form.Item
+                    name="commission"
+                    label={t('bc_commission_side')}
+                    rules={[{ required: true, message: t('backtest_commission_placeholder') }]}
+                  >
+                    <InputNumber
+                      placeholder={t('backtest_commission_placeholder')}
+                      min={0}
+                      max={1}
+                      step={0.0001}
+                      style={{ width: '100%' }}
+                    />
+                  </Form.Item>
+                )}
 
                 <Form.Item
                   name="initialCash"
-                  label={t('backtest_initial_cash')}
+                  label={isCnA ? t('cn_a_initial_cash_cny') : t('backtest_initial_cash')}
                   rules={[{ required: true, message: t('backtest_initial_cash_placeholder') }]}
                 >
                   <InputNumber
@@ -1275,18 +1511,31 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 </Form.Item>
               </div>
 
+              {isCnA && (
+                <div className="bc-m2col">
+                  <Form.Item name="stampDutyRate" label={t('cn_a_stamp_duty')} extra={t('cn_a_stamp_duty_extra')}>
+                    <InputNumber min={0} max={1} step={0.00001} style={{ width: '100%' }} />
+                  </Form.Item>
+                  <Form.Item name="transferFeeRate" label={t('cn_a_transfer_fee')} extra={t('cn_a_transfer_fee_extra')}>
+                    <InputNumber min={0} max={1} step={0.000001} style={{ width: '100%' }} />
+                  </Form.Item>
+                </div>
+              )}
+
               <Form.Item
                 name="capitalMode"
                 label={t('backtest_capital_mode')}
                 initialValue="per_symbol"
                 extra={
-                  isMultiSymbol
-                    ? t('backtest_capital_mode_multi_hint')
-                    : t('backtest_capital_mode_single_hint')
+                  isCnA
+                    ? t('cn_a_capital_mode_hint')
+                    : isMultiSymbol
+                      ? t('backtest_capital_mode_multi_hint')
+                      : t('backtest_capital_mode_single_hint')
                 }
               >
-                {/* demo .qc-seg 形制；value 仍是后端契约 per_symbol/shared，含义不变 */}
-                <Segmented disabled={!isMultiSymbol} options={capitalOptions} />
+                {/* A 股只允许每标的独立 CNY 现金池；shared 不提供，避免提交非法组合。 */}
+                <Segmented disabled={isCnA || !isMultiSymbol} options={capitalOptions} />
               </Form.Item>
 
               <Form.Item
@@ -1319,20 +1568,20 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 >
                   {/* antd v6 下 space-y-* 会被 CSS-in-JS 覆盖失效，行间距必须用 Space 自己产生 */}
                   <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-                    {specSymbols.length === 0 ? (
+                    {specInstrumentIds.length === 0 ? (
                       <span style={{ color: 'color-mix(in srgb, var(--tw-color-foreground) 50%, transparent)' }}>{t('backtest_select_symbols_first')}</span>
                     ) : (
                       // 行按品种键绑定：字段名里带 symbol，不再用下标对齐，
                       // 品种增删时自然对应，也就不会被 watch 与条件渲染互锁
-                      specSymbols.map((symbol) => (
-                        <Flex key={symbol} gap="small" align="center">
-                          <span className="qc-mono" style={{ minWidth: 100 }}>{symbol}</span>
+                      specInstrumentIds.map((instrumentId) => (
+                        <Flex key={instrumentId} gap="small" align="center">
+                          <span className="qc-mono" style={{ minWidth: 180 }}>{instrumentId}</span>
                           {/* addonAfter 在 antd v6 已废弃，官方迁移方式是 Space.Compact + 禁用按钮作后缀。
                               注意 Space.Compact 必须在 Form.Item 外面：noStyle Form.Item 通过 cloneElement
                               把 value/onChange 注入直接子元素，若直接子元素是 Compact div 容器则 InputNumber 拿不到值 */}
                           <Space.Compact>
                             <Form.Item
-                              name={['margin_specs', symbol, 'leverage']}
+                              name={['margin_specs', instrumentId, 'leverage']}
                               initialValue={1}
                               noStyle
                             >
@@ -1343,7 +1592,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                             </Button>
                           </Space.Compact>
                           <Form.Item
-                            name={['margin_specs', symbol, 'margin_mode']}
+                            name={['margin_specs', instrumentId, 'margin_mode']}
                             initialValue="cross"
                             noStyle
                           >
@@ -1405,12 +1654,12 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                       </Col>
                     ))}
                   </Row>
-                  {/* 按标的参数覆盖入口（spec 2026-11-28）：多标的逐标的差异参数 */}
-                  <SymbolParamOverrides
+                  {/* 按完整 instrument_id 覆盖策略参数。 */}
+                  <InstrumentParamOverrides
                     schema={selectedStrategy.params}
-                    symbols={watchedSymbols ?? []}
-                    value={paramsBySymbol}
-                    onChange={setParamsBySymbol}
+                    instrumentIds={watchedInstrumentIds ?? []}
+                    value={paramsByInstrument}
+                    onChange={setParamsByInstrument}
                     baseValues={(watchedParams ?? {}) as Record<string, unknown>}
                   />
                 </Flex>
@@ -1459,8 +1708,8 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--tw-color-border-secondary)', borderRadius: 6, padding: 12 }}>
             <Space wrap size={[8, 8]}>
               {precheckMissing.map((m, i) => (
-                <Tag key={`${m.symbol}-${m.interval}-${i}`} color="orange" style={{ fontFamily: 'monospace' }}>
-                  {m.symbol} · {m.interval}
+                <Tag key={`${m.instrument_id}-${m.interval}-${i}`} color="orange" style={{ fontFamily: 'monospace' }}>
+                  {m.instrument_id} · {m.interval}
                 </Tag>
               ))}
             </Space>

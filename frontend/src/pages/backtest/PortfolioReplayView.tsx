@@ -257,17 +257,17 @@ const KlineBackground = ({ symbol, interval, klines, trades, currentMs }: KlineB
 // ============================== 主组件 ==============================
 interface PortfolioReplayViewProps {
   backtestId: string;
-  symbols: string[];
+  instrumentIds: string[];
 }
 
-const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) => {
+const PortfolioReplayView = ({ backtestId, instrumentIds }: PortfolioReplayViewProps) => {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const colors = useQuantColors();
 
   const [data, setData] = useState<PortfolioReplayData | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [bgSymbol, setBgSymbol] = useState(symbols[0] ?? '');
+  const [bgInstrument, setBgInstrument] = useState(instrumentIds[0] ?? '');
   const [bgKlines, setBgKlines] = useState<ReplayKline[]>([]);
   const [bgTrades, setBgTrades] = useState<ReplayTrade[]>([]);
   // 首个品种挂载即加载，初始按加载中渲染占位
@@ -312,11 +312,11 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
 
   // 加载行情背景品种的 K 线（复用单品种 replay 接口，K 线不进组合接口）
   useEffect(() => {
-    if (!bgSymbol) return;
+    if (!bgInstrument) return;
     let cancelled = false;
     setBgLoading(true);
     backtestApi
-      .getReplayData(backtestId, bgSymbol)
+      .getReplayData(backtestId, bgInstrument)
       .then((res) => {
         if (cancelled) return;
         setBgKlines(res.kline_data ?? []);
@@ -332,7 +332,7 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
     return () => {
       cancelled = true;
     };
-  }, [backtestId, bgSymbol, message, t]);
+  }, [backtestId, bgInstrument, message, t]);
 
   const currentMs = data ? data.start_ms + gridIndex * data.grid_step_ms : 0;
 
@@ -394,16 +394,16 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
     const latest = new Map<string, PortfolioPositionEvent>();
     for (const ev of data.position_events) {
       if (ev.t > currentMs) break;
-      latest.set(ev.symbol, ev);
+      latest.set(ev.instrument_id, ev);
     }
     const rows: PositionRow[] = [];
-    latest.forEach((ev, symbol) => {
+    latest.forEach((ev, instrumentId) => {
       if (ev.quantity === 0) return;
-      const prices = data.position_prices[symbol] ?? [];
+      const prices = data.position_prices[instrumentId] ?? [];
       const priceIdx = bisectRight<[number, number]>(prices, currentMs, (p) => p[0]) - 1;
       const price = priceIdx >= 0 ? prices[priceIdx][1] : ev.avg_cost;
       rows.push({
-        symbol,
+        symbol: instrumentId,
         quantity: ev.quantity,
         avg_cost: ev.avg_cost,
         price,
@@ -422,7 +422,7 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
   const allTableTrades = useMemo<TradeTableTrade[]>(() => data?.trades ?? [], [data]);
 
   // 「保证金占用」列杠杆表：仅启用保证金时渲染（与详情页/单品种回放口径一致）
-  const leverageBySymbol = buildLeverageMap(data?.margin_applied, data?.margin_specs_effective);
+  const leverageByInstrument = buildLeverageMap(data?.margin_applied, data?.margin_specs_effective);
 
   // 新成交出现时记录最新一笔的时间戳（用于行高亮）
   const filledCountRef = useRef(0);
@@ -570,10 +570,10 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
         title={t('backtest_market_bg_title')}
         extra={
           <Select
-            value={bgSymbol}
-            onChange={setBgSymbol}
+            value={bgInstrument}
+            onChange={setBgInstrument}
             style={{ width: 160 }}
-            options={symbols.map((s) => ({ label: s, value: s }))}
+            options={instrumentIds.map((instrumentId) => ({ label: instrumentId, value: instrumentId }))}
           />
         }
         styles={{ body: { height: CHART_HEIGHT, padding: 0, overflow: 'hidden' } }}
@@ -588,8 +588,8 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
           </div>
         ) : (
           <KlineBackground
-            key={bgSymbol}
-            symbol={bgSymbol}
+            key={bgInstrument}
+            symbol={bgInstrument}
             interval={data.interval}
             klines={bgKlines}
             trades={bgTrades}
@@ -626,7 +626,7 @@ const PortfolioReplayView = ({ backtestId, symbols }: PortfolioReplayViewProps) 
         <TradeTable
           data={allTableTrades.slice(0, filledCount)}
           pagination
-          leverageBySymbol={leverageBySymbol}
+          leverageByInstrument={leverageByInstrument}
           rowClassName={(record) => (record.timestamp === lastFilledTs ? 'portfolio-new-trade' : '')}
         />
       </Card>

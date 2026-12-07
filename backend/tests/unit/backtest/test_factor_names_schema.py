@@ -5,7 +5,7 @@ from backtest.schemas import BacktestConfig
 
 def _config(**overrides):
     base = {
-        "symbols": ["BTCUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
         "start_time": "2024-01-01 00:00:00",
         "end_time": "2024-02-01 00:00:00",
     }

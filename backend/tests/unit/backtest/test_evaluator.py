@@ -36,7 +36,7 @@ def _build_strategy(params: dict):
     return DualMA(
         StrategyConfig(
             name="dual_ma",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             params={"fast": int(params["fast"]), "slow": int(params["slow"])},
         )
     )
@@ -45,7 +45,7 @@ def _build_strategy(params: dict):
 def _make_evaluator(**overrides) -> BacktestEvaluator:
     kwargs: dict = dict(
         data=_make_ohlcv(),
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         build_strategy=_build_strategy,
         param_space={"fast": (3, 10), "slow": (15, 40)},
         initial_cash=100_000.0,

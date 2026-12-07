@@ -19,6 +19,12 @@ from strategy.swarm_orchestrator import (
 class TestSwarmOrchestrator:
     """SwarmOrchestrator 装配与行为测试。"""
 
+    def test_composite_config_uses_full_instrument_id(self):
+        orch = SwarmOrchestrator(adapter=MagicMock(), instrument_id="BTCUSDT.BINANCE", enable_trajectory=False)
+        orch.add_strategy(MagicMock())
+        composite = orch._build_composite_strategy()
+        assert composite.config.instrument_id == "BTCUSDT.BINANCE"
+
     def test_build_with_strategies_only(self):
         """只注册规则策略, build() 应返回可 process_bar 的 loop。"""
         adapter = MagicMock()
@@ -30,7 +36,9 @@ class TestSwarmOrchestrator:
 
                 return SimpleNamespace(action_type="buy", confidence=0.9, target_position=0.2)
 
-        orch = SwarmOrchestrator(adapter=adapter, symbol="BTCUSDT", initial_cash=100_000, enable_trajectory=False)
+        orch = SwarmOrchestrator(
+            adapter=adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=100_000, enable_trajectory=False
+        )
         orch.add_strategy(SimpleStrategy())
         loop = orch.build()
 
@@ -63,7 +71,9 @@ class TestSwarmOrchestrator:
             "action": {"tool": "buy", "args": {"target_position": 0.3}},
         }
 
-        orch = SwarmOrchestrator(adapter=adapter, symbol="BTCUSDT", initial_cash=100_000, enable_trajectory=False)
+        orch = SwarmOrchestrator(
+            adapter=adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=100_000, enable_trajectory=False
+        )
         orch.add_llm_agent(mock_agent, id="test_llm")
         loop = orch.build()
 
@@ -99,7 +109,9 @@ class TestSwarmOrchestrator:
             "action": {"tool": "buy", "args": {"target_position": 0.25}},
         }
 
-        orch = SwarmOrchestrator(adapter=adapter, symbol="BTCUSDT", initial_cash=100_000, enable_trajectory=False)
+        orch = SwarmOrchestrator(
+            adapter=adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=100_000, enable_trajectory=False
+        )
         orch.add_strategy(TrendStrategy())
         orch.add_llm_agent(mock_llm, id="llm_trend")
         loop = orch.build()
@@ -143,7 +155,7 @@ class TestSwarmOrchestrator:
 
         cfg = OrchestratorConfig(
             adapter=adapter,
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             initial_cash=80_000,
             strategies=[StrategySpec(strategy=S1())],
             llm_agents=[LLMAgentSpec(react_agent=mock_llm, id="cfg_llm")],
@@ -177,7 +189,9 @@ class TestSwarmOrchestrator:
 
                 return SimpleNamespace(action_type="buy", confidence=1.0, target_position=0.9)
 
-        orch = SwarmOrchestrator(adapter=adapter, symbol="BTCUSDT", initial_cash=50_000, enable_trajectory=False)
+        orch = SwarmOrchestrator(
+            adapter=adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=50_000, enable_trajectory=False
+        )
         orch.add_strategy(BigOrder())
         orch.attach_risk_service(risk_config={"max_order_value": 30000})
         loop = orch.build()
@@ -231,7 +245,9 @@ class TestCompositeAssembly:
         """默认 assembly="loop": 每个规则策略各自注册为一个投票者。"""
         adapter = MagicMock()
         adapter.place_order.return_value = {"order_id": "loop_mode"}
-        orch = SwarmOrchestrator(adapter=adapter, symbol="BTCUSDT", initial_cash=100_000, enable_trajectory=False)
+        orch = SwarmOrchestrator(
+            adapter=adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=100_000, enable_trajectory=False
+        )
         for strategy in self._two_buy_strategies():
             orch.add_strategy(strategy)
         loop = orch.build()
@@ -247,7 +263,7 @@ class TestCompositeAssembly:
         adapter.place_order.return_value = {"order_id": "composite_mode"}
         orch = SwarmOrchestrator(
             adapter=adapter,
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             initial_cash=100_000,
             enable_trajectory=False,
             assembly="composite",
@@ -266,7 +282,13 @@ class TestCompositeAssembly:
 
     def test_unsupported_voting_with_composite_raises(self):
         """composite 模式不支持 unanimous, 构造期应给出明确错误。"""
-        orch = SwarmOrchestrator(adapter=MagicMock(), enable_trajectory=False, voting="unanimous", assembly="composite")
+        orch = SwarmOrchestrator(
+            adapter=MagicMock(),
+            instrument_id="BTCUSDT.BINANCE",
+            enable_trajectory=False,
+            voting="unanimous",
+            assembly="composite",
+        )
         orch.add_strategy(self._two_buy_strategies()[0])
         with pytest.raises(ValueError):
             orch.build()

@@ -23,6 +23,9 @@ class FakeAgent:
         self.llm_backend = llm_backend
         self.model = model
         self.workspace = workspace
+        # 真实 AgentLoop 持有 ToolRegistry；factory 装配时会把信任模式/审批超时
+        # 同步到该注册表（Task 7），替身需带上对应属性
+        self.tools = types.SimpleNamespace(allow_dangerous=False, approval_timeout=120.0)
 
     def register_tool(self, tool):
         pass
@@ -39,7 +42,11 @@ def factory_env(monkeypatch):
     monkeypatch.setattr(f, "AgentLoop", FakeAgent)
     import agent.tools
 
-    monkeypatch.setattr(agent.tools, "create_registry", lambda ws: types.SimpleNamespace(_tools={}))
+    monkeypatch.setattr(
+        agent.tools,
+        "create_registry",
+        lambda ws: types.SimpleNamespace(_tools={}, allow_dangerous=False, approval_timeout=120.0),
+    )
     monkeypatch.setattr(f, "get_persistent_dir", lambda *a: Path(tempfile.mkdtemp()))
     f._agent_instance = None
     f._agent_signature = None

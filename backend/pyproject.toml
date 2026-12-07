@@ -3,7 +3,9 @@ name = "backend"
 version = "0.0.1"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.14"
+# 3.15-only：与上游 axon-quant 0.27.0（requires-python=">=3.15,<3.16"）对齐，
+# 避免 uv 在 3.14/3.15 跨界解析病态组合（见 docs/migration-reports/python-3.15-upgrade.md §3.4）
+requires-python = ">=3.15,<3.16"
 dependencies = [
     "aiohttp>=3.13.2",
     "aiosmtplib>=4.0.0",
@@ -13,7 +15,7 @@ dependencies = [
     "bcrypt>=5.0.0",
     "ccxt>=4.5.24",
     "certifi>=2025.11.12",
-    "duckdb>=1.4.2",
+    "duckdb>=2.0.1",
     "duckdb-engine>=0.17.0",
     "fastapi-i18n>=0.12.0",
     "fastapi[standard]>=0.136.1",
@@ -39,7 +41,7 @@ dependencies = [
     "uvicorn>=0.38.0",
     "yfinance>=1.1.0",
     "python-binance>=1.0.37",
-    "axon-quant>=0.20.0",
+    "axon-quant>=0.28.0",
     "openai>=2.26.0",
     "toml>=0.10.2",
     "psutil>=7.1.3",
@@ -55,6 +57,7 @@ dependencies = [
     "prometheus-client>=0.26.0",
     "mcp>=2.3.0",
     "websockets-proxy>=0.1.3",
+    "akshare>=1.20.74",
 ]
 
 [tool.pytest.ini_options]
@@ -122,7 +125,10 @@ dev = [
     "flake8>=7.3.0",
     "mypy>=1.18.2",
     "onnx>=1.19.0",
-    "onnxruntime>=1.23.0",
+    # onnxruntime 官方未发布 cp315 wheel（截至 1.32.0，无 abi3 变体）；3.15 下随 marker
+    # 跳过安装，tests/unit/inference/test_onnx_smoke.py 的 importorskip 自动降级 skip。
+    # 官方发 cp315 后可移除 marker（跟踪项记入迁移报告 §6）
+    "onnxruntime>=1.23.0; python_version < '3.15'",
     "pre-commit>=4.0.0",
     "pytest>=9.0.1",
     "pytest-asyncio>=0.23.0",
@@ -134,7 +140,7 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py315"
 line-length = 120
 
 [tool.ruff.lint]
@@ -181,12 +187,31 @@ quantcell = "cli.__main__:main"
 [tool.uv]
 package = true
 
-# 引擎走本地 path 依赖：PyPI 0.23.0 不含嵌套 runtime 修复（048bd83/9687a8f）
-# 与 on_progress 绑定（f81efc2），registry 依赖会让 uv sync 永远装回旧 .so，
-# 回测 cascade 决策层在嵌套 tokio runtime 下 panic。
+# 传递依赖 cp315 wheel 强制下限：这 4 个包的旧锁定版（cffi 2.0.0 / pydantic-core 2.46.4 /
+# uvloop 0.22.1 / zlib-ng 1.0.0）在 Python 3.15 解析域下被 uv 折叠为 sdist-only（无 cp315 wheel,
+# uv sync 会触发源码编译）。依赖图中无显式精确约束可改，用 override 提升下限让 resolver 选到
+# 携带 cp315 的最新版。等到这些包的上游引用者自身要求更高版本后可移除本节。
+# （诊断过程见 docs/migration-reports/py315-baseline/）
+override-dependencies = [
+    "cffi>=2.1.0",
+    "pydantic-core>=2.48.0",
+    "uvloop>=0.23.0",
+    "zlib-ng>=1.1.0",
+]
+
+# 引擎依赖走 PyPI registry（0.27.0 起 wheel 矩阵齐全：cp315/cp315t ×
+# mac arm64 / manylinux x86_64 / win + sdist）。历史看这里曾是 path 依赖覆盖
+# （[tool.uv.sources] axon-quant = { path = "../../axon_quant" }），理由是
+# PyPI 0.23.0 缺嵌套 runtime 修复与 on_progress 绑定；0.27.0 上 PyPI 后理由
+# 消失，且 path 依赖存在 uv 不感知 .rs 源码变化、需 --reinstall-package 同步、
+# CI 需 checkout 上游仓库等一串坑，故回归 registry。
+# 0.28.0 起临时恢复 path 覆盖：signed-REST 迁移（ccxt 签名调用 → 引擎直连）
+# 需要引擎新增的 6 个签名端点方法，0.28.0 尚未发布 PyPI；发布后撤销此覆盖
+# 回归 registry。同步标准命令见项目规则：uv sync --frozen --reinstall-package axon-quant。
+# conformance 门禁（tests/conformance/）是针对引擎契约的实跑断言，
+# 本地 cargo build 与 PyPI wheel 行为差异会最先在这里暴露。
 [tool.uv.sources]
 axon-quant = { path = "../../axon_quant" }
-
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["*"]

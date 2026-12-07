@@ -20,7 +20,7 @@ def _bars(prices: list[float], extra: dict | None = None) -> list[dict]:
 def test_funding_arbitrage_sell_on_positive_funding():
     """funding > 0 持续 N bar → 卖（做空吃费率）。"""
     s = FundingArbitrage(StrategyConfig(name="funding_arbitrage", params={"min_hold_bars": 3}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     actions = [s.on_bar({"close": 100.0, "funding_rate": 0.001, "timestamp": i}, ctx) for i in range(5)]
     assert any(str(a.action_type) == "sell" for a in actions), f"持续 5 bar funding > 0 应至少触发一次 sell: {actions}"
 
@@ -28,7 +28,7 @@ def test_funding_arbitrage_sell_on_positive_funding():
 def test_funding_arbitrage_buy_on_negative_funding():
     """funding < 0 持续 N bar → 买（做多吃费率）。"""
     s = FundingArbitrage(StrategyConfig(name="funding_arbitrage", params={"min_hold_bars": 3}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     actions = [s.on_bar({"close": 100.0, "funding_rate": -0.001, "timestamp": i}, ctx) for i in range(5)]
     assert any(str(a.action_type) == "buy" for a in actions), f"持续 5 bar funding < 0 应至少触发一次 buy: {actions}"
 
@@ -36,7 +36,7 @@ def test_funding_arbitrage_buy_on_negative_funding():
 def test_funding_arbitrage_hold_on_zero_funding():
     """funding ≈ 0 → 持仓不动（FLAT）。"""
     s = FundingArbitrage(StrategyConfig(name="funding_arbitrage"))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     a = s.on_bar({"close": 100.0, "funding_rate": 0.0, "timestamp": 0}, ctx)
     assert str(a.action_type) == "hold"
 
@@ -46,7 +46,7 @@ def test_funding_arbitrage_hold_on_zero_funding():
 
 def test_cross_sectional_hold_while_warming_up():
     s = CrossSectional(StrategyConfig(name="cross_sectional", params={"lookback": 5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     a = s.on_bar({"close": 100.0, "cross_sectional_rank": 1}, ctx)
     assert str(a.action_type) == "hold"
 
@@ -54,7 +54,7 @@ def test_cross_sectional_hold_while_warming_up():
 def test_cross_sectional_buy_top1_strong_momentum():
     """rank=1 + 强动量 → buy。"""
     s = CrossSectional(StrategyConfig(name="cross_sectional", params={"lookback": 5, "top_k": 1, "threshold": 0.1}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     # 5 根平 + 上涨 30%
     prices = [100.0] * 6 + [130.0]
     actions = [s.on_bar({"close": p, "cross_sectional_rank": 1}, ctx) for p in prices]
@@ -69,7 +69,7 @@ def test_cross_sectional_hold_when_not_top1():
             params={"lookback": 5, "top_k": 1, "threshold": 0.05},
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     prices = [100.0] * 6 + [200.0]
     actions = [s.on_bar({"close": p, "cross_sectional_rank": 0}, ctx) for p in prices]
     assert not any(str(a.action_type) == "buy" for a in actions), f"不应触发 buy: {actions}"
@@ -80,7 +80,7 @@ def test_cross_sectional_hold_when_not_top1():
 
 def test_mean_reversion_rl_hold_while_warming_up():
     s = MeanReversionRL(StrategyConfig(name="mean_reversion_rl", params={"bb_period": 5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     a = s.on_bar({"close": 100.0}, ctx)
     assert str(a.action_type) == "hold"
 
@@ -88,7 +88,7 @@ def test_mean_reversion_rl_hold_while_warming_up():
 def test_mean_reversion_rl_buy_on_oversold_low_vol():
     """价格破下轨 + 低波动 → buy。"""
     s = MeanReversionRL(StrategyConfig(name="mean_reversion_rl", params={"bb_period": 10, "std_mult": 0.5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     # 10 根稳定 + 大跌
     prices = [100.0] * 11 + [70.0]
     actions = [s.on_bar({"close": p}, ctx) for p in prices]
@@ -98,7 +98,7 @@ def test_mean_reversion_rl_buy_on_oversold_low_vol():
 def test_mean_reversion_rl_sell_on_overbought():
     """价格破上轨 → sell。"""
     s = MeanReversionRL(StrategyConfig(name="mean_reversion_rl", params={"bb_period": 10, "std_mult": 0.5}))
-    ctx = StrategyContext(symbol="BTCUSDT")
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE")
     prices = [100.0] * 11 + [130.0]
     actions = [s.on_bar({"close": p}, ctx) for p in prices]
     assert any(str(a.action_type) == "sell" for a in actions), f"未触发 sell: {actions}"
@@ -127,7 +127,7 @@ def test_funding_arbitrage_enters_long_funding_state():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     for i in range(5):
         a = s.on_bar({"close": 50000.0, "funding_rate": 0.001, "timestamp": i}, ctx)
     assert s._state == FundingState.LONG_FUNDING, f"应进入 LONG_FUNDING, 实际 {s._state}"
@@ -150,7 +150,7 @@ def test_funding_arbitrage_exits_on_threshold_drop():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     # 5 bar funding > entry → LONG_FUNDING
     for i in range(5):
         s.on_bar({"close": 50000.0, "funding_rate": 0.001, "timestamp": i}, ctx)
@@ -176,7 +176,7 @@ def test_funding_arbitrage_hold_counter_resets_on_noise():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     # 7 bar funding > entry
     for i in range(7):
         s.on_bar({"close": 50000.0, "funding_rate": 0.001, "timestamp": i}, ctx)
@@ -208,7 +208,7 @@ def test_funding_arbitrage_spot_leg_disabled_single_leg():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     for i in range(5):
         a = s.on_bar({"close": 50000.0, "funding_rate": 0.001, "timestamp": i}, ctx)
     from strategy.templates.funding_arbitrage import FundingState
@@ -231,7 +231,7 @@ def test_funding_arbitrage_spot_margin_disabled_downgrades():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     for i in range(5):
         a = s.on_bar({"close": 50000.0, "funding_rate": -0.001, "timestamp": i}, ctx)
     from strategy.templates.funding_arbitrage import FundingState
@@ -254,7 +254,7 @@ def test_funding_arbitrage_reverses_to_short_funding():
             },
         )
     )
-    ctx = StrategyContext(symbol="BTCUSDT", account_equity=100000.0)
+    ctx = StrategyContext(instrument_id="BTCUSDT.BINANCE", account_equity=100000.0)
     for i in range(5):
         s.on_bar({"close": 50000.0, "funding_rate": 0.001, "timestamp": i}, ctx)
     from strategy.templates.funding_arbitrage import FundingState

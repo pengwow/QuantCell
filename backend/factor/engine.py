@@ -1,10 +1,12 @@
 """因子求值引擎 — 基于本地 parquet K 线 + pandas 的自有实现。
 
 - 内置/自定义因子统一由「表达式安全求值器」计算，表达式语法为本模块自有：
-  列 open/high/low/close/volume/quote_volume/vwap/amount；
-  函数 Ref/MA/Std/RSI/MACD/KDJ/BBANDS；四则运算 + 括号。
+  列 open/high/low/close/volume/quote_volume/vwap/amount/tr（tr 为真实波幅派生列）；
+  函数 Ref/MA/Std/RSI/MACD/KDJ/BBANDS、EMA/SUM/MAX/MIN/DELTA/CORR/ABS/LOG/SIGN；
+  截面算子 cs_rank/cs_zscore；四则运算 + 括号。
 - 求值走 AST 白名单：禁止属性访问、导入、任意函数调用与未授权列。
-- 财务因子（pe/pb/roe/roa/profit_growth）无行情数据来源，标记 supported=False。
+- 无行情数据来源的因子（基本面 / 情绪 / 宏观 / 另类）标记 supported=False，
+  由 UNSUPPORTED_FACTORS 统一兜底报错，待接入外部数据源后逐个转正。
 """
 
 from __future__ import annotations
@@ -26,7 +28,19 @@ class FactorExpressionError(Exception):
     """因子不存在 / 表达式非法 / 无法求值"""
 
 
-UNSUPPORTED_FACTORS: set[str] = {"pe", "pb", "roe", "roa", "profit_growth"}
+# 无行情数据来源的占位因子：基本面（财务报表）/ 情绪（资金费率、两融余额）/
+# 宏观（市场宽度）/ 另类（社媒热度）均依赖行情外数据源，计算时统一报错提示
+UNSUPPORTED_FACTORS: set[str] = {
+    "pe",
+    "pb",
+    "roe",
+    "roa",
+    "profit_growth",
+    "funding_premium",
+    "margin_balance",
+    "market_breadth",
+    "social_buzz",
+}
 
 # 因子求值实际需要的 K 线列（vwap/amount 由 quote_volume 派生，故必须含 quote_volume）
 _KLINE_COLUMNS = ["timestamp", "open", "high", "low", "close", "volume", "quote_volume"]
@@ -64,6 +78,35 @@ FACTOR_META: dict[str, dict] = {
         "expression": "close / Ref(close, 60) - 1",
         "supported": True,
     },
+    # ---- 动量类扩充（2026-12 因子增补批次） ----
+    "vol_adj_mom_20": {
+        "category": "momentum",
+        "label": "波动率调整动量(20)",
+        # Sharpe 式动量：区间收益 / 同期对数收益波动，剔除"高波动冲出来的假动量"
+        "expression": "(close / Ref(close, 20) - 1) / (Std(LOG(close / Ref(close, 1)), 20) + 1e-9)",
+        "supported": True,
+    },
+    "dist_high_60": {
+        "category": "momentum",
+        "label": "距区间高点(60)",
+        # George-Hwang「52周高点」效应的短窗口版：当前价距区间最高价越远，上行阻力越大
+        "expression": "close / MAX(high, 60) - 1",
+        "supported": True,
+    },
+    "mom_accel_20": {
+        "category": "momentum",
+        "label": "动量加速度(5-10)",
+        # 近 5 日动量减去前 5 日（5~10 期前）动量，衡量趋势是在加速还是衰竭
+        "expression": "close / Ref(close, 5) - Ref(close, 5) / Ref(close, 10)",
+        "supported": True,
+    },
+    "mom_path_20": {
+        "category": "momentum",
+        "label": "动量路径平滑度(20)",
+        # 单位路径收益：区间收益 / 日均绝对波动，路径越平滑趋势越可信（走势质量因子）
+        "expression": "(close / Ref(close, 20) - 1) / (MA(ABS(close / Ref(close, 1) - 1), 20) + 1e-9)",
+        "supported": True,
+    },
     "volatility_5d": {"category": "volatility", "label": "波动率(5)", "expression": "Std(close, 5)", "supported": True},
     "volatility_10d": {
         "category": "volatility",
@@ -81,6 +124,48 @@ FACTOR_META: dict[str, dict] = {
         "category": "volatility",
         "label": "波动率(60)",
         "expression": "Std(close, 60)",
+        "supported": True,
+    },
+    # ---- 波动率类扩充（2026-12 因子增补批次）：业内口径为对数收益率波动而非价格 Std ----
+    "hv_20": {
+        "category": "volatility",
+        "label": "历史波动率(20)",
+        # 收益率历史波动（log-return 标准差），跨品种可比，优于价格口径的 Std(close, n)
+        "expression": "Std(LOG(close / Ref(close, 1)), 20)",
+        "supported": True,
+    },
+    "hv_60": {
+        "category": "volatility",
+        "label": "历史波动率(60)",
+        "expression": "Std(LOG(close / Ref(close, 1)), 60)",
+        "supported": True,
+    },
+    "atr_14": {
+        "category": "volatility",
+        "label": "真实波幅ATR(14)",
+        # ATR：真实波幅 tr 的均值，综合跳空与日内振幅，A股/加密通用波动基准
+        "expression": "MA(tr, 14)",
+        "supported": True,
+    },
+    "atr_ratio_14": {
+        "category": "volatility",
+        "label": "ATR相对值(14)",
+        # ATR / close 归一化，使高低价品种截面可比
+        "expression": "MA(tr, 14) / close",
+        "supported": True,
+    },
+    "amplitude_20": {
+        "category": "volatility",
+        "label": "区间振幅(20)",
+        # 20 期最高/最低比，衡量箱体宽窄，A股"振幅"口径
+        "expression": "MAX(high, 20) / MIN(low, 20) - 1",
+        "supported": True,
+    },
+    "vol_term_20_60": {
+        "category": "volatility",
+        "label": "波动率期限结构(20/60)",
+        # 短期波动 / 长期波动：>1 表示波动放大（恐慌或加速），<1 表示波动收敛
+        "expression": "Std(LOG(close / Ref(close, 1)), 20) / (Std(LOG(close / Ref(close, 1)), 60) + 1e-9)",
         "supported": True,
     },
     "turnover_rate": {
@@ -101,6 +186,49 @@ FACTOR_META: dict[str, dict] = {
         "expression": "(close - open) * volume",
         "supported": True,
     },
+    # ---- 量价类扩充（2026-12 因子增补批次） ----
+    "pv_corr_20": {
+        "category": "volume_price",
+        "label": "量价相关性(20)",
+        # 价与量的滚动相关：正相关=量价齐动（趋势确认），负相关=量价背离（反转警戒）
+        "expression": "CORR(close, volume, 20)",
+        "supported": True,
+    },
+    "obv_20": {
+        "category": "volume_price",
+        "label": "能量潮OBV(20)",
+        # 滚动净买入量：上涨日量加、下跌日量减（OBV 的滚动变体，消累计漂移）
+        "expression": "SUM(SIGN(close - Ref(close, 1)) * volume, 20)",
+        "supported": True,
+    },
+    "illiq_20": {
+        "category": "volume_price",
+        "label": "Amihud非流动性(20)",
+        # ILLIQ = 日均 |收益率| / 成交额，单位成交额撬动的价格变动，流动性越差值越大
+        "expression": "MA(ABS(close / Ref(close, 1) - 1) / amount, 20)",
+        "supported": True,
+    },
+    "vol_cv_20": {
+        "category": "volume_price",
+        "label": "量能波动(20)",
+        # 成交量变异系数：放量/缩量的剧烈程度，换手率的二阶信息
+        "expression": "Std(volume, 20) / (MA(volume, 20) + 1e-9)",
+        "supported": True,
+    },
+    "close_vwap_dev": {
+        "category": "volume_price",
+        "label": "均价偏离",
+        # 收盘价相对当日成交均价的偏离：收盘拉高于均价=尾盘抢筹，反之=尾盘抛压
+        "expression": "close / vwap - 1",
+        "supported": True,
+    },
+    "vol_up_ratio_26": {
+        "category": "volume_price",
+        "label": "上涨量占比(26)",
+        # 上涨日成交量占比，与 VR（成交量比率）单调等价且无零除问题
+        "expression": "MA((SIGN(close - Ref(close, 1)) + 1) / 2 * volume, 26) / MA(volume, 26)",
+        "supported": True,
+    },
     "ma_5d": {"category": "technical", "label": "MA(5)", "expression": "MA(close, 5)", "supported": True},
     "ma_10d": {"category": "technical", "label": "MA(10)", "expression": "MA(close, 10)", "supported": True},
     "ma_20d": {"category": "technical", "label": "MA(20)", "expression": "MA(close, 20)", "supported": True},
@@ -114,11 +242,82 @@ FACTOR_META: dict[str, dict] = {
         "expression": "BBANDS(close, 20, 2)",
         "supported": True,
     },
+    # ---- 技术类扩充（2026-12 因子增补批次，A股高频使用指标） ----
+    "bias_6": {
+        "category": "technical",
+        "label": "乖离率BIAS(6)",
+        "expression": "close / MA(close, 6) - 1",
+        "supported": True,
+    },
+    "bias_20": {
+        "category": "technical",
+        "label": "乖离率BIAS(20)",
+        # 偏离均线越远回归压力越大，A股超买超卖经典口径
+        "expression": "close / MA(close, 20) - 1",
+        "supported": True,
+    },
+    "wr_14": {
+        "category": "technical",
+        "label": "威廉WR(14)",
+        # 收盘在 14 期高低区间的位置（0=收在最高，1=收在最低），超买超卖
+        "expression": "(MAX(high, 14) - close) / (MAX(high, 14) - MIN(low, 14) + 1e-9)",
+        "supported": True,
+    },
+    "psy_20": {
+        "category": "technical",
+        "label": "心理线PSY(20)",
+        # 近 20 期上涨根数占比，衡量市场情绪强弱
+        "expression": "MA((SIGN(close - Ref(close, 1)) + 1) / 2, 20)",
+        "supported": True,
+    },
+    "close_pos_20": {
+        "category": "technical",
+        "label": "价格区间位置(20)",
+        # 收盘价在 20 期高低区间的分位（随机指标原始 RSV 未平滑版）
+        "expression": "(close - MIN(low, 20)) / (MAX(high, 20) - MIN(low, 20) + 1e-9)",
+        "supported": True,
+    },
+    "rsi_6": {
+        "category": "technical",
+        "label": "RSI(6)",
+        # 短周期 RSI，A股短线超买超卖常用窗口
+        "expression": "RSI(close, 6)",
+        "supported": True,
+    },
     "pe": {"category": "fundamental", "label": "市盈率", "expression": "", "supported": False},
     "pb": {"category": "fundamental", "label": "市净率", "expression": "", "supported": False},
     "roe": {"category": "fundamental", "label": "净资产收益率", "expression": "", "supported": False},
     "roa": {"category": "fundamental", "label": "总资产收益率", "expression": "", "supported": False},
     "profit_growth": {"category": "fundamental", "label": "净利润增速", "expression": "", "supported": False},
+    # ---- 情绪 / 宏观 / 另类占位（2026-12 因子增补批次）：依赖行情外数据源，待接入后转正 ----
+    "funding_premium": {
+        "category": "sentiment",
+        "label": "永续资金费率溢价",
+        # 合约情绪共识指标：资金费率为正=多头拥挤付费，极端时反向信号
+        "expression": "",
+        "supported": False,
+    },
+    "margin_balance": {
+        "category": "sentiment",
+        "label": "两融余额(杠杆资金)",
+        # A股杠杆资金情绪：两融余额增速与市场风险偏好同步
+        "expression": "",
+        "supported": False,
+    },
+    "market_breadth": {
+        "category": "macro",
+        "label": "市场宽度(涨跌家数)",
+        # 全市场涨跌家数比，衡量行情普涨普跌结构，需全市场行情汇聚
+        "expression": "",
+        "supported": False,
+    },
+    "social_buzz": {
+        "category": "alternative",
+        "label": "社媒热度指数",
+        # 另类数据：社媒讨论热度/搜索指数，事件驱动情绪因子
+        "expression": "",
+        "supported": False,
+    },
 }
 
 
@@ -165,7 +364,7 @@ _BINOPS = {
     ast.Mod: _op.mod,
 }
 _UNARY = {ast.UAdd: _op.pos, ast.USub: _op.neg}
-_ALLOWED_COLS = {"open", "high", "low", "close", "volume", "quote_volume", "vwap", "amount"}
+_ALLOWED_COLS = {"open", "high", "low", "close", "volume", "quote_volume", "vwap", "amount", "tr"}
 # 每个函数允许的 (序列参数个数, 整数窗口参数个数)
 _FUNC_ARITY = {
     "Ref": (1, 1),
@@ -175,6 +374,16 @@ _FUNC_ARITY = {
     "MACD": (1, 2),
     "KDJ": (3, 1),
     "BBANDS": (1, 2),
+    # 2026-12 扩展批次：覆盖 ATR/量价相关/OBV/BIAS 等业内常用因子的表达需求
+    "EMA": (1, 1),
+    "SUM": (1, 1),
+    "MAX": (1, 1),
+    "MIN": (1, 1),
+    "DELTA": (1, 1),
+    "CORR": (2, 1),
+    "ABS": (1, 0),
+    "LOG": (1, 0),
+    "SIGN": (1, 0),
 }
 
 
@@ -200,6 +409,26 @@ def _apply_ts(fname: str, series_args: list[pd.Series], int_args: list[int]) -> 
         return _macd(series_args[0], int_args[0], int_args[1])
     if fname == "KDJ":
         return _kdj(series_args[0], series_args[1], series_args[2], int_args[0])
+    if fname == "EMA":
+        # span 语义与 MACD 内部一致（adjust=False 递推式）
+        return series_args[0].ewm(span=int_args[0], adjust=False).mean()
+    if fname == "SUM":
+        return series_args[0].rolling(int_args[0]).sum()
+    if fname == "MAX":
+        return series_args[0].rolling(int_args[0]).max()
+    if fname == "MIN":
+        return series_args[0].rolling(int_args[0]).min()
+    if fname == "DELTA":
+        return series_args[0].diff(int_args[0])
+    if fname == "CORR":
+        return series_args[0].rolling(int_args[0]).corr(series_args[1])
+    if fname == "ABS":
+        return series_args[0].abs()
+    if fname == "LOG":
+        # 对数变换：非正值产出 NaN/-inf，交给下游 cs 算子与分析链路处理（价格恒正，正常数据不触发）
+        return np.log(series_args[0].where(series_args[0] > 0))
+    if fname == "SIGN":
+        return np.sign(series_args[0])
     return _boll_pctb(series_args[0], int_args[0], float(int_args[1]))
 
 
@@ -291,7 +520,8 @@ def _eval_panel(node: ast.AST, envs: dict[str, dict]) -> pd.Series | float:
             return pd.concat(pieces).sort_index()
 
     raise FactorExpressionError(
-        "表达式含不被允许的语法（仅支持列字段、Ref/MA/Std/RSI/MACD/KDJ/BBANDS、cs_rank/cs_zscore、四则运算）"
+        "表达式含不被允许的语法（仅支持列字段、Ref/MA/Std/RSI/MACD/KDJ/BBANDS/EMA/SUM/MAX/MIN/DELTA/CORR/ABS/LOG/SIGN、"
+        "cs_rank/cs_zscore、四则运算）"
     )
 
 
@@ -332,7 +562,9 @@ def _eval(node: ast.AST, env: dict) -> pd.Series | float:
             raise FactorExpressionError(f"{fname} 的序列参数必须是列字段")
         int_args = [_const_int(a) for a in node.args[n_series:]]
         return _apply_ts(fname, series_args, int_args)
-    raise FactorExpressionError("表达式含不被允许的语法（仅支持列字段、Ref/MA/Std/RSI/MACD/KDJ/BBANDS、四则运算）")
+    raise FactorExpressionError(
+        "表达式含不被允许的语法（仅支持列字段、Ref/MA/Std/RSI/MACD/KDJ/BBANDS/EMA/SUM/MAX/MIN/DELTA/CORR/ABS/LOG/SIGN、四则运算）"
+    )
 
 
 def _column_env(df: pd.DataFrame) -> dict:
@@ -345,6 +577,11 @@ def _column_env(df: pd.DataFrame) -> dict:
         "quote_volume": df["quote_volume"],
         "vwap": df["quote_volume"] / df["volume"],
         "amount": df["volume"] * df["close"],
+        # 真实波幅 True Range：max(高-低, |高-昨收|, |低-昨收|)，ATR 的原料；首行昨收为 NaN → tr 为 NaN
+        "tr": np.maximum(
+            np.maximum(df["high"] - df["low"], (df["high"] - df["close"].shift(1)).abs()),
+            (df["low"] - df["close"].shift(1)).abs(),
+        ),
     }
 
 
@@ -371,7 +608,9 @@ def evaluate_factor(name: str, df: pd.DataFrame, custom: dict[str, str] | None =
     meta = FACTOR_META.get(name)
     if meta is not None:
         if not meta["supported"]:
-            raise FactorExpressionError(f"因子 {name} 依赖财务数据，当前加密行情数据源不支持")
+            raise FactorExpressionError(
+                f"因子 {name} 依赖行情外数据源（财务/情绪/宏观/另类），当前加密行情数据源不支持"
+            )
         return evaluate_expression(meta["expression"], df)
     custom = custom or {}
     if name in custom:

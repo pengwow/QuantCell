@@ -16,7 +16,7 @@ from backtest.service import BacktestService
 _FAKE_META = {
     "strategy_name": "dual_ma",
     "backtest_config": {
-        "symbols": ["BTC/USDT", "ETH/USDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         "interval": "15m",
         "start_time": "2025-01-01",
         "end_time": "2025-01-31",
@@ -33,10 +33,10 @@ _METRICS = [
 ]
 
 
-def _fake_trade(symbol: str, i: int) -> dict:
+def _fake_trade(instrument_id: str, i: int) -> dict:
     return {
-        "trade_id": f"rt-{symbol}-{i}",
-        "symbol": symbol,
+        "trade_id": f"rt-{instrument_id}-{i}",
+        "instrument_id": instrument_id,
         "timestamp": 1776755700 + i,
         "formatted_time": "2026-04-21 07:15:00",
         "entry_time": "2026-04-21T07:15:00.000Z",
@@ -57,10 +57,10 @@ def _fake_trade(symbol: str, i: int) -> dict:
     }
 
 
-def _symbol_entry(symbol: str, trades: list, curve_ms: bool = True) -> dict:
+def _instrument_entry(instrument_id: str, trades: list, curve_ms: bool = True) -> dict:
     step = 60_000 if curve_ms else 60
     return {
-        "symbol": symbol,
+        "instrument_id": instrument_id,
         "timeframe": "15m",
         "metrics": _METRICS,
         "trades": trades,
@@ -73,16 +73,20 @@ def _multi_results(trades_per_symbol: int = 3) -> dict:
     return {
         "results": {
             "strategy_name": "dual_ma",
-            "symbols": ["BTC/USDT", "ETH/USDT"],
+            "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
             "timeframe": "15m",
             "capital_mode": "per_symbol",
             "portfolio": {
                 "metrics": _METRICS,
-                "equity_curve": _symbol_entry("BTC/USDT", [], curve_ms=False)["equity_curve"],
+                "equity_curve": _instrument_entry("BTCUSDT.BINANCE", [], curve_ms=False)["equity_curve"],
             },
-            "results_by_symbol": {
-                "BTC/USDT": _symbol_entry("BTC/USDT", [_fake_trade("BTC/USDT", i) for i in range(trades_per_symbol)]),
-                "ETH/USDT": _symbol_entry("ETH/USDT", [_fake_trade("ETH/USDT", i) for i in range(trades_per_symbol)]),
+            "results_by_instrument": {
+                "BTCUSDT.BINANCE": _instrument_entry(
+                    "BTCUSDT.BINANCE", [_fake_trade("BTCUSDT.BINANCE", i) for i in range(trades_per_symbol)]
+                ),
+                "ETHUSDT.BINANCE": _instrument_entry(
+                    "ETHUSDT.BINANCE", [_fake_trade("ETHUSDT.BINANCE", i) for i in range(trades_per_symbol)]
+                ),
             },
         }
     }
@@ -100,7 +104,7 @@ def patched_sources(monkeypatch):
 
 
 def test_render_portfolio_report_contains_core_sections(patched_sources):
-    """多品种缺省 symbol → 组合视角报告：图内嵌 base64、多品种摘要、成交 symbol 可见。"""
+    """多标的缺省 instrument_id → 组合视角报告：图内嵌 base64、多品种摘要、成交 symbol 可见。"""
     patched_sources()
     html = rs.render_backtest_report("abc12345-0000")
 
@@ -108,10 +112,10 @@ def test_render_portfolio_report_contains_core_sections(patched_sources):
     assert "量化回测报告" in html
     assert "dual_ma" in html
     assert "data:image/png;base64," in html
-    # 组合视角标记 + 各品种成交 symbol 拼进了成交明细
+    # 组合视角标记 + 各标的成交 instrument_id 拼进了成交明细
     assert "组合（全部品种）" in html
-    assert "BTC/USDT" in html
-    assert "ETH/USDT" in html
+    assert "BTCUSDT.BINANCE" in html
+    assert "ETHUSDT.BINANCE" in html
     # 资金使用方式中文标签
     assert "独立资金池" in html
     # 权益曲线图是合法 PNG（base64 可解码且带 PNG 魔数）
@@ -127,18 +131,18 @@ def test_render_metrics_formatting(patched_sources):
     assert "1.5" in html
 
 
-def test_render_single_symbol_view(patched_sources):
-    """指定品种 → 单品种视角（非组合）。"""
+def test_render_single_instrument_view(patched_sources):
+    """指定完整 instrument_id → 单标的视角（非组合）。"""
     patched_sources()
-    html = rs.render_backtest_report("abc12345-0000", symbol="ETH/USDT")
-    assert "数据视角：ETH/USDT" in html
+    html = rs.render_backtest_report("abc12345-0000", instrument_id="ETHUSDT.BINANCE")
+    assert "数据视角：ETHUSDT.BINANCE" in html
     assert "组合（全部品种）" not in html
 
 
 def test_render_empty_equity_curve_no_img(patched_sources, monkeypatch):
     """权益点不足 2 → 无内嵌图，显示占位提示。"""
     result = _multi_results()
-    for e in result["results"]["results_by_symbol"].values():
+    for e in result["results"]["results_by_instrument"].values():
         e["equity_curve"] = [{"timestamp": 1776729600000, "equity": 10000.0}]
     patched_sources(result_obj=result)
     html = rs.render_backtest_report("abc12345-0000")
@@ -149,7 +153,7 @@ def test_render_empty_equity_curve_no_img(patched_sources, monkeypatch):
 def test_render_legacy_trades_placeholder(patched_sources):
     """旧版引擎 trades（无契约字段）→ 占位说明而非空表。"""
     result = _multi_results()
-    for e in result["results"]["results_by_symbol"].values():
+    for e in result["results"]["results_by_instrument"].values():
         e["trades"] = [{"price": 100.0, "quantity": 1.0, "realized_pnl": 1.0}]
     patched_sources(result_obj=result)
     html = rs.render_backtest_report("abc12345-0000")

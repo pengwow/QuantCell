@@ -18,3 +18,4 @@ export { default as WorkerRiskTab } from './WorkerRiskTab';
 export { default as WorkerOrderTab } from './WorkerOrderTab';
 export { default as WorkerOverviewTab } from './WorkerOverviewTab';
 export { default as WorkerLogsTab } from './WorkerLogsTab';
+export { default as WorkerPnlChart } from './WorkerPnlChart';

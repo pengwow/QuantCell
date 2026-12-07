@@ -119,6 +119,8 @@ export interface RLTrainTask {
   error?: string | null;
   model_path?: string | null;
   meta_path?: string | null;
+  /** done 终态携带的训练结果摘要（对齐同步 /train 响应的 model_id + metrics） */
+  result?: { model_id: string; metrics: Record<string, number> } | null;
   elapsed_ms?: number | null;
 }
 

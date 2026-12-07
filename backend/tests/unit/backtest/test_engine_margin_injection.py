@@ -47,7 +47,7 @@ def _run(svc: EventDrivenBacktestService, engine_config: dict, market: str = "um
     return svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT", "ETHUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
         timeframes=["1h"],
         engine_config={"trading_mode": "futures", **engine_config},
         market=market,
@@ -61,11 +61,11 @@ def test_coin_margin_rejects_margin_specs():
         svc.run_backtest(
             strategy_name="dual_ma",
             strategy_params={},
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT-PERP.BINANCE"],
             timeframes=["1h"],
             engine_config={
                 "trading_mode": "futures",
-                "margin_specs": [{"symbol": "BTCUSDT", "leverage": 5, "margin_mode": "cross"}],
+                "margin_specs": [{"instrument_id": "BTCUSDT-PERP.BINANCE", "leverage": 5, "margin_mode": "cross"}],
             },
             market="cm",
         )
@@ -75,19 +75,19 @@ def test_unlisted_symbols_get_default_spec(monkeypatch):
     """启用保证金后未配置的品种按 1x / cross 默认参与（半启用会让全仓 MMR 求和失真）"""
     captured: dict[str, dict] = {}
 
-    def _fake_single(self, strategy, df, symbol, init_cash, **kwargs):
-        captured[symbol] = kwargs["margin_specs"]
+    def _fake_single(self, strategy, df, instrument_id, init_cash, **kwargs):
+        captured[instrument_id] = kwargs["margin_specs"]
         return BacktestResult(final_nav=init_cash)
 
     monkeypatch.setattr(EventDrivenBacktestService, "_run_rust_single", _fake_single)
 
     _run(
         _service(),
-        {"margin_specs": [{"symbol": "BTCUSDT", "leverage": 10, "margin_mode": "cross"}]},
+        {"margin_specs": [{"instrument_id": "BTCUSDT-PERP.BINANCE", "leverage": 10, "margin_mode": "cross"}]},
     )
 
-    assert captured["BTCUSDT"]["BTC/USDT"]["leverage"] == 10.0
-    eth_spec = captured["ETHUSDT"]["ETH/USDT"]
+    assert captured["BTCUSDT-PERP.BINANCE"]["BTCUSDT-PERP.BINANCE"]["leverage"] == 10.0
+    eth_spec = captured["ETHUSDT-PERP.BINANCE"]["ETHUSDT-PERP.BINANCE"]
     assert eth_spec["leverage"] == 1.0
     assert eth_spec["mode"] == "cross"
 
@@ -110,13 +110,13 @@ def test_shared_budget_disabled_when_margin_enabled(monkeypatch):
         {
             "capital_mode": "shared",
             "leverage": 10,
-            "margin_specs": [{"symbol": "BTCUSDT", "leverage": 20, "margin_mode": "isolated"}],
+            "margin_specs": [{"instrument_id": "BTCUSDT-PERP.BINANCE", "leverage": 20, "margin_mode": "isolated"}],
         },
     )
 
     assert captured["capital_budget"] is None
-    assert captured["margin_specs"]["BTC/USDT"]["mode"] == "isolated"
-    assert captured["margin_specs"]["ETH/USDT"]["leverage"] == 1.0
+    assert captured["margin_specs"]["BTCUSDT-PERP.BINANCE"]["mode"] == "isolated"
+    assert captured["margin_specs"]["ETHUSDT-PERP.BINANCE"]["leverage"] == 1.0
 
 
 def test_capital_budget_kept_when_margin_disabled(monkeypatch):
@@ -162,7 +162,7 @@ def test_map_rust_result_passes_margin_fields():
         liquidation_events = [
             {
                 "timestamp_ns": 1,
-                "symbol": "BTC/USDT",
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
                 "margin_mode": "cross",
                 "tier_from": 0,
                 "tier_to": 0,
@@ -177,19 +177,29 @@ def test_map_rust_result_passes_margin_fields():
         price_basis = "close"
         margin_applied = True
         margin_specs_effective = [
-            {"symbol": "BTC/USDT", "leverage": 20.0, "margin_mode": "cross", "bracket_source": "default"}
+            {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
+                "leverage": 20.0,
+                "margin_mode": "cross",
+                "bracket_source": "default",
+            }
         ]
         liquidation_count = 1
         shortfall_count = 2
 
-    mapped = EventDrivenBacktestService._map_rust_result(_FakeRustResult(), None, "BTCUSDT")
+    mapped = EventDrivenBacktestService._map_rust_result(_FakeRustResult(), None, "BTCUSDT-PERP.BINANCE")
 
-    assert mapped.liquidation_events[0]["symbol"] == "BTC/USDT"
+    assert mapped.liquidation_events[0]["instrument_id"] == "BTCUSDT-PERP.BINANCE"
     assert mapped.insurance_fund_loss == 12.5
     assert mapped.price_basis == "close"
     assert mapped.margin_applied is True
     assert mapped.margin_specs_effective == [
-        {"symbol": "BTC/USDT", "leverage": 20.0, "margin_mode": "cross", "bracket_source": "default"}
+        {
+            "instrument_id": "BTCUSDT-PERP.BINANCE",
+            "leverage": 20.0,
+            "margin_mode": "cross",
+            "bracket_source": "default",
+        }
     ]
     assert mapped.liquidation_count == 1
     assert mapped.shortfall_count == 2

@@ -22,14 +22,14 @@ from backtest.service import BacktestService
 from strategy.base import BaseStrategy, StrategyConfig
 
 EFFECTIVE_SPEC = {
-    "symbol": "BTC/USDT",
+    "instrument_id": "BTCUSDT-PERP.BINANCE",
     "leverage": 20.0,
     "margin_mode": "cross",
     "bracket_source": "default",
 }
 EVENT_BTC = {
     "timestamp_ns": 1_700_000_000_000_000_000,
-    "symbol": "BTC/USDT",
+    "instrument_id": "BTCUSDT-PERP.BINANCE",
     "margin_mode": "cross",
     "tier_from": 0,
     "tier_to": 0,
@@ -62,11 +62,11 @@ def _raw_results(**extra) -> dict:
         "total_pnl": 100.0,
         "trades": [],
         "equity_curve": [],
-        "liquidation_events": [EVENT_BTC],
+        "liquidation_events": [dict(EVENT_BTC)],
         "insurance_fund_loss": 5.0,
         "price_basis": "close",
         "margin_applied": True,
-        "margin_specs_effective": [EFFECTIVE_SPEC],
+        "margin_specs_effective": [dict(EFFECTIVE_SPEC)],
         "liquidation_count": 1,
         "shortfall_count": 3,
         **extra,
@@ -94,11 +94,11 @@ def test_formatter_passes_effective_specs_and_counts():
     # 单品种：品种条目 / account / portfolio 三处
     single = ResultFormatterService.format_axon_results(
         results=_raw_results(),
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
-    for section in ("BTCUSDT_1h", "account", "portfolio"):
+    for section in ("BTCUSDT-PERP.BINANCE_1h", "account", "portfolio"):
         assert single[section]["margin_applied"] is True
         assert single[section]["margin_specs_effective"] == [EFFECTIVE_SPEC]
         assert single[section]["liquidation_count"] == 1
@@ -108,17 +108,27 @@ def test_formatter_passes_effective_specs_and_counts():
     svc = EventDrivenBacktestService(data_provider=MagicMock())
     formatted = svc._format_results(
         results=_raw_results(),
-        symbols=["BTCUSDT", "ETHUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
         timeframe="1h",
         strategy_name="dual_ma",
-        per_symbol_results={
-            "BTCUSDT": {**_raw_results(), "fills": 0, "max_drawdown_pct": 0.0, "sharpe_ratio": 0.0},
-            "ETHUSDT": {**_raw_results(), "fills": 0, "max_drawdown_pct": 0.0, "sharpe_ratio": 0.0},
+        per_instrument_results={
+            "BTCUSDT-PERP.BINANCE": {
+                **_raw_results(),
+                "fills": 0,
+                "max_drawdown_pct": 0.0,
+                "sharpe_ratio": 0.0,
+            },
+            "ETHUSDT-PERP.BINANCE": {
+                **_raw_results(),
+                "fills": 0,
+                "max_drawdown_pct": 0.0,
+                "sharpe_ratio": 0.0,
+            },
         },
         capital_mode="shared",
     )
-    assert formatted["results_by_symbol"]["BTCUSDT"]["margin_specs_effective"] == [EFFECTIVE_SPEC]
-    assert formatted["results_by_symbol"]["BTCUSDT"]["liquidation_count"] == 1
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["margin_specs_effective"] == [EFFECTIVE_SPEC]
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["liquidation_count"] == 1
     assert formatted["account"]["margin_applied"] is True
     assert formatted["account"]["shortfall_count"] == 3
     assert formatted["portfolio"]["margin_specs_effective"] == [EFFECTIVE_SPEC]
@@ -141,11 +151,11 @@ def test_legacy_results_have_margin_defaults():
     }
     single = ResultFormatterService.format_axon_results(
         results=legacy,
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
-    for section in ("BTCUSDT_1h", "account", "portfolio"):
+    for section in ("BTCUSDT-PERP.BINANCE_1h", "account", "portfolio"):
         assert single[section]["margin_applied"] is False
         assert single[section]["margin_specs_effective"] == []
         assert single[section]["liquidation_count"] == 0
@@ -154,10 +164,10 @@ def test_legacy_results_have_margin_defaults():
     svc = EventDrivenBacktestService(data_provider=MagicMock())
     formatted = svc._format_results(
         results={"total_pnl": 0.0, "fills": 0, "equity_curve": []},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE"],
         timeframe="1h",
         strategy_name="dual_ma",
-        per_symbol_results={"BTCUSDT": {"total_pnl": 0.0, "fills": 0}},
+        per_instrument_results={"BTCUSDT-PERP.BINANCE": {"total_pnl": 0.0, "fills": 0}},
         capital_mode="per_symbol",
     )
     assert formatted["portfolio"]["margin_applied"] is False
@@ -165,7 +175,7 @@ def test_legacy_results_have_margin_defaults():
     assert formatted["portfolio"]["liquidation_count"] == 0
     assert formatted["portfolio"]["shortfall_count"] == 0
 
-    view = BacktestService.build_portfolio_view({"portfolio": {}, "results_by_symbol": {}})
+    view = BacktestService.build_portfolio_view({"portfolio": {}, "results_by_instrument": {}})
     assert view["margin_applied"] is False
     assert view["margin_specs_effective"] == []
     assert view["liquidation_count"] == 0
@@ -186,7 +196,7 @@ class _FixedHalfBuy(BaseStrategy):
     """恒定买入策略：每根 bar 都回到 0.5 权益占比的目标仓位。"""
 
     def __init__(self) -> None:
-        super().__init__(StrategyConfig(name="fixed_half_buy", symbol="BTCUSDT"))
+        super().__init__(StrategyConfig(name="fixed_half_buy", instrument_id="BTCUSDT-PERP.BINANCE"))
 
     def on_bar(self, bar, ctx):
         # Action 的 target_position 是 pyo3 f32 字段，断言侧用 approx 处理精度
@@ -217,7 +227,7 @@ def _controlled_kline(n: int, start: float, step: float) -> pd.DataFrame:
 def _margin_spec(leverage: float) -> dict:
     """单品种 1 档保证金规格（mmr 0.5%、强平费 0.1%、最高 125x）。"""
     return {
-        "BTC/USDT": {
+        "BTCUSDT-PERP.BINANCE": {
             "leverage": float(leverage),
             "mode": "cross",
             "bracket_source": "default",
@@ -241,7 +251,7 @@ def _run(df: pd.DataFrame, leverage: float | None, initial_cash: float = 1000.0)
     return svc._run_rust_single(
         _FixedHalfBuy(),
         df,
-        "BTCUSDT",
+        "BTCUSDT-PERP.BINANCE",
         initial_cash,
         futures=True,
         margin_specs=_margin_spec(leverage) if leverage is not None else None,

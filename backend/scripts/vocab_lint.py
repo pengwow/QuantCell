@@ -80,7 +80,7 @@ TERM_RULES: dict[str, dict] = {
         "regex": r"\bmargin\w*",
         "case_sensitive": False,
         # erase：词形本身合法的 term（snake canonical/reserved + TS camel 镜像），扫描前从违规检查层挖掉
-        "erase": r"\bmargin(?:_used|_mode|_applied|_ratio|_specs\w*|_asset|_equity|(?:(?:usd|coin)_)?margin|(?:(?:initial|maint)_margin))\b|[Mm]argin(?:Used|Mode|Applied|Ratio|Specs?\w*|Asset|Equity|Initial|Maint|Balance)\b",
+        "erase": r"\bmargin(?:_used|_mode|_applied|_ratio|_specs\w*|_asset|_equity|_by_instrument|_balance|(?:(?:usd|coin)_)?margin|(?:(?:initial|maint)_margin))\b|[Mm]argin(?:Used|Mode|Applied|Ratio|Specs?\w*|Asset|Equity|Initial|Maint|Balance)\b",
         "context_allow": [
             r"margin(?:[A-Z]\w*)?\s*[:=]\s*[\"'0-9(.\[-]",  # CSS：margin: 8 / marginBottom: 16
             r"\.margins\(",  # matplotlib/empyrical 的_ax.margins 轴边距 API

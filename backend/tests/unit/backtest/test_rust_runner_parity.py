@@ -57,7 +57,7 @@ def _load(template: str):
     return StrategyLoaderService.load_strategy(
         strategy_name=template,
         strategy_params={},
-        instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+        instrument_ids=[{"instrument_id": "BTCUSDT.BINANCE"}],
         bar_types=["1h"],
     )
 
@@ -69,12 +69,29 @@ def test_rust_runner_matches_python_loop(template: str, zigzag_kline: pd.DataFra
     rust_strategy = _load(template)
     assert py_strategy is not None and rust_strategy is not None
 
-    py_res = BacktestLoop(initial_cash=100_000.0).run(py_strategy, zigzag_kline, symbol="BTCUSDT")
+    py_res = BacktestLoop(initial_cash=100_000.0).run(py_strategy, zigzag_kline, instrument_id="BTCUSDT.BINANCE")
 
     svc = EventDrivenBacktestService(data_provider=None)  # _run_rust_single 不使用 provider
-    rust_res = svc._run_rust_single(rust_strategy, zigzag_kline, "BTCUSDT", 100_000.0)
+    rust_res = svc._run_rust_single(rust_strategy, zigzag_kline, "BTCUSDT.BINANCE", 100_000.0)
 
     _assert_parity(py_res, rust_res)
+
+
+def _position_quantities(positions) -> dict[str, float]:
+    """把完整 ID 或旧合约元组的持仓键归一为数量列表，仅用于 parity 比较。"""
+    if isinstance(positions, dict):
+        values = positions.values()
+    else:
+        values = positions
+    quantities = []
+    for position in values:
+        if isinstance(position, dict):
+            quantities.append(float(position.get("quantity", position.get("qty", 0.0))))
+        elif isinstance(position, (tuple, list)) and len(position) >= 2:
+            quantities.append(float(position[1]))
+        else:
+            quantities.append(float(getattr(position, "quantity", position)))
+    return {"quantities": sorted(quantities)}
 
 
 def _assert_parity(py_res, rust_res) -> None:
@@ -88,8 +105,9 @@ def _assert_parity(py_res, rust_res) -> None:
     assert rust_res.max_drawdown == pytest.approx(py_res.max_drawdown, abs=1e-6)
     assert rust_res.total_fees == pytest.approx(py_res.total_fees, abs=1e-6)
     assert rust_res.win_rate == pytest.approx(py_res.win_rate, abs=1e-6)
-    # 末态持仓一致
-    assert rust_res.final_positions == py_res.final_positions
+    # Rust 新绑定以完整 ID 为持仓键，Python 回退仍保留结构化合约元组；
+    # parity 比较的是账务数量，不是两种前端/内核身份表示。
+    assert _position_quantities(rust_res.final_positions) == _position_quantities(py_res.final_positions)
     # 逐 bar NAV 曲线点数一致
     assert len(rust_res.equity_curve) == len(py_res.equity_curve)
     # fill 关联字段：两条路径共用同一引擎，方向/状态/fill 归属必须逐条一致
@@ -114,7 +132,7 @@ class _BuyThenHold(BaseStrategy):
     """第 5 根 bar 起满仓买入（纯 OHLCV 驱动，不依赖因子）。"""
 
     def __init__(self) -> None:
-        super().__init__(StrategyConfig(name="buy_hold", symbol="BTCUSDT", position_limit=1.0))
+        super().__init__(StrategyConfig(name="buy_hold", instrument_id="BTCUSDT.BINANCE", position_limit=1.0))
         self._n = 0
 
     def on_bar(self, bar, ctx=None):
@@ -128,7 +146,7 @@ class _FactorTiming(BaseStrategy):
     """因子阈值择时：v >= 0 买入，v < 0 清仓（读 ctx.features）。"""
 
     def __init__(self, factor_name: str = "mom") -> None:
-        super().__init__(StrategyConfig(name="factor_timing", symbol="BTCUSDT", position_limit=1.0))
+        super().__init__(StrategyConfig(name="factor_timing", instrument_id="BTCUSDT.BINANCE", position_limit=1.0))
         self._factor_name = factor_name
 
     def on_bar(self, bar, ctx=None):
@@ -166,7 +184,7 @@ def test_rust_runner_futures_and_factor_parity(
     py_res = BacktestLoop(initial_cash=100_000.0).run(
         factory(),
         zigzag_kline,
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         trading_mode=trading_mode,
         funding_df=funding_df,
         feature_dataframe=feature_df,
@@ -175,7 +193,7 @@ def test_rust_runner_futures_and_factor_parity(
     rust_res = svc._run_rust_single(
         factory(),
         zigzag_kline,
-        "BTCUSDT",
+        "BTCUSDT-PERP.BINANCE" if trading_mode == "futures" else "BTCUSDT.BINANCE",
         100_000.0,
         funding_df=funding_df,
         feature_dataframe=feature_df,
@@ -191,7 +209,7 @@ def test_default_runner_uses_rust(zigzag_kline: pd.DataFrame, monkeypatch) -> No
     svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         timeframes=["1h"],
         engine_config={},
     )
@@ -205,7 +223,7 @@ def test_python_runner_opt_out(zigzag_kline: pd.DataFrame, monkeypatch) -> None:
     svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         timeframes=["1h"],
         engine_config={"runner": "python"},
     )
@@ -260,14 +278,14 @@ def _assert_deep_parity(py, rs, path: str = "") -> None:
 def test_multi_symbol_parity(zigzag_kline: pd.DataFrame) -> None:
     """多品种（每品种独立 runner）鲁棒：两条路径格式化结果完全一致。"""
     data = {"BTCUSDT_1h": zigzag_kline, "ETHUSDT_1h": zigzag_kline.assign(close=zigzag_kline["close"] + 5.0)}
-    symbols = ["BTCUSDT", "ETHUSDT"]
+    instrument_ids = ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
 
     def run(mode: str):
         svc = EventDrivenBacktestService(data_provider=_StubProvider(data))
         return svc.run_backtest(
             strategy_name="dual_ma",
             strategy_params={},
-            symbols=symbols,
+            instrument_ids=instrument_ids,
             timeframes=["1h"],
             engine_config={"runner": mode},
         )
@@ -278,21 +296,20 @@ def test_multi_symbol_parity(zigzag_kline: pd.DataFrame) -> None:
 def test_run_rust_single_uses_requested_symbol(zigzag_kline: pd.DataFrame) -> None:
     """多品种「独立资金池」分支复用同一策略实例时，引擎 instrument 必须取**入参** symbol。
 
-    回归守卫：统一 run 入口后，引擎按 `strategy.symbol()` 建 instrument，而 else 分支
-    复用的策略实例其 config.symbol 固定为首品种。若适配器不显式覆盖 symbol，入参品种的
-    数据会被跑到首品种的 instrument 上——旧 API 传扁平 `bars` 时查不出来，因为
+    回归守卫：统一 run 入口后，引擎按传入的 instrument_id 建标的，而 else 分支
+    复用的策略实例其 config.instrument_id 固定为首品种。若适配器不显式覆盖，入参品种的
+    数据会被跑到首品种的标的上——旧 API 传扁平 `bars` 时查不出来，因为
     `final_positions` 从不进入导出载荷。
     """
     svc = EventDrivenBacktestService(data_provider=None)
-    # _BuyThenHold 的 config.symbol 固定为 BTCUSDT，正模拟 else 分支复用的首品种策略实例
-    assert _BuyThenHold().config.symbol == "BTCUSDT"
+    # _BuyThenHold 的 config.instrument_id 固定为首品种，正模拟 else 分支复用的策略实例
+    assert _BuyThenHold().config.instrument_id == "BTCUSDT.BINANCE"
 
-    res = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "ETHUSDT", 100_000.0)
+    res = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "ETHUSDT.BINANCE", 100_000.0)
 
     assert res.final_positions, "应有持仓（未开启 force_liquidate）"
-    # final_positions 的键是 instrument 元组，spot 形如 ("spot", base, quote)
-    assert all(k[1] == "ETH" and k[2] == "USDT" for k in res.final_positions), (
-        f"instrument 应取入参 symbol ETH/USDT，实际 {list(res.final_positions)}"
+    assert all(str(key) == "ETHUSDT.BINANCE" for key in res.final_positions), (
+        f"instrument 应取入参 ETHUSDT.BINANCE，实际 {list(res.final_positions)}"
     )
 
 
@@ -301,14 +318,14 @@ def test_force_liquidate_parity(zigzag_kline: pd.DataFrame) -> None:
     svc = EventDrivenBacktestService(data_provider=None)
 
     py_fl = BacktestLoop(initial_cash=100_000.0).run(
-        _BuyThenHold(), zigzag_kline, symbol="BTCUSDT", force_liquidate=True
+        _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT.BINANCE", force_liquidate=True
     )
-    rs_fl = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "BTCUSDT", 100_000.0, force_liquidate=True)
+    rs_fl = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "BTCUSDT.BINANCE", 100_000.0, force_liquidate=True)
     _assert_parity(py_fl, rs_fl)
 
     # 开关生效证据：与 force=False 相比，末态持仓被 EOD 市价平掉（受 seed 流动性上限，部分平仓）
-    py_no = BacktestLoop(initial_cash=100_000.0).run(_BuyThenHold(), zigzag_kline, symbol="BTCUSDT")
-    rs_no = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "BTCUSDT", 100_000.0)
+    py_no = BacktestLoop(initial_cash=100_000.0).run(_BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT.BINANCE")
+    rs_no = svc._run_rust_single(_BuyThenHold(), zigzag_kline, "BTCUSDT.BINANCE", 100_000.0)
     assert py_fl.final_positions != py_no.final_positions
     assert rs_fl.final_positions != rs_no.final_positions
 
@@ -416,7 +433,7 @@ def test_non_kline_parity(data_type: str, zigzag_kline: pd.DataFrame) -> None:
         return svc.run_backtest(
             strategy_name="dual_ma",
             strategy_params={},
-            symbols=["BTCUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE"],
             timeframes=["1h"],
             data_type=data_type,
             market="um",
@@ -435,7 +452,7 @@ def test_non_kline_uses_rust_by_default(data_type: str, zigzag_kline: pd.DataFra
     svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         timeframes=["1h"],
         data_type=data_type,
         market="um",
@@ -452,7 +469,7 @@ def test_unknown_data_type_still_falls_back_to_python(zigzag_kline: pd.DataFrame
     svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         timeframes=["1h"],
         data_type="someNewType",
         market="um",
@@ -466,10 +483,10 @@ def test_adapter_feature_injection_parity(zigzag_kline: pd.DataFrame) -> None:
     feat = adapter_feature_frame(_adapter_frame(zigzag_kline, "bookTicker"))
 
     py_res = BacktestLoop(initial_cash=100_000.0).run(
-        _FactorTiming("mid_price"), zigzag_kline, symbol="BTCUSDT", feature_dataframe=feat
+        _FactorTiming("mid_price"), zigzag_kline, instrument_id="BTCUSDT.BINANCE", feature_dataframe=feat
     )
     rust_res = EventDrivenBacktestService(data_provider=None)._run_rust_single(
-        _FactorTiming("mid_price"), zigzag_kline, "BTCUSDT", 100_000.0, feature_dataframe=feat
+        _FactorTiming("mid_price"), zigzag_kline, "BTCUSDT.BINANCE", 100_000.0, feature_dataframe=feat
     )
 
     _assert_parity(py_res, rust_res)
@@ -487,10 +504,10 @@ def test_adapter_feature_injection_parity(zigzag_kline: pd.DataFrame) -> None:
 def test_swap_settle_tag_parity(settle: str, zigzag_kline: pd.DataFrame) -> None:
     """settle 如实落到品种元组，两条路径一致（币本位不再被写成 usd_margin）。"""
     py_res = BacktestLoop(initial_cash=100_000.0).run(
-        _BuyThenHold(), zigzag_kline, symbol="BTCUSDT", trading_mode="futures", settle=settle
+        _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", trading_mode="futures", settle=settle
     )
     rust_res = EventDrivenBacktestService(data_provider=None)._run_rust_single(
-        _BuyThenHold(), zigzag_kline, "BTCUSDT", 100_000.0, futures=True, settle=settle
+        _BuyThenHold(), zigzag_kline, "BTCUSDT-PERP.BINANCE", 100_000.0, futures=True, settle=settle
     )
 
     _assert_parity(py_res, rust_res)
@@ -513,7 +530,7 @@ def test_market_drives_settle(market: str, expected_settle: str, zigzag_kline: p
     svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE"],
         timeframes=["1h"],
         market=market,
         engine_config={"trading_mode": "futures"},
@@ -527,9 +544,11 @@ def test_unknown_settle_rejected(zigzag_kline: pd.DataFrame) -> None:
     """信任边界：未知 settle 两条路径都必须拒绝，不得静默按默认值跑。"""
     with pytest.raises(ValueError):
         BacktestLoop(initial_cash=100_000.0).run(
-            _BuyThenHold(), zigzag_kline, symbol="BTCUSDT", trading_mode="futures", settle="bogus"
+            _BuyThenHold(), zigzag_kline, instrument_id="BTCUSDT-PERP.BINANCE", trading_mode="futures", settle="bogus"
         )
 
     svc = EventDrivenBacktestService(data_provider=None)
     with pytest.raises(ValueError):
-        svc._run_rust_single(_BuyThenHold(), zigzag_kline, "BTCUSDT", 100_000.0, futures=True, settle="bogus")
+        svc._run_rust_single(
+            _BuyThenHold(), zigzag_kline, "BTCUSDT-PERP.BINANCE", 100_000.0, futures=True, settle="bogus"
+        )

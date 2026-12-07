@@ -86,9 +86,12 @@ confidence 0.0-1.0，target_position 0.0-1.0（目标仓位比例），model_id 
 
 bar 是 dict：
 - `bar["open"]`, `bar["high"]`, `bar["low"]`, `bar["close"]`, `bar["volume"]`: float
-- `bar["symbol"]`: str
+- `bar["instrument_id"]`: str — 当前合约的完整 `SYMBOL.VENUE` 标识；不要从它自行拆分 raw symbol 或猜测合约规格。
 
 ctx 是 StrategyContext：
+- `ctx.instrument_id`: str — 跨市场唯一合约标识，格式 `SYMBOL.VENUE`，例如 `BTCUSDT.BINANCE`、`BTCUSDT-PERP.BINANCE`、`600000.XSHG`、`IF2512.CFFEX`。不要用 `ctx.symbol` 或 `ctx.instrument`（均已删除）。
+- `ctx.spot_instrument_id`: str — 现货腿标识（如有）；不要使用 `ctx.spot_symbol` / `ctx.spot_instrument`。
+- `self.config.instrument_id` 与 `ctx.instrument_id` 相同；不要从 `bar["instrument_id"]` 推断到期日、乘数或市场类别。交易所/数据源 raw symbol 只在适配层使用，策略中不要自行调用交易所接口或拼接 raw 代码。
 - `ctx.closes`, `ctx.highs`, `ctx.lows`, `ctx.volumes`: list[float] — 历史 K 线数据（当前 bar 需自行 append）
 - `ctx.positions`: dict[str, float] — 当前持仓
 - `ctx.get_feature("name", default)` — 获取运行时注入的因子值
@@ -99,7 +102,7 @@ ctx 是 StrategyContext：
 - 不要使用 `AxonStrategy` / `axond.types` / `axond.strategy_config`
 - 不要使用 `self.buy()` / `self.sell()` / `self.close_position()` 下单方法
 - 不要使用 `class X(Strategy)` 里的 `Strategy` 基类
-- 不要使用 `bar.instrument_id` 对象访问（用 `bar["symbol"]`）
+- 不要使用已删除的 `bar["symbol"]`；统一读取 `bar["instrument_id"]` 或 `ctx.instrument_id`，也不要访问 `bar.instrument_id` 对象。
 - 不要在 `__init__` 参数里直接展开策略参数（走 `config.params`）
 - 不要使用 `ActionType.Buy` 等枚举传 action_type（Rust Action 构造器要求 str，用 `"buy"` / `"sell"` / `"hold"` / `"reduce_long"` / `"reduce_short"`）
 

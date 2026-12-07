@@ -72,7 +72,7 @@ class TestWorkerStatus:
         return WorkerStatus(
             worker_id="test-worker-001",
             strategy_path="/path/to/strategy.py",
-            symbols=["BTC/USDT", "ETH/USDT"],
+            instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         )
 
     def test_initial_state(self, worker_status):
@@ -80,7 +80,7 @@ class TestWorkerStatus:
         assert worker_status.worker_id == "test-worker-001"
         assert worker_status.state == WorkerState.INITIALIZING
         assert worker_status.strategy_path == "/path/to/strategy.py"
-        assert worker_status.symbols == ["BTC/USDT", "ETH/USDT"]
+        assert worker_status.instrument_ids == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
         assert worker_status.pid is None
         assert worker_status.errors_count == 0
 
@@ -167,7 +167,7 @@ class TestWorkerStatus:
         assert data["worker_id"] == "test-worker-001"
         assert data["state"] == "running"
         assert data["strategy_path"] == "/path/to/strategy.py"
-        assert data["symbols"] == ["BTC/USDT", "ETH/USDT"]
+        assert data["instrument_ids"] == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
         assert "created_at" in data
         assert "started_at" in data
         assert "last_heartbeat" in data

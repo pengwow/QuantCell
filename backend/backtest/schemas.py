@@ -28,10 +28,18 @@ class BaseSchema(BaseModel):
         from_attributes = True
 
 
-class SymbolMarginSpec(BaseSchema):
-    """单品种保证金设置（仅永续合约回测生效）。"""
+class InstrumentMarginSpec(BaseSchema):
+    """单合约保证金设置（仅加密永续回测生效）。"""
 
-    symbol: str = Field(..., min_length=1, description="交易对，必须在 symbols 列表内")
+    # 旧 margin_specs[].symbol 不能被忽略后悄悄退回默认杠杆。
+    model_config = {"extra": "forbid"}
+
+    instrument_id: str = Field(
+        ...,
+        min_length=1,
+        description="统一标的 ID（SYMBOL.VENUE），必须在 instrument_ids 列表内",
+        json_schema_extra={"example": "BTCUSDT-PERP.BINANCE"},
+    )
     leverage: float = Field(default=1.0, ge=1, le=125, description="杠杆倍数（1~125，服务层再按品种真实上限校验）")
     margin_mode: Literal["isolated", "cross"] = Field(
         default="cross", description="保证金模式：isolated 逐仓 / cross 全仓"
@@ -43,7 +51,7 @@ class BacktestConfig(BaseSchema):
     回测配置模型
 
     Attributes:
-        symbols: 回测交易对列表
+        instrument_ids: 回测统一标的 ID 列表（SYMBOL.VENUE）
         interval: K线周期
         start_time: 开始时间
         end_time: 结束时间
@@ -61,15 +69,18 @@ class BacktestConfig(BaseSchema):
         show_progress: 是否显示进度
     """
 
-    symbols: list[str] = Field(
+    # 不接受 symbols= 等旧请求别名；历史任务 JSON 只在服务端迁移边界处理。
+    model_config = {"extra": "forbid"}
+
+    instrument_ids: list[str] = Field(
         default_factory=list,
-        description="回测交易对列表；与 pool_id 必须且只能提供其一",
-        json_schema_extra={"example": ["BTCUSDT", "ETHUSDT"]},
+        description="统一标的 ID 列表（SYMBOL.VENUE）；与 pool_id 必须且只能提供其一",
+        json_schema_extra={"example": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]},
     )
     pool_id: int | None = Field(
         default=None,
         ge=1,
-        description="自选组 ID：给定后以组内当前成分作为回测标的，与 symbols 二选一",
+        description="自选组 ID：给定后以组内当前成分作为回测标的，与 instrument_ids 二选一；成分在服务端映射为统一 ID",
         json_schema_extra={"example": None},
     )
     interval: str = Field(
@@ -102,7 +113,7 @@ class BacktestConfig(BaseSchema):
         default=0.001,
         ge=0,
         le=1,
-        description="手续费率",
+        description="手续费率（兼容字段；A 股未单独配置 commission_rate 时作为券商佣金）",
         json_schema_extra={"example": 0.001},
     )
     exclusive_orders: bool = Field(
@@ -153,26 +164,101 @@ class BacktestConfig(BaseSchema):
     )
     trading_mode: str = Field(
         default="spot",
-        description="交易模式: spot 现货 / futures 永续合约（永续模式会构造 swap 品种并结算资金费）",
+        description="交易模式: spot 现货 / futures 永续合约（永续模式会构造 swap 品种并结算资金费）/ equity 股票",
         json_schema_extra={"example": "spot"},
     )
-    margin_specs: list[SymbolMarginSpec] = Field(
+    market: str = Field(
+        default="",
+        description="市场域：加密留空或 spot/um/cm；A 股必须为 cn_a（与 trading_mode=equity 配套）",
+        json_schema_extra={"example": "cn_a"},
+    )
+    commission_rate: float | None = Field(
+        default=None,
+        ge=0,
+        le=1,
+        description="A 股券商佣金率（买卖双向）；None 时回退 commission",
+        json_schema_extra={"example": 0.00025},
+    )
+    runner: Literal["kernel", "legacy", "rust", "python"] = Field(
+        default="kernel",
+        description="回测执行路径；A 股仅支持 kernel，legacy/rust/python 缺少 T+1/整手语义",
+    )
+    stamp_duty_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="A 股卖出印花税率（仅卖出收取；由调用方按历史区间显式配置，不硬编码）",
+        json_schema_extra={"example": 0.0005},
+    )
+    transfer_fee_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="A 股过户费率（买卖双向；由调用方按历史区间显式配置）",
+        json_schema_extra={"example": 0.00001},
+    )
+    margin_specs: list[InstrumentMarginSpec] = Field(
         default_factory=list,
         description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在 trading_mode=futures 下允许非空）",
     )
 
     @model_validator(mode="after")
-    def _validate_symbols_source(self) -> BacktestConfig:
-        """标的来源二选一：symbols 与 pool_id 必须且只能提供其一。
+    def _validate_instruments_source(self) -> BacktestConfig:
+        """标的来源二选一：instrument_ids 与 pool_id 必须且只能提供其一。"""
+        from instrument_ids import InstrumentId, validate_instrument_ids_for_trading_mode
 
-        pool_id 解析成标的列表发生在 routes 层（需查库），这里只做入口把关。
-        """
-        has_symbols = bool(self.symbols)
+        has_instruments = bool(self.instrument_ids)
         has_pool = self.pool_id is not None
-        if has_symbols and has_pool:
-            raise ValueError("symbols 与 pool_id 只能提供其一")
-        if not has_symbols and not has_pool:
-            raise ValueError("symbols 与 pool_id 必须提供其一")
+        if has_instruments and has_pool:
+            raise ValueError("instrument_ids 与 pool_id 只能提供其一")
+        if not has_instruments and not has_pool:
+            raise ValueError("instrument_ids 与 pool_id 必须提供其一")
+        # 入口即拒绝缺少 venue 的旧代码，避免后续把它误当完整身份。
+        self.instrument_ids = [str(InstrumentId(value)) for value in self.instrument_ids]
+        if self.instrument_ids and self.trading_mode != "equity":
+            validate_instrument_ids_for_trading_mode(self.instrument_ids, self.trading_mode)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_cn_a_equity(self) -> BacktestConfig:
+        """A 股回测的严格组合约束（spec FR-7）。
+
+        equity/cn_a/1d/CNY/per_symbol 必须配套；不支持共享资金、混合币种、
+        杠杆保证金与加密 ID。自选组（pool_id）成分在 routes 展开后还会再校验。
+        """
+        if self.trading_mode != "equity":
+            if self.market == "cn_a":
+                raise ValueError("market=cn_a 必须与 trading_mode=equity 配套")
+            return self
+        if self.market != "cn_a":
+            raise ValueError("trading_mode=equity 当前仅支持 market=cn_a（沪深主板 A 股）")
+        if self.interval != "1d":
+            raise ValueError("A 股回测当前仅支持 interval=1d（日线）")
+        if self.base_currency.upper() != "CNY":
+            raise ValueError("A 股回测必须使用 base_currency=CNY（单币种，不支持 USDT 混合）")
+        if self.capital_mode != "per_symbol":
+            raise ValueError("A 股回测当前仅支持 capital_mode=per_symbol（各标的独立现金池）")
+        if self.margin_specs:
+            raise ValueError("A 股回测不支持杠杆/保证金配置")
+        if self.runner != "kernel":
+            raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
+        # 函数内 import：market.cn_a.gate 依赖 pandas 等重依赖，schemas 是 API
+        # 契约层，后端启动/CLI 解析阶段就会被加载，顶层 import 会拖慢冷启动。
+        from market.cn_a.gate import strict_cn_date
+        from market.cn_a.share import cn_a_share_spec
+
+        start_date = strict_cn_date(self.start_time, field="回测开始日", raw_symbol="A 股")
+        end_date = strict_cn_date(self.end_time, field="回测结束日", raw_symbol="A 股")
+        if start_date > end_date:
+            raise ValueError(f"start_time {start_date} 不能晚于 end_time {end_date}")
+
+        venues = set()
+        for instrument_id in self.instrument_ids:
+            spec = cn_a_share_spec(instrument_id)  # 非 XSHG/XSHE、非主板代码在此明确拒绝
+            venues.add(spec.venue)
+        if len(venues) > 1:
+            # 引擎按完整 ID 隔离账本，但首轮不提供跨交易日历/多场所组合口径。
+            raise ValueError("A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）")
         return self
 
     @model_validator(mode="after")
@@ -186,15 +272,18 @@ class BacktestConfig(BaseSchema):
             return self
         if self.trading_mode != "futures":
             raise ValueError("杠杆与保证金仅在永续合约（trading_mode=futures）下可用")
-        allowed = set(self.symbols)
+        from instrument_ids import InstrumentId
+
+        allowed = set(self.instrument_ids)
         seen: set[str] = set()
         for item in self.margin_specs:
+            item.instrument_id = str(InstrumentId(item.instrument_id))
             # 自选组来源（pool_id）时成分在 routes 层解析后才可知，归属校验由 routes 补齐
-            if self.pool_id is None and item.symbol not in allowed:
-                raise ValueError(f"margin_specs 中的 {item.symbol} 不在回测品种列表内")
-            if item.symbol in seen:
-                raise ValueError(f"margin_specs 中 {item.symbol} 重复配置")
-            seen.add(item.symbol)
+            if self.pool_id is None and item.instrument_id not in allowed:
+                raise ValueError(f"margin_specs 中的 {item.instrument_id} 不在回测标的列表内")
+            if item.instrument_id in seen:
+                raise ValueError(f"margin_specs 中 {item.instrument_id} 重复配置")
+            seen.add(item.instrument_id)
         return self
 
 
@@ -206,6 +295,9 @@ class StrategyConfig(BaseSchema):
         strategy_name: 策略名称
         params: 策略参数
     """
+
+    # 禁止旧 strategy_params_by_symbol 被静默忽略；新请求必须使用 instrument 键。
+    model_config = {"extra": "forbid"}
 
     strategy_name: str = Field(
         ...,
@@ -219,9 +311,10 @@ class StrategyConfig(BaseSchema):
         description="策略参数",
         json_schema_extra={"example": {"n1": 10, "n2": 20}},
     )
-    strategy_params_by_symbol: dict[str, dict[str, Any]] | None = Field(
+    strategy_params_by_instrument: dict[str, dict[str, Any]] | None = Field(
         default=None,
-        description="按标的参数覆盖（{symbol: {param: value}}，键为 expand_symbol 形态）；与 params 合并后逐标的生效（spec 2026-11-28）",
+        description="按统一标的 ID 覆盖参数（{INSTRUMENT_ID: {param: value}}）；与 params 合并后逐标的生效",
+        json_schema_extra={"example": {"BTCUSDT.BINANCE": {"fast_period": 10}}},
     )
 
 
@@ -242,6 +335,22 @@ class BacktestRunRequest(BaseSchema):
         ...,
         description="回测配置",
     )
+
+    @model_validator(mode="after")
+    def _validate_param_override_instruments(self) -> BacktestRunRequest:
+        from instrument_ids import InstrumentId
+
+        overrides = self.strategy_config.strategy_params_by_instrument or {}
+        normalized = {str(InstrumentId(key)) for key in overrides}
+        # pool 成分在 routes 层查库后才展开，归属校验在该处补齐。
+        if self.backtest_config.pool_id is None:
+            allowed = set(self.backtest_config.instrument_ids)
+            unknown = normalized - allowed
+            if unknown:
+                raise ValueError(
+                    f"strategy_params_by_instrument 中的 {sorted(unknown)} 不在回测标的列表内，否则这些覆盖永远不会生效"
+                )
+        return self
 
 
 class TradeItem(BaseSchema):
@@ -604,14 +713,14 @@ class DataPrepProgressDetail(BacktestProgressStage):
 
     Attributes:
         current_step: 当前步骤 (checking, downloading, loading)
-        checked_symbols: 已检查货币对数量
-        total_symbols: 总货币对数量
+        checked_instruments: 已检查标的数量
+        total_instruments: 总标的数量
         downloading: 下载进度信息
     """
 
     current_step: str = Field(default="checking", description="当前步骤")
-    checked_symbols: int = Field(default=0, ge=0, description="已检查货币对数量")
-    total_symbols: int = Field(default=0, ge=0, description="总货币对数量")
+    checked_instruments: int = Field(default=0, ge=0, description="已检查标的数量")
+    total_instruments: int = Field(default=0, ge=0, description="总标的数量")
     downloading: dict[str, Any] | None = Field(default=None, description="下载进度信息")
 
 
@@ -620,14 +729,14 @@ class ExecutionProgressDetail(BacktestProgressStage):
     执行阶段详细进度模型
 
     Attributes:
-        current_symbol: 当前处理的货币对
-        completed_symbols: 已完成货币对数量
-        total_symbols: 总货币对数量
+        current_instrument_id: 当前处理的完整标的 ID
+        completed_instruments: 已完成标的数量
+        total_instruments: 总标的数量
     """
 
-    current_symbol: str = Field(default="", description="当前处理的货币对")
-    completed_symbols: int = Field(default=0, ge=0, description="已完成货币对数量")
-    total_symbols: int = Field(default=0, ge=0, description="总货币对数量")
+    current_instrument_id: str = Field(default="", description="当前处理的完整标的 ID")
+    completed_instruments: int = Field(default=0, ge=0, description="已完成标的数量")
+    total_instruments: int = Field(default=0, ge=0, description="总标的数量")
 
 
 class ErrorInfoDetail(BaseSchema):

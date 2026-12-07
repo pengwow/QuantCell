@@ -69,5 +69,4 @@ directly reusable in research.
 ## Data conventions
 
 - Timestamps are **nanosecond-precision ISO 8601 (RFC 3339)**, keeping all trailing zeros
-- Symbols are unified as `BASE/QUOTE` (e.g. `BTC/USDT`); adapter-level mapping
-  handles exchange-specific symbols
+- Market-data collection keeps exchange-native raw symbols (e.g. `BTCUSDT`); strategies, backtests, workers, and ledgers use `SYMBOL.VENUE` (e.g. `BTCUSDT.BINANCE`, or `BTCUSDT-PERP.BINANCE` for perpetuals). Mapping happens only at the exchange boundary

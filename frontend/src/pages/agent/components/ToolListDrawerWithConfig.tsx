@@ -10,6 +10,7 @@ import {
   Spin,
   Empty,
   Drawer,
+  Tabs,
   Tooltip,
   App,
   Switch,
@@ -36,6 +37,7 @@ import {
 } from '@/api/agentApi';
 import type { Tool } from '../store/agentStore';
 import { QUANT_COLORS } from '@/utils/colors';
+import ToolManagePanel from './ToolManagePanel';
 
 const { Text } = Typography;
 
@@ -44,10 +46,13 @@ const ToolListDrawerWithConfig = ({
   visible,
   onClose,
   tools,
+  onRefreshTools,
 }: {
   visible: boolean;
   onClose: () => void;
   tools: Tool[];
+  /** 工具管理页签激活/下线后回刷会话工具列表（GET /agent/tools） */
+  onRefreshTools?: () => void;
 }) => {
   const [expandedTools, setExpandedTools] = useState<Set<string>>(new Set());
   const [toolsParams, setToolsParams] = useState<Record<string, ToolParamsResponse>>({});
@@ -278,6 +283,15 @@ const ToolListDrawerWithConfig = ({
       size="large"
       className="tool-list-config-drawer"
     >
+      {/* 页签化（Task 10）：原参数配置整体进「参数配置」页签，「工具管理」挂注册表面板 */}
+      <Tabs
+        defaultActiveKey="params"
+        items={[
+          {
+            key: 'params',
+            label: t('agent_tab_params'),
+            children: (
+              <>
       <p className="tool-list-note">{t('agent_tool_settings_note')}</p>
       <div className="tool-list-with-config">
         {tools.map(tool => {
@@ -405,6 +419,16 @@ const ToolListDrawerWithConfig = ({
           );
         })}
       </div>
+              </>
+            ),
+          },
+          {
+            key: 'manage',
+            label: t('agent_tab_tools'),
+            children: <ToolManagePanel onToolsChanged={onRefreshTools} />,
+          },
+        ]}
+      />
     </Drawer>
   );
 };

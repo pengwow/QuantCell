@@ -13,6 +13,7 @@ import { useNavigate } from 'react-router-dom';
 import dayjs, { type Dayjs } from 'dayjs';
 import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
+import { isInstrumentId } from '@/utils/instrumentId';
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -86,9 +87,18 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
       candleType: 'spot' | 'future' = 'spot',
     ) => {
       try {
-        const pre = await backtestApi.precheckData({ symbols, intervals, candle_type: candleType });
+        // 完整 ID 走身份转换；因子等纯行情场景直接传 raw_symbols，绝不猜 venue。
+        const identityKey = symbols.every(isInstrumentId) ? 'instrument_ids' : 'raw_symbols';
+        const pre = await backtestApi.precheckData({
+          [identityKey]: symbols,
+          intervals,
+          candle_type: candleType,
+        });
         if (pre.all_available || !pre.missing?.length) return true;
-        show(pre.missing, range, candleType);
+        show(pre.missing.map((item) => ({
+          symbol: item.symbol,
+          interval: item.interval,
+        })), range, candleType);
         return false;
       } catch (e) {
         console.warn('[useFactorDataGuard] data precheck failed, skip guard:', e);
@@ -109,12 +119,19 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
     ) => {
       let items = [found];
       try {
+        const candidates = symbols.length ? symbols : [found.symbol];
+        const identityKey = candidates.every(isInstrumentId) ? 'instrument_ids' : 'raw_symbols';
         const pre = await backtestApi.precheckData({
-          symbols: symbols.length ? symbols : [found.symbol],
+          [identityKey]: candidates,
           intervals: intervals.length ? intervals : [found.interval],
           candle_type: candleType,
         });
-        if (!pre.all_available && pre.missing?.length) items = pre.missing;
+        if (!pre.all_available && pre.missing?.length) {
+          items = pre.missing.map((item) => ({
+            symbol: item.symbol,
+            interval: item.interval,
+          }));
+        }
       } catch {
         /* 保留报错解析结果 */
       }

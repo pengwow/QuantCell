@@ -3,6 +3,9 @@ import { create } from 'zustand';
 import i18n from '../../../i18n/config';
 import { useAgentWorkerStore } from './agentWorkerStore';
 import { getAccessToken } from '../../../utils/tokenManager';
+import { ApiError } from '../../../api/index';
+import { resolveApproval as resolveApprovalApi } from '../../../api/agentApi';
+import type { ApprovalStatus } from '../../../api/agentApi';
 
 export interface ToolCall {
   id: string;
@@ -15,6 +18,27 @@ export interface ToolCall {
 export interface Tool {
   name: string;
   description: string;
+}
+
+/**
+ * dangerous 工具人工审批的挂起状态（spec: unify-agent-tool-integration Task 8）。
+ * 挂在触发审批的那条 assistant 消息上：approval_required 事件创建（pending），
+ * approval_resolved 事件或审批 REST 响应推进到终态（approved/rejected/timeout）。
+ * 字段对照后端 registry.py approval_required 事件 data：
+ * {approval_id, tool_name, params_summary, session_id, worker_id, timeout_s}。
+ */
+export interface PendingApproval {
+  approvalId: string;
+  toolName: string;
+  /** 后端脱敏+截断后的参数 JSON 摘要，直接展示 */
+  paramsSummary: string;
+  /** 后端挂起等待超时（秒），仅用于提示文案 */
+  timeoutS?: number;
+  /** 收到事件的前端时间（ISO），卡片时间戳 */
+  createdAt: string;
+  status: ApprovalStatus;
+  /** 进行中的审批请求动作（按钮 loading + 互斥禁用，防重复提交） */
+  submitAction?: 'confirm' | 'reject';
 }
 
 export interface Session {
@@ -132,6 +156,8 @@ export interface Message {
   iteration?: { current: number; max: number };
   /** 后端消息元信息（如定时任务每日复盘的 meta.kind="daily_review" + meta.report） */
   meta?: MessageMeta;
+  /** dangerous 工具人工审批挂起/终态（approval_required / approval_resolved 事件驱动） */
+  pendingApproval?: PendingApproval;
 }
 
 interface AgentState {
@@ -154,6 +180,8 @@ interface AgentState {
   deleteSession: (sessionId: string) => Promise<boolean>;
   fetchTools: () => Promise<void>;
   fetchHistory: (sessionId: string) => Promise<void>;
+  /** 审批卡按钮动作：confirm/reject 调后端 REST 并推进卡片到终态 */
+  resolveApproval: (approvalId: string, action: 'confirm' | 'reject') => Promise<void>;
 }
 
 // 当前活跃流的中断句柄（stopGeneration 与 3 分钟超时共用；
@@ -428,6 +456,61 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                 upsertAssistant();
               }
               break;
+
+            case 'approval_required': {
+              // dangerous 工具挂起等待人工确认（registry.py dangerous 分支）：
+              // data = {approval_id, tool_name, params_summary, session_id, worker_id, timeout_s}。
+              // 卡片挂在当前 AI 消息上；骨架缺失时先补骨架，保证审批卡不静默丢失。
+              const d = data.data;
+              if (!d?.approval_id) break;
+              if (!assistantMessage) {
+                assistantMessage = {
+                  id: messageId,
+                  role: 'assistant',
+                  content: '',
+                  timestamp: new Date().toISOString(),
+                  intent: currentIntent,
+                  roleName: currentRole || i18n.t('agent_ai_assistant'),
+                };
+              }
+              assistantMessage.pendingApproval = {
+                approvalId: String(d.approval_id),
+                toolName: String(d.tool_name ?? ''),
+                paramsSummary: String(d.params_summary ?? ''),
+                timeoutS: typeof d.timeout_s === 'number' ? d.timeout_s : undefined,
+                createdAt: new Date().toISOString(),
+                status: 'pending',
+              };
+              upsertAssistant();
+              break;
+            }
+
+            case 'approval_resolved': {
+              // 审批终态（registry 等待返回后发出）：data = {approval_id, status}
+              // status ∈ approved | rejected | timeout
+              const d = data.data;
+              const approvalId = typeof d?.approval_id === 'string' ? d.approval_id : '';
+              const resolved = d?.status;
+              if (!approvalId || !['approved', 'rejected', 'timeout'].includes(resolved)) break;
+              if (assistantMessage?.pendingApproval && assistantMessage.pendingApproval.approvalId === approvalId) {
+                // 原地更新引用对象（与 content/tool_result 事件同模式），
+                // upsertAssistant 产生新数组触发重渲染
+                assistantMessage.pendingApproval.status = resolved;
+                assistantMessage.pendingApproval.submitAction = undefined;
+                upsertAssistant();
+              } else {
+                // 兜底：卡片不在当前流引用上（理论不该发生），扫全列表按 approval_id 命中
+                set(state => ({
+                  messages: state.messages.map(m => {
+                    const pa = m.pendingApproval;
+                    return pa && pa.approvalId === approvalId
+                      ? { ...m, pendingApproval: { ...pa, status: resolved, submitAction: undefined } }
+                      : m;
+                  }),
+                }));
+              }
+              break;
+            }
 
             case 'complete': {
               // 后端有两条 complete：loop 的（content/iteration）与 routes 的（structured_data/actions）。
@@ -742,6 +825,36 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       }
     } catch (error) {
       console.error(`${i18n.t('agent_fetch_history_failed')}:`, error);
+    }
+  },
+
+  // 审批卡确认/拒绝：POST /agent/approvals/{id}。
+  // 卡片状态挂在消息上（无独立 state），会话切换/清空随 messages 一并重置。
+  resolveApproval: async (approvalId: string, action: 'confirm' | 'reject') => {
+    if (!get().messages.some(m => m.pendingApproval?.approvalId === approvalId)) return;
+    const patch = (fn: (p: PendingApproval) => PendingApproval) =>
+      set(state => ({
+        messages: state.messages.map(m =>
+          m.pendingApproval?.approvalId === approvalId
+            ? { ...m, pendingApproval: fn(m.pendingApproval!) }
+            : m,
+        ),
+      }));
+    patch(p => ({ ...p, submitAction: action }));
+    try {
+      const res = await resolveApprovalApi(approvalId, action);
+      // REST 响应即终态（approved/rejected）；SSE resolved 事件随后到达，重复更新幂等
+      patch(p => ({ ...p, status: res.status, submitAction: undefined }));
+    } catch (error) {
+      const code = error instanceof ApiError ? error.code : 0;
+      if (code === 404) {
+        // 审批不存在/已过期：后端等待方早已按超时退出，卡片落超时终态
+        patch(p => ({ ...p, status: 'timeout', submitAction: undefined }));
+      } else {
+        // 409=其他入口已处理（终态由 SSE resolved 落定）；网络类错误允许重试
+        patch(p => ({ ...p, submitAction: undefined }));
+        console.error(`${i18n.t('agent_approval_resolve_failed')}:`, error);
+      }
     }
   },
 }));

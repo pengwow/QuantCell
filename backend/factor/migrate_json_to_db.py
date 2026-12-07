@@ -5,7 +5,7 @@
 
 做的事：
 1. ALTER TABLE factor_catalog 补 kind/description/code/code_hash/provenance/method/train_window/constituents 列
-2. FACTOR_META 31 个内置因子灌入 DB（kind=builtin，已存在则跳过）
+2. FACTOR_META 全部内置因子灌入 DB（kind=builtin，已存在则跳过；数量随 FACTOR_META 演进）
 3. custom_factors.json → kind=expression
 4. code_factors.json → kind=code
 5. composite_factors.json → kind=composite

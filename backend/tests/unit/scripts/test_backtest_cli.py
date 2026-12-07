@@ -40,7 +40,7 @@ class TestBacktestCliRunArgs:
             mock_provider.return_value.load_multiple.return_value = ({}, None)
             runner.invoke(
                 app,
-                ["run", "--strategy", "no_such_strategy", "--symbols", "BTCUSDT"],
+                ["run", "--strategy", "no_such_strategy", "--instrument-ids", "BTCUSDT.BINANCE"],
             )
 
         # 不需要 success(数据加载会失败),关键是参数被解析 + 传到了 engine_config
@@ -76,8 +76,8 @@ class TestBacktestCliRunArgs:
                             "run",
                             "--strategy",
                             "fake_strategy",
-                            "--symbols",
-                            "BTCUSDT",
+                            "--instrument-ids",
+                            "BTCUSDT.BINANCE",
                             "--timeframes",
                             "1h",
                             "--force-liquidate",
@@ -121,8 +121,8 @@ class TestBacktestCliRunArgs:
                             "run",
                             "--strategy",
                             "fake_strategy",
-                            "--symbols",
-                            "BTCUSDT",
+                            "--instrument-ids",
+                            "BTCUSDT.BINANCE",
                             "--timeframes",
                             "1h",
                             "--no-force-liquidate",
@@ -149,8 +149,8 @@ class TestBacktestCliRunArgs:
                 "run",
                 "--strategy",
                 "fake",
-                "--symbols",
-                "BTCUSDT",
+                "--instrument-ids",
+                "BTCUSDT.BINANCE",
                 "--timeframes",
                 "1h",
                 "--engine",

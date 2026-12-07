@@ -19,6 +19,9 @@ import logging
 import time
 from typing import Any
 
+from instrument_ids import InstrumentId
+from strategy.base import StrategyContext
+
 logger = logging.getLogger(__name__)
 
 
@@ -53,18 +56,20 @@ class StrategyTrader:
                 "low": float(bar.get("low", 0)),
                 "close": float(bar.get("close", 0)),
                 "volume": float(bar.get("volume", 0)),
-                "symbol": bar.get("symbol", "BTCUSDT"),
+                # 策略读取完整身份；交易所 raw symbol 只在行情适配边界使用。
+                "instrument_id": bar.get("instrument_id", ""),
                 "timestamp_ns": bar.get("timestamp", int(time.time() * 1e9)),
             }
 
-            # 构造 ctx（传入优先，否则从 bar["features"] 构造）
+            # 构造 ctx（传入优先，否则从 bar["features"] 构造）。
+            # 只接受显式完整 instrument_id 或策略 config，不从 bar.symbol 猜 venue。
             if ctx is None and isinstance(bar.get("features"), dict):
-                from strategy.base import StrategyContext
-
-                ctx = StrategyContext(
-                    symbol=normalized_bar["symbol"],
-                    features=bar["features"],
-                )
+                config = getattr(self._strategy, "config", None)
+                configured_id = bar.get("instrument_id") or getattr(config, "instrument_id", "")
+                instrument_id = str(InstrumentId(configured_id))
+                if config is not None:
+                    config.instrument_id = instrument_id
+                ctx = StrategyContext(instrument_id=instrument_id, features=bar["features"])
 
             # 调用策略（兼容 on_bar(bar, ctx) 和 on_bar(bar)）
             try:

@@ -20,6 +20,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from instrument_ids import InstrumentId, to_raw_symbol
 from services.risk_service import RiskService
 
 from .agent_traders import ReActTrader, StrategyTrader, TraderRegistry
@@ -65,7 +66,7 @@ class OrchestratorConfig:
 
     Args:
         adapter: 交易所适配器 (BinanceAdapter / MockAdapter)
-        symbol: 交易对
+        instrument_id: 完整统一标的 ID（SYMBOL.VENUE）
         initial_cash: 初始资金 (USD)
         strategies: 规则策略列表
         llm_agents: LLM Agent 列表
@@ -79,7 +80,7 @@ class OrchestratorConfig:
     """
 
     adapter: Any = None
-    symbol: str = "BTCUSDT"
+    instrument_id: str = ""
     initial_cash: float = 100_000.0
     strategies: list[StrategySpec] = field(default_factory=list)
     llm_agents: list[LLMAgentSpec] = field(default_factory=list)
@@ -100,7 +101,7 @@ class SwarmOrchestrator:
     """多智能体交易编排器。
 
     用法 1 — 程序化构造:
-        orch = SwarmOrchestrator(adapter, symbol="BTCUSDT", initial_cash=100_000)
+        orch = SwarmOrchestrator(adapter, instrument_id="BTCUSDT.BINANCE", initial_cash=100_000)
         orch.add_strategy(DualEMACrossover())
         orch.add_llm_agent(my_react_agent, id="ollama-qwen")
         orch.attach_risk_service(risk_config={"max_order_value": 30000})
@@ -119,7 +120,7 @@ class SwarmOrchestrator:
     def __init__(
         self,
         adapter: Any = None,
-        symbol: str = "BTCUSDT",
+        instrument_id: str = "",
         initial_cash: float = 100_000.0,
         voting: str = "weighted_majority",
         enable_trajectory: bool = True,
@@ -130,7 +131,7 @@ class SwarmOrchestrator:
         if assembly not in ("loop", "composite"):
             raise ValueError(f"不支持的装配模式: {assembly!r}, 可选 loop/composite")
         self._adapter = adapter
-        self._symbol = symbol
+        self._instrument_id = str(InstrumentId(instrument_id))
         self._initial_cash = initial_cash
         self._voting = voting
         self._enable_trajectory = enable_trajectory
@@ -188,7 +189,7 @@ class SwarmOrchestrator:
         """从配置对象一次性构造已绑定所有组件的 Orchestrator。"""
         orch = cls(
             adapter=cfg.adapter,
-            symbol=cfg.symbol,
+            instrument_id=cfg.instrument_id,
             initial_cash=cfg.initial_cash,
             voting=cfg.voting,
             enable_trajectory=cfg.enable_trajectory,
@@ -215,7 +216,8 @@ class SwarmOrchestrator:
 
         loop = EventDrivenLoop(
             adapter=self._adapter,
-            symbol=self._symbol,
+            # 旧事件循环和交易所适配器仍处于 raw symbol 边界；完整 ID 只用于策略身份。
+            symbol=to_raw_symbol(self._instrument_id),
             initial_cash=self._initial_cash,
             risk_engine=self._risk_service,
             event_callback=self._event_callback,
@@ -256,7 +258,7 @@ class SwarmOrchestrator:
                 f"composite 装配模式不支持 voting={self._voting!r}, 可选 weighted_majority/weighted/majority"
             )
         return CompositeStrategy(
-            config=StrategyConfig(name="swarm_composite", symbol=self._symbol),
+            config=StrategyConfig(name="swarm_composite", instrument_id=self._instrument_id),
             children=[spec.strategy for spec in self._strategy_specs],
             weights=[spec.weight for spec in self._strategy_specs],
             voting=voting,

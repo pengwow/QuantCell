@@ -47,9 +47,9 @@ _RELEASE_SQL = text("DELETE FROM order_lease WHERE lease_key = :k AND owner_work
 _SWEEP_SQL = text("DELETE FROM order_lease WHERE expires_at < :now")
 
 
-def lease_key(symbol: str, account_id: str) -> str:
-    """锁键：symbol 用 DB 口径（如 BTC/USDT），account_id 用 API key 指纹前 8 位"""
-    return f"{symbol}:{account_id}"
+def lease_key(instrument_id: str, account_id: str) -> str:
+    """锁键使用完整统一身份，account_id 为 API key 指纹前 8 位。"""
+    return f"{instrument_id}:{account_id}"
 
 
 def _run[T](fn: Callable[[Session], T], db: Session | None) -> T:
@@ -62,28 +62,28 @@ def _run[T](fn: Callable[[Session], T], db: Session | None) -> T:
         return result
 
 
-def acquire(symbol: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
+def acquire(instrument_id: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
     """获取锁（幂等）：已持有返回 True；他主且新鲜返回 False；过期行换主返回 True"""
 
     def _acquire(session: Session) -> bool:
         now = time.time()
         inserted = session.execute(
             _ACQUIRE_INSERT,
-            {"k": lease_key(symbol, account_id), "w": worker_id, "now": now, "exp": now + EXEC_LEASE_TTL_S},
+            {"k": lease_key(instrument_id, account_id), "w": worker_id, "now": now, "exp": now + EXEC_LEASE_TTL_S},
         )
         if inserted.rowcount == 1:
             return True
         # 行已存在：过期换主 / 本 worker 复读（兼做续期）；他主且新鲜不动
         updated = session.execute(
             _ACQUIRE_TAKEOVER,
-            {"k": lease_key(symbol, account_id), "w": worker_id, "now": now, "exp": now + EXEC_LEASE_TTL_S},
+            {"k": lease_key(instrument_id, account_id), "w": worker_id, "now": now, "exp": now + EXEC_LEASE_TTL_S},
         )
         return updated.rowcount > 0
 
     return _run(_acquire, db)
 
 
-def heartbeat(symbol: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
+def heartbeat(instrument_id: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
     """续期：仅 owner 本人可续，返回是否命中（False = 已失锁，调用方应停止交易）"""
 
     def _heartbeat(session: Session) -> bool:
@@ -91,7 +91,7 @@ def heartbeat(symbol: str, account_id: str, worker_id: int, *, db: Session | Non
         updated = session.execute(
             _HEARTBEAT_SQL,
             {
-                "k": lease_key(symbol, account_id),
+                "k": lease_key(instrument_id, account_id),
                 "w": worker_id,
                 "now": now,
                 "exp": now + EXEC_LEASE_TTL_S,
@@ -102,11 +102,11 @@ def heartbeat(symbol: str, account_id: str, worker_id: int, *, db: Session | Non
     return _run(_heartbeat, db)
 
 
-def release(symbol: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
+def release(instrument_id: str, account_id: str, worker_id: int, *, db: Session | None = None) -> bool:
     """释放锁：仅 owner 本人可删；非持锁方调用无副作用返回 False"""
 
     def _release(session: Session) -> bool:
-        deleted = session.execute(_RELEASE_SQL, {"k": lease_key(symbol, account_id), "w": worker_id})
+        deleted = session.execute(_RELEASE_SQL, {"k": lease_key(instrument_id, account_id), "w": worker_id})
         return deleted.rowcount > 0
 
     return _run(_release, db)

@@ -208,9 +208,9 @@ const Agent = () => {
               </p>
             </div>
             <div className="qc-page-actions">
-              {/* demo page-head 的两个 btn 是纯文字（箭头写在文案里），不叠加图标钮，避免双箭头且左右不齐 */}
+              {/* demo page-head 的 btn 是纯文字（箭头写在文案里），不叠加图标钮，避免双箭头且左右不齐；
+                  一级页不放「返回首页」（左侧导航已有首页入口，与 Worker 列表页 2026-11-25 裁定一致） */}
               <Button onClick={() => navigate('/strategy-worker')}>{t('agent_page_to_workers')}</Button>
-              <Button onClick={() => navigate('/home')}>{t('agent_page_back_home')}</Button>
             </div>
           </div>
         </div>
@@ -241,12 +241,35 @@ const Agent = () => {
                     placeholder={t('wb_select_worker')}
                     loading={workers.length === 0}
                     popupMatchSelectWidth={false}
-                    style={{ width: '100%' }}
+                    // 宽度由 .wb-worker-select 容器定宽（CSS width: min(320px, 42vw)，与选中名长短无关）
                     styles={{ popup: { root: { minWidth: 220, maxWidth: 320 } } }}
                     options={workers.map(w => ({
                       value: w.id,
                       label: `${w.name} (#${w.id})`,
                     }))}
+                    // 下拉选项右侧直接带状态 chip（与页头选中 worker 的状态徽标同一套
+                    // qc-chip 档位/脉冲点，颜色语义完全一致），打开下拉即可辨识各 worker 状态；
+                    // 只影响选项渲染，选中值仍为纯文本，不与页头独立状态 chip 重复
+                    optionRender={(option) => {
+                      const w = workers.find((item) => item.id === option.value);
+                      const status = w?.status;
+                      const level = status ? (WORKER_CHIP_LEVEL[status] ?? 'quiet') : null;
+                      return (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span
+                            style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                          >
+                            {option.label}
+                          </span>
+                          {status && level && (
+                            <span className={`qc-chip ${level}`} style={{ flexShrink: 0 }}>
+                              {WORKER_CHIP_PULSING.has(status) && <span className="qc-pdot" />}
+                              {t(WorkerStatusText[status as WorkerStatus] ?? status)}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    }}
                     notFoundContent={<span style={{ fontSize: 12 }}>{workers.length === 0 ? t('wb_no_workers') : null}</span>}
                   />
                   {currentWorker && (
@@ -305,11 +328,12 @@ const Agent = () => {
         onDeleteSession={showDeleteConfirm}
       />
 
-      {/* 工具列表抽屉（集成参数配置） */}
+      {/* 工具列表抽屉（参数配置 + 工具管理页签） */}
       <ToolListDrawerWithConfig
         visible={toolDrawerVisible}
         onClose={() => setToolDrawerVisible(false)}
         tools={tools}
+        onRefreshTools={fetchTools}
       />
 
       {/* 删除确认 Modal */}

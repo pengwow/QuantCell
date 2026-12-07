@@ -227,6 +227,11 @@ def get_agent() -> AgentLoop:
     # 将工具注册到 Agent 实例
     for tool in tools_registry._tools.values():
         _agent_instance.register_tool(tool)
+    # AgentLoop 内部裸建的 ToolRegistry 默认 allow_dangerous=False，只搬工具会把
+    # env 信任模式/审批超时配置丢掉（refresh_agent_dynamic_tools 已同步这两个字段，
+    # 此处对齐）
+    _agent_instance.tools.allow_dangerous = tools_registry.allow_dangerous
+    _agent_instance.tools.approval_timeout = tools_registry.approval_timeout
 
     _agent_signature = new_signature
     logger.info("Agent 实例已初始化")

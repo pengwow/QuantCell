@@ -29,13 +29,13 @@ def test_max_drawdown_tracks_peak_to_trough():
 
 
 def test_nominal_concentration_uses_book_value():
-    pct, symbol, book = ra.nominal_concentration(
+    pct, instrument_id, book = ra.nominal_concentration(
         [
-            {"symbol": "BTCUSDT", "quantity": 2.0, "current_price": 100.0},
-            {"symbol": "ETHUSDT", "quantity": 1.0, "current_price": 100.0},
+            {"instrument_id": "BTCUSDT.BINANCE", "quantity": 2.0, "current_price": 100.0},
+            {"instrument_id": "ETHUSDT.BINANCE", "quantity": 1.0, "current_price": 100.0},
         ]
     )
-    assert symbol == "BTCUSDT"
+    assert instrument_id == "BTCUSDT.BINANCE"
     assert book == 300.0
     assert round(pct, 2) == 66.67
 
@@ -84,14 +84,14 @@ def test_concentration_over_limit_triggers_advisory():
         worker_id=3,
         worker_name="w-conc",
         returns=[0.0] * 5,
-        positions=[{"symbol": "BTCUSDT", "quantity": 10.0, "current_price": 100.0}],
+        positions=[{"instrument_id": "BTCUSDT.BINANCE", "quantity": 10.0, "current_price": 100.0}],
         equity=100_000.0,
     )
 
     by_metric = {a["metric"]: a for a in result["advisories"]}
     assert by_metric["concentration"]["severity"] == "crit"
     assert by_metric["concentration"]["suggested_notional_cap"] == 600.0  # 1000 × 60%
-    assert "BTCUSDT" in by_metric["concentration"]["reason"]
+    assert "BTCUSDT.BINANCE" in by_metric["concentration"]["reason"]
 
 
 def test_healthy_state_yields_no_advisory():
@@ -100,9 +100,9 @@ def test_healthy_state_yields_no_advisory():
         worker_name="w-healthy",
         returns=[0.001, -0.001] * 10,
         positions=[
-            {"symbol": "BTCUSDT", "quantity": 1.0, "current_price": 100.0},
-            {"symbol": "ETHUSDT", "quantity": 1.0, "current_price": 100.0},
-            {"symbol": "SOLUSDT", "quantity": 1.0, "current_price": 100.0},
+            {"instrument_id": "BTCUSDT.BINANCE", "quantity": 1.0, "current_price": 100.0},
+            {"instrument_id": "ETHUSDT.BINANCE", "quantity": 1.0, "current_price": 100.0},
+            {"instrument_id": "SOLUSDT.BINANCE", "quantity": 1.0, "current_price": 100.0},
         ],
         equity=100_000.0,
     )

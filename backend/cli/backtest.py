@@ -6,7 +6,7 @@
 使用方式: uv run python -m cli.backtest <命令>
 
 示例:
-    uv run python -m cli.backtest run --strategy sma_cross_strategy --symbols BTCUSDT --timeframes 1h
+    uv run python -m cli.backtest run --strategy sma_cross_strategy --instrument-ids BTCUSDT.BINANCE --timeframes 1h
     uv run python -m cli.backtest list-strategies
 """
 

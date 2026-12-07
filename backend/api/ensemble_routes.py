@@ -23,8 +23,9 @@ class PredictRequest(BaseModel):
 
 
 class EnsembleBacktestRequest(BaseModel):
-    symbol: str
+    instrument_id: str
     interval: str = "1h"
+    candle_type: str = "spot"
     initial_capital: float = 100_000.0
 
 
@@ -32,7 +33,7 @@ class EnsembleBacktestRequest(BaseModel):
     "/{ensemble_id}/backtest",
     summary="集成回测",
     description="集成成员均值聚合跑统一内核回测(engine=kernel,集成仅该引擎支持);"
-    "按 symbol/interval 拉历史K线,返回 PnL/Sharpe/最大回撤/胜率等指标;"
+    "按 instrument_id 反解 raw symbol 并拉历史K线,返回 PnL/Sharpe/最大回撤/胜率等指标;"
     "集成不存在或数据不可得时 400",
 )
 async def backtest_ensemble(
@@ -41,12 +42,12 @@ async def backtest_ensemble(
     current_user: dict = Depends(get_current_user),
 ):
     try:
-        # 集成模式下 run_backtest 忽略 model_path;engine 必须显式 kernel
-        # (默认 trading_env 会被"集成仅 kernel"校验拒绝,报错语义绕)
+        # run_backtest 内部在行情边界反解 raw；对外只接受完整 instrument_id。
         result = RLService().run_backtest(
             model_path="",
-            symbol=req.symbol,
+            instrument_id=req.instrument_id,
             interval=req.interval,
+            candle_type=req.candle_type,
             initial_capital=req.initial_capital,
             engine="kernel",
             ensemble_id=ensemble_id,

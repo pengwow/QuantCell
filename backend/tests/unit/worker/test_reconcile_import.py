@@ -45,25 +45,22 @@ def db_session(monkeypatch, tmp_path):
     session.close()
 
 
-class _FakeCcxt:
+class _FakeAdapter:
+    """SignedBinanceAdapter 替身：Rust dict 契约形态（symbol 连写、side Buy/Sell）"""
+
     def __init__(self, positions=None, balance=None, trades=None):
         self._positions = positions or []
-        self._balance = balance or {"total": {"USDT": 0.0}}
+        self._balance = balance or {}
         self._trades = trades or []
 
-    def fetch_positions(self, symbols):
+    def fetch_positions(self):
         return self._positions
 
-    def fetch_balance(self):
+    def fetch_futures_balance(self):
         return self._balance
 
-    def fetch_my_trades(self, symbol, since=None, limit=None):
+    def fetch_my_trades(self, symbol, since_ms=None, limit=None):
         return self._trades
-
-
-class _FakeExchange:
-    def __init__(self, ccxt):
-        self.exchange = ccxt
 
 
 class _FakeDriver:
@@ -146,33 +143,39 @@ def test_import_skip_unchanged(db_session, tmp_path):
 
 
 def test_build_venue_snapshot_caliber():
-    """positions 签名净额（long+short 互抵、key 归一 BASE/QUOTE）、cash 扣未实现、fill 去重"""
-    ccxt = _FakeCcxt(
+    """positions 签名净额（Buy/Sell 互抵、key=传入 DB 形态）、cash 扣未实现、fill 去重"""
+    adapter = _FakeAdapter(
         positions=[
-            {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 1.5, "unrealizedPnl": 100.0},
-            {"symbol": "BTC/USDT:USDT", "side": "short", "contracts": 0.5, "unrealizedPnl": -30.0},
-            {"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 0.0, "unrealizedPnl": 0.0},
+            {"symbol": "BTCUSDT", "side": "Buy", "quantity": 1.5, "unrealized_pnl": 100.0},
+            {"symbol": "BTCUSDT", "side": "Sell", "quantity": 0.5, "unrealized_pnl": -30.0},
+            {"symbol": "BTCUSDT", "side": "Buy", "quantity": 0.0, "unrealized_pnl": 0.0},
         ],
-        balance={"total": {"USDT": 12_000.0}},
-        trades=[{"id": "2"}, {"id": "1"}, {"id": "2"}, {"id": None}],
+        balance={"USDT": {"available": 12_000.0, "locked": 0.0}},
+        trades=[
+            {"trade_id": "binfut:BTCUSDT:2"},
+            {"trade_id": "binfut:BTCUSDT:1"},
+            {"trade_id": "binfut:BTCUSDT:2"},
+            {},
+        ],
     )
-    venue = rec.build_venue_snapshot(_FakeExchange(ccxt), "BTC/USDT:USDT")
-    assert venue["positions"] == {"BTC/USDT": 1.0}
+    venue = rec.build_venue_snapshot(adapter, "BTCUSDT.BINANCE")
+    assert venue["positions"] == {"BTCUSDT.BINANCE": 1.0}
     assert venue["cash"] == 12_000.0 - (100.0 - 30.0)
-    assert venue["fill_ids"] == ["1", "2"]
+    assert venue["fill_ids"] == ["binfut:BTCUSDT:1", "binfut:BTCUSDT:2"]
 
 
 def test_run_periodic_reconcile_clean_writes_ok_report(db_session, tmp_path):
     """干净对账：落盘 *_reconcile_last_ok.json 并 INFO 落库"""
     journal_dir = _journal_dir(tmp_path)
-    driver = _FakeDriver({"positions": {"BTC/USDT": 0.5}, "cash": 10_000.0, "fill_ids": ["7"]})
-    ccxt = _FakeCcxt(
-        positions=[{"symbol": "BTC/USDT:USDT", "side": "long", "contracts": 0.5, "unrealizedPnl": 0.0}],
-        balance={"total": {"USDT": 10_000.0}},
-        trades=[{"id": "7"}],
+    # 影子账本锚点新口径：fill_id = Rust trade_id 归一串（与引擎同源），直接集合比对
+    driver = _FakeDriver({"positions": {"BTCUSDT.BINANCE": 0.5}, "cash": 10_000.0, "fill_ids": ["binfut:BTCUSDT:7"]})
+    adapter = _FakeAdapter(
+        positions=[{"symbol": "BTCUSDT", "side": "Buy", "quantity": 0.5, "unrealized_pnl": 0.0}],
+        balance={"USDT": {"available": 10_000.0, "locked": 0.0}},
+        trades=[{"trade_id": "binfut:BTCUSDT:7"}],
     )
 
-    imported = rec.run_periodic_reconcile(WID, driver, _FakeExchange(ccxt), "BTC/USDT:USDT", journal_dir)
+    imported = rec.run_periodic_reconcile(WID, driver, adapter, "BTCUSDT.BINANCE", journal_dir)
 
     assert len(imported) == 1 and imported[0]["ok"] is True
     on_disk = json.loads(Path(journal_dir, f"worker_{WID}.reconcile_last_ok.json").read_text())

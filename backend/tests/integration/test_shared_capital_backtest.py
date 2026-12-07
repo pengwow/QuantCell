@@ -22,6 +22,8 @@ from backtest.engine_service import EventDrivenBacktestService
 
 INIT_CASH = 12_345.0
 SYMBOLS = ["BTCUSDT", "ETHUSDT"]
+INSTRUMENTS = ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
+INSTRUMENT_TO_RAW = dict(zip(INSTRUMENTS, SYMBOLS, strict=True))
 TIMEFRAME = "1h"
 
 
@@ -85,7 +87,7 @@ def _run_shared(monkeypatch, engine_config: dict) -> tuple[dict, dict]:
     results = svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=SYMBOLS,
+        instrument_ids=INSTRUMENTS,
         timeframes=[TIMEFRAME],
         engine_config={"capital_mode": "shared", "initial_cash": INIT_CASH, "force_liquidate": True, **engine_config},
     )
@@ -106,8 +108,8 @@ def test_shared_capital_pool_end_to_end(monkeypatch) -> None:
     assert results["capital_mode"] == "shared"
 
     # ── invariant 2：每个品种各有一个独立策略实例（滚动状态不跨品种污染） ──
-    strategies = captured["strategies_by_symbol"]
-    assert set(strategies) == set(SYMBOLS)
+    strategies = captured["strategies_by_instrument"]
+    assert set(strategies) == set(INSTRUMENTS)
     assert len(strategies) == n
     assert len({id(s) for s in strategies.values()}) == n, "同一策略实例被复用会污染跨品种滚动状态"
 
@@ -116,54 +118,57 @@ def test_shared_capital_pool_end_to_end(monkeypatch) -> None:
     assert captured["capital_budget"] == pytest.approx(INIT_CASH), "默认 leverage=1.0 → 预算应等于 init_cash"
 
     # ── invariant 4：成交按 instrument 拆分回各品种，无跨品种串号 ──
-    by_symbol = results["results_by_symbol"]
-    assert set(by_symbol) == set(SYMBOLS)
-    for sym in SYMBOLS:
-        trades = by_symbol[sym]["trades"]
-        assert trades, f"{sym} 应有 round-trip 成交（正弦震荡 + force_liquidate），为空说明成交归属有误"
-        assert all(t["symbol"] == sym for t in trades), f"{sym} 的成交列表里混入了其他品种（instrument 拆分错误）"
+    by_symbol = results["results_by_instrument"]
+    assert set(by_symbol) == set(INSTRUMENTS)
+    for instrument_id in INSTRUMENTS:
+        trades = by_symbol[instrument_id]["trades"]
+        assert trades, f"{instrument_id} 应有 round-trip 成交（正弦震荡 + force_liquidate），为空说明成交归属有误"
+        assert all(t["instrument_id"] == instrument_id for t in trades), (
+            f"{instrument_id} 的成交列表里混入了其他品种（instrument 拆分错误）"
+        )
 
     # ── invariant 5：成交派生指标必须按品种归因 ──
     # 回归背景：共享分支曾整体复制聚合结果（sym_result = dict(multi_result)），
     # 只切分成交，导致详情页「切换品种」时总收益率/总盈亏/交易次数各品种完全相同。
-    def _metrics(sym: str) -> dict:
-        return {m["key"]: m["value"] for m in by_symbol[sym]["metrics"]}
+    def _metrics(instrument_id: str) -> dict:
+        return {m["key"]: m["value"] for m in by_symbol[instrument_id]["metrics"]}
 
-    for sym in SYMBOLS:
-        entry = by_symbol[sym]
-        metrics = _metrics(sym)
+    for instrument_id in INSTRUMENTS:
+        entry = by_symbol[instrument_id]
+        metrics = _metrics(instrument_id)
         # 总盈亏 == 该品种自身成交盈亏之和（引擎 realized_pnl 可加）；
         # metrics 里的 total_pnl 已四舍五入到 2 位小数，比较容差取 0.01
         expected_pnl = sum(float(t.get("pnl") or 0.0) for t in entry["trades"])
         assert metrics["total_pnl"] == pytest.approx(expected_pnl, abs=0.01), (
-            f"{sym} 的总盈亏应为自身成交盈亏之和（归因口径），实际 {metrics['total_pnl']} vs {expected_pnl}"
+            f"{instrument_id} 的总盈亏应为自身成交盈亏之和（归因口径），实际 {metrics['total_pnl']} vs {expected_pnl}"
         )
-        assert metrics["total_trades"] > 0, f"{sym} 应有成交笔数"
+        assert metrics["total_trades"] > 0, f"{instrument_id} 应有成交笔数"
         # 收益率基数 = 共享账户的一笔 init_cash（贡献可加口径，不按品种摊资金）
         assert metrics["total_return"] == pytest.approx(metrics["total_pnl"] / INIT_CASH * 100, abs=0.01), (
-            f"{sym} 的收益率应按共享账户初始资金计算，实际 {metrics['total_return']}"
+            f"{instrument_id} 的收益率应按共享账户初始资金计算，实际 {metrics['total_return']}"
         )
 
     # 成交拆分无遗漏：各品种成交笔数之和 == 账户总成交笔数
-    assert sum(_metrics(s)["total_trades"] for s in SYMBOLS) == portfolio_metrics["total_trades"], (
-        "各品种成交笔数之和应等于账户总成交笔数"
-    )
+    assert (
+        sum(_metrics(instrument_id)["total_trades"] for instrument_id in INSTRUMENTS)
+        == portfolio_metrics["total_trades"]
+    ), "各品种成交笔数之和应等于账户总成交笔数"
 
-    pnls = {sym: _metrics(sym)["total_pnl"] for sym in SYMBOLS}
-    returns = {sym: _metrics(sym)["total_return"] for sym in SYMBOLS}
+    pnls = {item: _metrics(item)["total_pnl"] for item in INSTRUMENTS}
+    returns = {item: _metrics(item)["total_return"] for item in INSTRUMENTS}
     assert len({round(v, 6) for v in pnls.values()}) > 1, f"各品种总盈亏不应完全相同，实际 {pnls}"
     assert len({round(v, 6) for v in returns.values()}) > 1, f"各品种总收益率不应完全相同，实际 {returns}"
 
     # ── invariant 6：账户级字段（夏普/回撤）在品种条目里保留账户真值 ──
     # 回归背景：曾把这两项置 0 以避免"各品种看起来一样"；口径改为前端隐藏品种视角
     # 的账户级卡片后，数据层必须保留账户真值（导出/回放消费的是真数）
-    for sym in SYMBOLS:
-        metrics = _metrics(sym)
+    for instrument_id in INSTRUMENTS:
+        metrics = _metrics(instrument_id)
         assert metrics["sharpe_ratio"] == pytest.approx(portfolio_metrics["sharpe_ratio"]), (
-            f"{sym} 的夏普应为共享账户真值，实际 {metrics['sharpe_ratio']}"
+            f"{instrument_id} 的夏普应为共享账户真值，实际 {metrics['sharpe_ratio']}"
         )
         assert metrics["max_drawdown"] == pytest.approx(portfolio_metrics["max_drawdown"]), (
-            f"{sym} 的最大回撤应为共享账户真值，实际 {metrics['max_drawdown']}"
+            f"{instrument_id} 的最大回撤应为共享账户真值，实际 {metrics['max_drawdown']}"
         )
 
     # ── invariant 7：派生指标不得恒为 0（此前 formatter 写死 0） ──
@@ -180,7 +185,7 @@ def test_shared_capital_pool_end_to_end(monkeypatch) -> None:
         "max_trade_duration_hours",
     ):
         assert portfolio_metrics_nonzero[key] != 0, f"组合视图 {key} 不应为 0"
-    per_symbol_metrics = _metrics(SYMBOLS[0])
+    per_symbol_metrics = _metrics(INSTRUMENTS[0])
     for key in ("sqn", "exposure_time", "avg_trade_duration_hours"):
         assert per_symbol_metrics[key] != 0, f"{SYMBOLS[0]} 的 {key} 不应为 0"
     # cagr 不再是 total_return 的副本（回测跨度 200 小时 ≠ 1 年，年化必然不同）
@@ -198,7 +203,7 @@ def test_shared_portfolio_trade_stats_match_concatenated_trades(monkeypatch) -> 
     results, _ = _run_shared(monkeypatch, engine_config={})
 
     # 各品种 round-trip 拼接 = 组合视图的成交明细（与实现同源）
-    concat_trades = [t for r in results["results_by_symbol"].values() for t in (r.get("trades") or [])]
+    concat_trades = [t for r in results["results_by_instrument"].values() for t in (r.get("trades") or [])]
     assert concat_trades, "夹具应产生非空 round-trip 成交"
 
     wins = [t for t in concat_trades if float(t.get("pnl") or 0.0) > 0]
@@ -236,12 +241,12 @@ def test_shared_mode_capital_budget_scales_with_leverage(monkeypatch) -> None:
 
 
 def test_shared_mode_skips_symbol_without_data(monkeypatch) -> None:
-    """某品种在时间范围内无数据（空 df）时应被剔除，且剔除信息随结果透出 skipped_symbols。
+    """某品种在时间范围内无数据（空 df）时应被剔除，且剔除信息随结果透出 skipped_instrument_ids。
 
     回归背景：BTC 本地 15m 数据只到 2026-01-03，选 ETH+BTC 跑 2026-01-26 起的
     回测时 BTC 被静默剔除（只有 warning 日志），详情页只剩 ETH，且「成功 2 个」
     提示与实际不符。修复后：引擎依旧剔除（空数据产出假结果），但剔除原因必须
-    出现在结果的 skipped_symbols 里，供 service 修正口径、前端提示用户。
+    出现在结果的 skipped_instrument_ids 里，供 service 修正口径、前端提示用户。
     """
     captured: dict = {}
     orig = EventDrivenBacktestService._run_rust_multi
@@ -264,20 +269,20 @@ def test_shared_mode_skips_symbol_without_data(monkeypatch) -> None:
     results = svc.run_backtest(
         strategy_name="dual_ma",
         strategy_params={},
-        symbols=SYMBOLS,
+        instrument_ids=INSTRUMENTS,
         timeframes=[TIMEFRAME],
         engine_config={"capital_mode": "shared", "initial_cash": INIT_CASH, "force_liquidate": True},
     )
 
     # ── 剔除信息透出：品种名从 {sym}_{timeframe} 键归一化回 sym ──
-    assert results["skipped_symbols"] == {"BTCUSDT": "配置时间范围内无数据"}
+    assert results["skipped_instrument_ids"] == {"BTCUSDT.BINANCE": "配置时间范围内无数据"}
 
     # 引擎只收到有数据的品种（剔除发生在进入引擎之前）
-    assert set(captured["strategies_by_symbol"]) == {"ETHUSDT"}
+    assert set(captured["strategies_by_instrument"]) == {"ETHUSDT.BINANCE"}
 
     # 结果里只有实际参与的品种：复现原 bug 的数据形状（选 2 个只剩 1 个），锁住透出字段
-    by_symbol = results["results_by_symbol"]
-    assert set(by_symbol) == {"ETHUSDT"}
+    by_instrument = results["results_by_instrument"]
+    assert set(by_instrument) == {"ETHUSDT.BINANCE"}
 
     # 有数据的品种不受剔除影响，照常产出成交
-    assert by_symbol["ETHUSDT"]["trades"], "有数据品种应正常产出 round-trip 成交"
+    assert by_instrument["ETHUSDT.BINANCE"]["trades"], "有数据品种应正常产出 round-trip 成交"

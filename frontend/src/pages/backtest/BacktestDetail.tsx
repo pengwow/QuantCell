@@ -32,6 +32,7 @@ import DecisionDetailDrawer, { fmtDecisionTs, humanizeFallbackReason } from './D
 import type { MetricColor } from './metricCards';
 import { formatMetricValue, visibleMetricCards } from './metricCards';
 import TradeTable, { type Trade } from '../../components/TradeTable';
+import CnAResultPanel from './CnAResultPanel';
 import {
   buildLeverageMap,
   type BacktestFill,
@@ -131,7 +132,7 @@ interface EquityCurvePoint {
 // 逐档部分强平事件（引擎产出；字段按可选处理，旧任务结果 JSON 无此项）
 interface LiquidationEventRecord {
   timestamp_ns: number;
-  symbol: string;
+  instrument_id: string;
   margin_mode?: string;
   tier_from?: number;
   tier_to?: number;
@@ -172,7 +173,7 @@ interface BacktestResponse {
   id: string;
   strategy_name: string;
   backtest_config: {
-    symbols: string[];
+    instrument_ids: string[];
     interval: string;
     start_time: string;
     end_time: string;
@@ -183,7 +184,7 @@ interface BacktestResponse {
     // 创建回测时的策略参数（后端入库时随 backtest_config 保存；旧任务可能缺失）
     strategy_params?: Record<string, unknown>;
     // 创建回测时的按标的策略参数覆盖（后端入库随 backtest_config 保存；旧任务缺失）
-    strategy_params_by_symbol?: Record<string, Record<string, unknown>>;
+    strategy_params_by_instrument?: Record<string, Record<string, unknown>>;
     [key: string]: unknown;
   };
   strategy_config: Record<string, unknown>;
@@ -196,11 +197,11 @@ interface BacktestResponse {
   equity_curve: EquityCurvePoint[];
   factors?: BacktestFactors;
   // 多品种结果：实际有数据的品种列表、当前返回品种
-  symbols?: string[];
-  selected_symbol?: string | null;
-  is_multi_symbol?: boolean;
-  // 因无数据被跳过的品种：{品种: 原因}，据此提示用户「选了 N 个标的只剩 M 个」的原因
-  skipped_symbols?: Record<string, string>;
+  instrument_ids?: string[];
+  selected_instrument_id?: string | null;
+  is_multi_instrument?: boolean;
+  // 无数据被跳过的完整 instrument_id 及原因。
+  skipped_instrument_ids?: string[] | Record<string, string>;
   // 保证金模拟结果：生效规格、档位来源、强平/缩量统计
   // 旧任务的结果 JSON 没有这些字段，读取侧统一按空值降级
   margin_applied?: boolean;
@@ -211,6 +212,9 @@ interface BacktestResponse {
   insurance_fund_loss?: number;
   // cascade 策略决策记录（回测结束后从录制 JSONL 采集；非 cascade 策略无此字段）
   decisions?: CascadeDecisionRecord[];
+  cn_a_metadata?: import('@/types/backtest').CnAMetadata | Record<string, import('@/types/backtest').CnAMetadata> | null;
+  fee_model?: import('@/types/backtest').CnAFeeModel | null;
+  currency?: string | null;
   status: string;
   created_at: string;
 }
@@ -227,14 +231,12 @@ const BacktestDetail = () => {
 
   const [loading, setLoading] = useState(true);
   const [backtestData, setBacktestData] = useState<BacktestResponse | null>(null);
-  const [selectedSymbol, setSelectedSymbol] = useState<string>('all');
-  // 多品种时实际传给后端的品种（undefined = 后端默认第一个品种）
-  const [querySymbol, setQuerySymbol] = useState<string | undefined>(undefined);
-  const [isMultiSymbol, setIsMultiSymbol] = useState(false);
-  const [symbols, setSymbols] = useState<string[]>([]);
-  // 因无数据被跳过的品种（详情接口 skipped_symbols 字段）
-  const [skippedSymbols, setSkippedSymbols] = useState<Record<string, string>>({});
-  const [showAllSymbols, setShowAllSymbols] = useState(false);
+  const [selectedInstrument, setSelectedInstrument] = useState<string>('all');
+  const [queryInstrument, setQueryInstrument] = useState<string | undefined>(undefined);
+  const [isMultiInstrument, setIsMultiInstrument] = useState(false);
+  const [instrumentIds, setInstrumentIds] = useState<string[]>([]);
+  const [skippedInstrumentIds, setSkippedInstrumentIds] = useState<string[]>([]);
+  const [showAllInstruments, setShowAllInstruments] = useState(false);
   const [exporting, setExporting] = useState(false);
   // 高级筛选状态
   const [filterSide, setFilterSide] = useState<string>('all');
@@ -261,26 +263,24 @@ const BacktestDetail = () => {
     const fetchDetail = async () => {
       try {
         setLoading(true);
-        const response = await backtestApi.getBacktestDetail(backtestId, querySymbol);
+        const response = await backtestApi.getBacktestDetail(backtestId, queryInstrument);
 
         // apiRequest 拦截器已经处理了 ApiResponse，直接返回 data 字段
         // api 层类型遵循共享的 BacktestDetailData，而本页以 BacktestResponse（后端实际结构）为准，二者字段存在差异需桥接断言
         if (response && response.id) {
           setBacktestData(response as unknown as BacktestResponse);
-          // 无数据被跳过的品种（旧结果 JSON 无此字段，回退空对象）
-          const skipped = (response as unknown as BacktestResponse).skipped_symbols || {};
-          setSkippedSymbols(skipped);
+          const rawSkipped = (response as unknown as BacktestResponse).skipped_instrument_ids;
+          setSkippedInstrumentIds(Array.isArray(rawSkipped) ? rawSkipped : Object.keys(rawSkipped ?? {}));
 
-          // 品种列表优先用结果 JSON 中实际有数据的品种，回退到回测配置
-          const symbolKeys = (response as unknown as BacktestResponse).symbols?.length
-            ? ((response as unknown as BacktestResponse).symbols as string[])
-            : response.backtest_config?.symbols || [];
-          setSymbols(symbolKeys);
-          const multi = (response as unknown as BacktestResponse).is_multi_symbol ?? symbolKeys.length > 1;
-          setIsMultiSymbol(multi);
-          // 多品种默认选中后端返回的品种；单品种保持“全部”
-          setSelectedSymbol(multi
-            ? ((response as unknown as BacktestResponse).selected_symbol || symbolKeys[0] || 'all')
+          // 结果中实际有数据的 instrument_id 优先，回退到创建配置。
+          const instrumentKeys = (response as unknown as BacktestResponse).instrument_ids?.length
+            ? (response as unknown as BacktestResponse).instrument_ids as string[]
+            : response.backtest_config?.instrument_ids || [];
+          setInstrumentIds(instrumentKeys);
+          const multi = (response as unknown as BacktestResponse).is_multi_instrument ?? instrumentKeys.length > 1;
+          setIsMultiInstrument(multi);
+          setSelectedInstrument(multi
+            ? ((response as unknown as BacktestResponse).selected_instrument_id || instrumentKeys[0] || 'all')
             : 'all');
         } else {
           message.error(t('backtest_fetch_data_failed'));
@@ -294,7 +294,7 @@ const BacktestDetail = () => {
     };
 
     fetchDetail();
-  }, [backtestId, navigate, querySymbol]);
+  }, [backtestId, navigate, queryInstrument]);
 
   // failed 任务补失败原因（列表行内摘要同源：progress 接口 error.message）。
   // 快照只在内存里，服务重启后的旧任务接口返回空 → 页面只留状态 chip，不编原因
@@ -309,12 +309,12 @@ const BacktestDetail = () => {
     };
   }, [backtestId, backtestData?.status]);
 
-  /** 多品种切换：驱动后端重新拉取该品种的指标/曲线/成交；切回「全部」时恢复组合视图请求 */
-  const handleSymbolChange = (value: string) => {
-    setSelectedSymbol(value);
+  /** 多标的切换：完整 instrument_id 驱动后端重新拉取对应结果。 */
+  const handleInstrumentChange = (value: string) => {
+    setSelectedInstrument(value);
     setFilterSide('all');
     setFilterDateRange(null);
-    setQuerySymbol(isMultiSymbol && value !== 'all' ? value : undefined);
+    setQueryInstrument(isMultiInstrument && value !== 'all' ? value : undefined);
   };
 
   // 从指标数组中获取指定key的指标值
@@ -335,16 +335,9 @@ const BacktestDetail = () => {
     // 非契约记录（旧格式/中间版）不适配新表格，直接滤掉
     let trades = rawTrades.filter(isContractTrade);
 
-    // 根据货币对筛选
-    if (selectedSymbol && selectedSymbol !== 'all') {
-      // 统一去掉 / _ . - 等分隔符再比较，兼容 "BTC/USDT"、"BTCUSDT"、"BTCUSDT.BINANCE" 等写法
-      const normalizeSym = (s: string) => s.replace(/[/_.-]/g, '').replace('BINANCE', '').toUpperCase();
-      const normalizedSelected = normalizeSym(selectedSymbol);
-      trades = trades.filter((trade) => {
-        const normalizedTrade = normalizeSym(trade.symbol);
-        // 任一方包含另一方即视为同一品种（兼容带交易所后缀等情况）
-        return normalizedTrade.includes(normalizedSelected) || normalizedSelected.includes(normalizedTrade);
-      });
+    // 完整身份精确匹配，禁止包含匹配导致跨 venue / 同名合约串号。
+    if (selectedInstrument && selectedInstrument !== 'all') {
+      trades = trades.filter((trade) => trade.instrument_id === selectedInstrument);
     }
 
     // 根据方向筛选（契约 direction 为持仓方向 long/short）
@@ -367,8 +360,8 @@ const BacktestDetail = () => {
 
   // 重置筛选条件
   const resetFilters = () => {
-    setSelectedSymbol('all');
-    setQuerySymbol(undefined);
+    setSelectedInstrument('all');
+    setQueryInstrument(undefined);
     setFilterSide('all');
     setFilterDateRange(null);
   };
@@ -398,8 +391,8 @@ const BacktestDetail = () => {
     try {
       setExporting(true);
       // 多品种且选了具体品种 → 导出该品种视角；否则由后端导出组合视角
-      const symbol = isMultiSymbol && selectedSymbol !== 'all' ? selectedSymbol : undefined;
-      const blob = await backtestApi.getBacktestReport(backtestId, symbol);
+      const instrumentId = isMultiInstrument && selectedInstrument !== 'all' ? selectedInstrument : undefined;
+      const blob = await backtestApi.getBacktestReport(backtestId, instrumentId);
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
@@ -424,7 +417,9 @@ const BacktestDetail = () => {
   const handleReplay = () => {
     if (backtestId) {
       // 多品种时把当前查看的品种带给回放页
-      const qs = isMultiSymbol && selectedSymbol !== 'all' ? `?symbol=${encodeURIComponent(selectedSymbol)}` : '';
+      const qs = isMultiInstrument && selectedInstrument !== 'all'
+        ? `?instrument_id=${encodeURIComponent(selectedInstrument)}`
+        : '';
       navigate(`/backtest/replay/${backtestId}${qs}`);
     }
   };
@@ -461,7 +456,7 @@ const BacktestDetail = () => {
       : backtestConfig.margin_specs ?? [];
   const marginApplied = backtestData.margin_applied ?? false;
   // 交易表「保证金占用」列的口径来源：仅启用保证金时传杠杆，否则表格不渲染该列
-  const leverageBySymbol: Record<string, number> | undefined = buildLeverageMap(marginApplied, effectiveSpecs);
+  const leverageByInstrument: Record<string, number> | undefined = buildLeverageMap(marginApplied, effectiveSpecs);
   const liquidationCount = backtestData.liquidation_count ?? 0;
   const shortfallCount = backtestData.shortfall_count ?? 0;
   // 旧任务没有保证金结果字段，一律按“无强平”处理
@@ -495,13 +490,13 @@ const BacktestDetail = () => {
   };
 
   // 页头副标只写真实数据（§5）：标的（最多 3 个，余量以 … 收尾）· 周期 · 回测区间
-  const symbolsLabel = symbols.length
-    ? `${symbols.slice(0, 3).join(',')}${symbols.length > 3 ? '…' : ''}`
+  const instrumentIdsLabel = instrumentIds.length
+    ? `${instrumentIds.slice(0, 3).join(',')}${instrumentIds.length > 3 ? '…' : ''}`
     : '';
   const rangeLabel = backtestConfig.start_time && backtestConfig.end_time
     ? `${backtestConfig.start_time} → ${backtestConfig.end_time}`
     : '';
-  const detailSubtitle = [symbolsLabel, backtestConfig.interval, rangeLabel].filter(Boolean).join(' · ') || undefined;
+  const detailSubtitle = [instrumentIdsLabel, backtestConfig.interval, rangeLabel].filter(Boolean).join(' · ') || undefined;
 
   // 失败原因块（failed 才有；progress.error 缺失即不渲染，只留状态 chip）
   const failMessage = backtestData.status === 'failed' ? progress?.error?.message : undefined;
@@ -532,7 +527,8 @@ const BacktestDetail = () => {
         </>
       }
     >
-      <div className="space-y-3">
+      {/* antd v6 下 Tailwind space-y 的 margin 可能被 CSS-in-JS 覆盖，统一用 Flex gap */}
+      <Flex vertical gap="middle">
         {/* 失败原因：放页首，避免 failed 任务（KPI 全空）看起来像空壳；原文 mono 可换行 */}
         {failMessage && (
           <div className="bt-fail-block">
@@ -550,14 +546,14 @@ const BacktestDetail = () => {
             <Descriptions.Item label={t('backtest_strategy_name')}>
               {strategyName}
             </Descriptions.Item>
-            <Descriptions.Item label={t('backtest_symbols')}>
-              {symbols.length === 0 ? '—' : (
+            <Descriptions.Item label={t('backtest_instruments')}>
+              {instrumentIds.length === 0 ? '—' : (
                 <>
-                  {symbols.slice(0, 3).join('、')}
-                  {symbols.length > 3 && (
+                  {instrumentIds.slice(0, 3).join('、')}
+                  {instrumentIds.length > 3 && (
                     <>
-                      {' '}{t('backtest_symbols_more', { num: symbols.length })}
-                      <Button type="link" size="small" style={{ padding: 0, marginLeft: 8 }} onClick={() => setShowAllSymbols(true)}>
+                      {' '}{t('backtest_symbols_more', { num: instrumentIds.length })}
+                      <Button type="link" size="small" style={{ padding: 0, marginLeft: 8 }} onClick={() => setShowAllInstruments(true)}>
                         {t('home_view_all')}
                       </Button>
                     </>
@@ -591,8 +587,8 @@ const BacktestDetail = () => {
             <div className="bt-subhead">{t('backtest_margin_specs')}</div>
             <Space size={4} wrap>
               {effectiveSpecs.map((item) => (
-                <span key={item.symbol} className="qc-chip quiet">
-                  {`${item.symbol} ${item.leverage}x ${item.margin_mode === 'isolated' ? t('backtest_margin_isolated') : t('backtest_margin_cross')} · ${bracketSourceLabel(item)}`}
+                <span key={item.instrument_id} className="qc-chip quiet">
+                  {`${item.instrument_id} ${item.leverage}x ${item.margin_mode === 'isolated' ? t('backtest_margin_isolated') : t('backtest_margin_cross')} · ${bracketSourceLabel(item)}`}
                 </span>
               ))}
               {marginApplied && (
@@ -627,12 +623,12 @@ const BacktestDetail = () => {
             )}
           </div>
           {/* 按标的参数覆盖展示（spec 2026-11-28 §5.2；无覆盖项时不渲染） */}
-          {Object.keys(backtestConfig.strategy_params_by_symbol || {}).length > 0 && (
+          {Object.keys(backtestConfig.strategy_params_by_instrument || {}).length > 0 && (
             <div className="bt-subhead" style={{ marginTop: 12 }}>{t('strategyParams.override_button')}</div>
           )}
-          {Object.entries(backtestConfig.strategy_params_by_symbol || {}).map(([sym, ov]) => (
-            <div key={sym} className="bt-kv-row" style={{ fontSize: 12 }}>
-              {sym}：{JSON.stringify(ov)}
+          {Object.entries(backtestConfig.strategy_params_by_instrument || {}).map(([instrumentId, overrides]) => (
+            <div key={instrumentId} className="bt-kv-row" style={{ fontSize: 12 }}>
+              {instrumentId}：{JSON.stringify(overrides)}
             </div>
           ))}
           </Flex>
@@ -654,7 +650,7 @@ const BacktestDetail = () => {
                 scroll={{ x: 'max-content' }}
                 dataSource={liquidationEvents}
                 rowKey={(record) =>
-                  `${record.timestamp_ns}-${record.symbol}-${record.tier_from}-${record.tier_to}`
+                  `${record.timestamp_ns}-${record.instrument_id}-${record.tier_from}-${record.tier_to}`
                 }
                 columns={[
                   {
@@ -663,7 +659,7 @@ const BacktestDetail = () => {
                     // 引擎时间戳是纳秒，换成毫秒再本地化展示
                     render: (value: number) => <span className="qc-mono">{new Date(value / 1e6).toLocaleString()}</span>,
                   },
-                  { title: t('backtest_symbol'), dataIndex: 'symbol', render: (value: string) => <span className="qc-mono">{value}</span> },
+                  { title: t('instrument_id'), dataIndex: 'instrument_id', render: (value: string) => <span className="qc-mono">{value}</span> },
                   {
                     title: t('backtest_mode'),
                     dataIndex: 'margin_mode',
@@ -696,14 +692,14 @@ const BacktestDetail = () => {
         <Card
           title={t('backtest_overview')}
           className="qc-card"
-          extra={isMultiSymbol && symbols.length > 0 ? (
+          extra={isMultiInstrument && instrumentIds.length > 0 ? (
             <Space>
               <span className="bt-subhead" style={{ margin: 0 }}>{t('backtest_symbol')}</span>
               <Select
-                value={selectedSymbol}
-                onChange={handleSymbolChange}
-                style={{ width: 150 }}
-                options={[{ label: t('all'), value: 'all' }, ...symbols.map((s) => ({ label: s, value: s }))]}
+                value={selectedInstrument}
+                onChange={handleInstrumentChange}
+                style={{ width: 240 }}
+                options={[{ label: t('all'), value: 'all' }, ...instrumentIds.map((s) => ({ label: s, value: s }))]}
               />
             </Space>
           ) : undefined}
@@ -711,19 +707,19 @@ const BacktestDetail = () => {
           {/* 卡片由 metricCards 清单驱动；共享资金池 + 品种视角只渲染按品种归因的指标 */}
           <Flex vertical gap={12}>
             {/* 无数据被跳过的品种提示：解释「选了 N 个标的跑完只剩 M 个」的原因 */}
-            {Object.keys(skippedSymbols).length > 0 && (
+            {skippedInstrumentIds.length > 0 && (
               <Alert
                 type="warning"
                 showIcon
                 title={
-                  Object.keys(skippedSymbols).length === 1
-                    ? t('backtest_symbol_skipped', { symbol: Object.keys(skippedSymbols)[0] })
-                    : t('backtest_symbols_skipped', { symbols: Object.keys(skippedSymbols).join('、') })
+                  skippedInstrumentIds.length === 1
+                    ? t('backtest_symbol_skipped', { symbol: skippedInstrumentIds[0] })
+                    : t('backtest_symbols_skipped', { symbols: skippedInstrumentIds.join('、') })
                 }
               />
             )}
             <div className="bt-kpi-grid">
-              {visibleMetricCards(backtestConfig.capital_mode, selectedSymbol).map((spec) => {
+              {visibleMetricCards(backtestConfig.capital_mode, selectedInstrument).map((spec) => {
                 // 指标显式为 null（如 Deflated Sharpe 数据不足）时展示 '—'，着色回退 0
                 const raw = backtestData?.metrics?.find((m) => m.key === spec.key)?.value;
                 const value = raw ?? 0;
@@ -741,6 +737,10 @@ const BacktestDetail = () => {
           </Flex>
         </Card>
 
+        {backtestData.cn_a_metadata && (
+          <CnAResultPanel metadata={backtestData.cn_a_metadata} feeModel={backtestData.fee_model} />
+        )}
+
         {/* 绩效分析图表 */}
         <Card title={t('backtest_equity_curve')} className="qc-card">
           {getEquityCurve().length > 0 ? (
@@ -751,7 +751,7 @@ const BacktestDetail = () => {
         </Card>
 
         {/* 因子分析（品种维度数据，组合视图「全部」下无口径，仅具体品种且配置了 factor_names 时渲染） */}
-        {selectedSymbol !== 'all' && backtestData.factors && backtestData.factors.names && backtestData.factors.names.length > 0 && (
+        {selectedInstrument !== 'all' && backtestData.factors && backtestData.factors.names && backtestData.factors.names.length > 0 && (
           <Card title={t('factor_analysis')} className="qc-card">
             <Space orientation="vertical" size="large" style={{ display: 'flex', width: '100%' }}>
               {/* 因子概览：名称 + 阈值 */}
@@ -861,18 +861,17 @@ const BacktestDetail = () => {
             <div className="bt-filter-box">
               <Row gutter={[16, 16]} align="middle">
                 <Col xs={24} sm={12} md={6}>
-                  <div style={{ marginBottom: 8 }}>{t('backtest_symbols')}</div>
+                  <div style={{ marginBottom: 8 }}>{t('backtest_instruments')}</div>
                   <Select
-                    value={selectedSymbol}
-                    onChange={handleSymbolChange}
+                    value={selectedInstrument}
+                    onChange={handleInstrumentChange}
                     style={{ width: '100%' }}
                     placeholder={t('select_trading_symbol')}
                   >
-                    {/* 「全部」在单/多品种下都可能是当前值，必须始终渲染 */}
                     <Select.Option value="all">{t('all')}</Select.Option>
-                    {symbols.map((symbol) => (
-                      <Select.Option key={symbol} value={symbol}>
-                        {symbol}
+                    {instrumentIds.map((instrumentId) => (
+                      <Select.Option key={instrumentId} value={instrumentId}>
+                        {instrumentId}
                       </Select.Option>
                     ))}
                   </Select>
@@ -916,14 +915,14 @@ const BacktestDetail = () => {
           <div style={{ marginBottom: 12 }}>
             <span className="bt-note">
               {t('total_count', { count: getTrades().length || (backtestData?.fills_detail?.length ?? 0) })}
-              {selectedSymbol !== 'all' && t('backtest_filter_symbol', { v: selectedSymbol })}
+              {selectedInstrument !== 'all' && t('backtest_filter_symbol', { v: selectedInstrument })}
               {filterSide !== 'all' && t('backtest_filter_side', { v: filterSide === 'long' ? t('long') : t('short') })}
               {filterDateRange && t('backtest_filter_date', { start: filterDateRange[0], end: filterDateRange[1] })}
             </span>
           </div>
 
           {getTrades().length > 0 ? (
-            <TradeTable data={getTrades()} leverageBySymbol={leverageBySymbol} />
+            <TradeTable data={getTrades()} leverageByInstrument={leverageByInstrument} />
           ) : (backtestData?.fills_detail?.length ?? 0) > 0 ? (
             // round-trip 为空但有逐笔成交（RL 目标仓位策略常态）：展示 fill 粒度明细
             <FillsDetailTable fills={backtestData!.fills_detail!} />
@@ -1136,20 +1135,20 @@ const BacktestDetail = () => {
           record={detailRecord}
           onClose={() => setDetailRecord(null)}
         />
-      </div>
+      </Flex>
 
       {/* 全部交易标的弹窗（标的过多时点开查看） */}
       <Modal
-        title={t('backtest_all_symbols_title', { num: symbols.length })}
-        open={showAllSymbols}
-        onCancel={() => setShowAllSymbols(false)}
-        footer={<Button onClick={() => setShowAllSymbols(false)}>{t('backtest_close')}</Button>}
+        title={t('backtest_all_symbols_title', { num: instrumentIds.length })}
+        open={showAllInstruments}
+        onCancel={() => setShowAllInstruments(false)}
+        footer={<Button onClick={() => setShowAllInstruments(false)}>{t('backtest_close')}</Button>}
         width={640}
         className="qc-modal"
       >
         <div style={{ maxHeight: 500, overflowY: 'auto' }}>
           <Space wrap size={[8, 8]}>
-            {symbols.map((s) => (
+            {instrumentIds.map((s) => (
               <span key={s} className="qc-chip quiet">
                 <span className="qc-mono">{s}</span>
               </span>

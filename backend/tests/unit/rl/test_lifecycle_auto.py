@@ -135,6 +135,10 @@ def _config(models_dir: Path, **overrides) -> AutoCycleConfig:
         "interval": "1h",
         "policy": RetrainPolicy(max_per_day=2, cooldown_days=3.0, stale_days=14.0, oos_decay_ratio=0.5),
         "models_dir": models_dir,
+        "instrument_ids_by_family": {
+            "BTCUSDT": "BTCUSDT.BINANCE",
+            "ETHUSDT": "ETHUSDT.BINANCE",
+        },
     }
     base.update(overrides)
     return AutoCycleConfig(**base)
@@ -160,7 +164,7 @@ def test_shadow_compare_marks_degraded_and_picks_challenger():
     report = shadow_compare(
         "champion.zip",
         "challenger.zip",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         interval="1h",
         reward_type="pnl",
         svc=svc,
@@ -171,15 +175,15 @@ def test_shadow_compare_marks_degraded_and_picks_challenger():
     assert report["engine"] == "trading_env"
     assert "shadow" in report["degraded_reason"]
     assert report["champion"]["sharpe_ratio"] == 0.8
-    # 两条回测用同一 symbol/interval（同窗口口径）
-    assert [call[1] for call in svc.bt_calls] == ["BTCUSDT", "BTCUSDT"]
+    # 两条回测用同一完整 instrument_id/interval（同窗口口径）
+    assert [call[1] for call in svc.bt_calls] == ["BTCUSDT.BINANCE", "BTCUSDT.BINANCE"]
 
 
 def test_shadow_compare_backtest_failure_is_inconclusive():
     report = shadow_compare(
         "champion.zip",
         "challenger.zip",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         interval="1h",
         reward_type="pnl",
         svc=FakeSvc(raises=True),

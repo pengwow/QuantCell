@@ -42,10 +42,10 @@ jobs:
       # 假资源可能掩盖问题）：与 build job 用同一构建脚本，平台固定为 ubuntu runner 原生的 x86_64 triple。
       # ponytail: uv 依赖与 PyInstaller 每次全量构建（无缓存），快检变重约几分钟；
       # 升级路径：把 build job 的 uv/pyinstaller 缓存段复制到此 job。
-      - name: Setup uv + Python 3.14
+      - name: Setup uv + Python 3.15
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       - name: Build backend sidecar (real)
         run: |
@@ -113,10 +113,10 @@ jobs:
       - name: Setup rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Setup uv + Python 3.14
+      - name: Setup uv + Python 3.15
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.14"
+          python-version: "3.15"
 
       # ---------- 缓存 ----------
       - name: Cache cargo

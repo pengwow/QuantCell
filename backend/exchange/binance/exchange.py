@@ -34,7 +34,13 @@ class BinanceExchange(BaseExchange):
 
         config = {
             "enableRateLimit": True,
-            "options": {"defaultType": trading_mode},
+            "options": {
+                "defaultType": trading_mode,
+                # signed 请求在 load_markets 时自动校准本地时钟与交易所的时间差：
+                # 宿主机时钟跳变（睡眠唤醒/NTP 步进）会让签名 timestamp 超出 recvWindow
+                # 而 -1021，加载市场时对齐是第一道防线（运行期兜底见 LiveTradeSync）
+                "adjustForTimeDifference": True,
+            },
         }
 
         if api_key:
@@ -586,37 +592,6 @@ class BinanceExchange(BaseExchange):
         if not self._symbols:
             self._symbols = [symbol for symbol in self.exchange.symbols if ":" not in symbol]
         return self._symbols
-
-    def get_balance(self) -> dict[str, Any]:
-        try:
-            return self.exchange.fetch_balance()
-        except Exception as e:
-            logger.error(f"获取账户余额失败: {e}")
-            return {}
-
-    def fetch_funding_fees(self, symbol: str, since_ms: int) -> list[dict]:
-        """拉取永续资金费流水（P1-03 资金费专项对账）
-
-        通过 fapiPrivate_get_income 逐笔获取 FUNDING_FEE income。
-        symbol 直接按 Binance 永续命名规则转 market id（去结算后缀 + 去斜杠），
-        不走 market_id() 以免依赖 markets 预加载。
-        """
-        market_id = symbol.partition(":")[0].replace("/", "")
-        rows = (
-            self.exchange.fapiPrivate_get_income(
-                {"symbol": market_id, "incomeType": "FUNDING_FEE", "startTime": since_ms, "limit": 1000}
-            )
-            or []
-        )
-        return [
-            {
-                "ts_ms": int(row.get("time") or 0),
-                "symbol": symbol,
-                "amount": float(row.get("income") or 0.0),
-                "currency": row.get("asset") or "USDT",
-            }
-            for row in rows
-        ]
 
     def set_account_config(self) -> None:
         logger.info("账户配置设置方法")

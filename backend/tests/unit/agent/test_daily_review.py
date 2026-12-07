@@ -78,7 +78,7 @@ def _add_trade(factory, worker_id, *, pnl, when):
             wm.WorkerTrade(
                 worker_id=worker_id,
                 fill_id=f"paper:{worker_id}:{when.isoformat()}:{pnl}",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 position_side="both",
                 reduce_only=False,
@@ -100,7 +100,7 @@ def _add_order(factory, worker_id, *, client_order_id, status, when):
             wm.WorkerOrder(
                 worker_id=worker_id,
                 client_order_id=client_order_id,
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 position_side="both",
                 reduce_only=False,
@@ -116,13 +116,22 @@ def _add_order(factory, worker_id, *, client_order_id, status, when):
         db.commit()
 
 
-def _add_position(factory, worker_id, *, position_id, symbol="BTCUSDT", unrealized_pnl, entry=100.0, current=80.0):
+def _add_position(
+    factory,
+    worker_id,
+    *,
+    position_id,
+    instrument_id="BTCUSDT.BINANCE",
+    unrealized_pnl,
+    entry=100.0,
+    current=80.0,
+):
     with factory() as db:
         db.add(
             wm.WorkerPosition(
                 worker_id=worker_id,
                 position_id=position_id,
-                symbol=symbol,
+                instrument_id=instrument_id,
                 position_side="long",
                 quantity=1.0,
                 entry_price=entry,

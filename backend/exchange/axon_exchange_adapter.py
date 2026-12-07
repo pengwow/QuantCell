@@ -1,6 +1,6 @@
 """Exchange Adapter — axon_quant.exchange 交易所适配器
 
-包装 axon_quant.exchange.BinanceAdapter 和 OkxAdapter，
+包装 axon_quant.exchange 的 BinanceSession / OkxSession（ability 四域 Session 面），
 提供统一的交易所接口。
 
 设计文档: docs/compose/specs/2026-06-24-core-trading-engine-design.md
@@ -17,7 +17,7 @@ logger = get_logger(__name__, LogType.APPLICATION)
 # axon_quant 导入（可选）
 try:
     from axon_quant.exchange import (
-        BinanceAdapter as _BinanceAdapter,
+        BinanceSession as _BinanceSession,
     )
     from axon_quant.exchange import (
         ExchangeConfig as _ExchangeConfig,
@@ -26,10 +26,10 @@ try:
         ExchangeId as _ExchangeId,
     )
     from axon_quant.exchange import (
-        OkxAdapter as _OkxAdapter,
+        binance_testnet_config as _binance_testnet_config,
     )
     from axon_quant.exchange import (
-        binance_testnet_config as _binance_testnet_config,
+        create_session as _create_session,
     )
     from axon_quant.exchange import (
         okx_testnet_config as _okx_testnet_config,
@@ -38,8 +38,8 @@ try:
     AXON_AVAILABLE = True
 except ImportError:
     AXON_AVAILABLE = False
-    _BinanceAdapter = None
-    _OkxAdapter = None
+    _BinanceSession = None
+    _create_session = None
     _ExchangeConfig = None
     _ExchangeId = None
     _binance_testnet_config = None
@@ -49,7 +49,7 @@ except ImportError:
 class ExchangeAdapter:
     """交易所适配器
 
-    包装 axon_quant.exchange.BinanceAdapter 和 OkxAdapter，
+    包装 axon_quant.exchange 的 BinanceSession / OkxSession，
     提供统一的交易所接口。
 
     Args:
@@ -93,17 +93,35 @@ class ExchangeAdapter:
             if testnet:
                 config = _binance_testnet_config()
             else:
+                # 主网 UM 期货：URL 与既有 testnet 路径对应的主网域一致；
+                # ExchangeConfig 必填 api_key/api_secret（Rust #[new] 无默认）
                 config = _ExchangeConfig(
-                    exchange_id=_ExchangeId.BINANCE,
-                    testnet=testnet,
+                    exchange_id=_ExchangeId.Binance,
+                    api_key=api_key or "",
+                    api_secret=api_secret or "",
+                    rest_base_url="https://fapi.binance.com",
+                    ws_url="wss://fstream.binance.com/ws",
+                    testnet=False,
                 )
-            self._adapter = _BinanceAdapter(config)
         elif exchange_id == "okx":
-            config = _okx_testnet_config() if testnet else _ExchangeConfig(exchange_id=_ExchangeId.OKX, testnet=testnet)
-            self._adapter = _OkxAdapter(config)
+            if testnet:
+                config = _okx_testnet_config()
+            else:
+                # 主网 v5 公共域；注意枚举名是 Okx（修复历史 .OKX AttributeError）
+                config = _ExchangeConfig(
+                    exchange_id=_ExchangeId.Okx,
+                    api_key=api_key or "",
+                    api_secret=api_secret or "",
+                    rest_base_url="https://www.okx.com",
+                    ws_url="wss://ws.okx.com:8443/ws/v5",
+                    testnet=False,
+                )
         else:
             msg = f"不支持的交易所: {exchange_id}"
             raise ValueError(msg)
+        # 统一走 provider 工厂（Session 面），"binance"/"okx" 合法性由
+        # 上方分支与工厂双重校验
+        self._adapter = _create_session(exchange_id, config)
 
         logger.info(f"ExchangeAdapter 已创建: {exchange_id}, testnet={testnet}")
 
@@ -427,3 +445,153 @@ class ExchangeAdapterProxy:
         if not self._available or not self._adapter:
             return []
         return self._adapter.fetch_ohlcv(symbol, interval, limit)
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 签名 REST 直连（ccxt 迁移）：带密钥调用统一走 axon_quant Rust 引擎
+# ═══════════════════════════════════════════════════════════════════════════
+
+# 常见报价币后缀，用于 "BTCUSDT" → "BTC/USDT" 的反向拆分。
+# 顺序敏感：长后缀优先匹配（BUSD 在 USDT/USD 前），避免前缀误吃。
+_QUOTE_SUFFIXES = ("USDT", "USDC", "FDUSD", "BUSD", "TUSD", "USD", "ETH", "BTC", "BNB")
+
+
+def db_symbol_to_rust(symbol: str) -> str:
+    """DB 形态符号 → 交易所连写形态："BTC/USDT" → "BTCUSDT"。
+
+    对已是连写大写的输入幂等（"btcusdt" → "BTCUSDT"）。
+    """
+    return symbol.replace("/", "").replace("-", "").upper()
+
+
+def rust_symbol_to_db(symbol: str) -> str:
+    """交易所连写形态 → DB 形态："BTCUSDT" → "BTC/USDT"。
+
+    按报价币后缀白名单拆分；无法识别时原样返回并告警——调用方
+    （成交回报落库）不应因符号拆分失败而丢弃数据。
+    """
+    normalized = symbol.replace("/", "").upper()
+    for quote in _QUOTE_SUFFIXES:
+        if normalized.endswith(quote) and len(normalized) > len(quote):
+            return f"{normalized[: -len(quote)]}/{quote}"
+    logger.warning(f"无法拆分交易所符号为 DB 形态，原样返回: {symbol}")
+    return normalized
+
+
+class SignedBinanceAdapter:
+    """Binance USDT-M 合约签名 REST 直连薄包装（ccxt 迁移专用）。
+
+    与 ExchangeAdapter（行情 wrapper）的区别：这里仅面向**带密钥的账户/交易
+    端点**（成交、持仓、余额、撤单、资金流），方法名对齐抽象接口，返回值是
+    axon_quant Rust 绑定的**原样 dict/list**（Decimal→str、时间戳为毫秒 int），
+    不做任何 ccxt 形状兼容——消费方按新契约读字段。
+
+    生命周期：构造后必须 `connect()`（内部完成时钟校准 + user stream 建立），
+    用完 `close()` 释放 WS 资源。线程安全性同 Rust 侧（PyO3 内部互斥）。
+    """
+
+    def __init__(self, api_key: str, api_secret: str, *, testnet: bool = True, proxy_url: str | None = None):
+        if not api_key or not api_secret:
+            msg = "SignedBinanceAdapter 需要 api_key / api_secret，拒绝空凭证构造"
+            raise ValueError(msg)
+        if not AXON_AVAILABLE:
+            msg = "axon_quant.exchange 不可用，请先 uv sync 安装 axon-quant"
+            raise RuntimeError(msg)
+        # 合约 REST/WS 地址显式传给 Rust；交易域路由由 Session 的期货方法负责。
+        rest = "https://testnet.binancefuture.com" if testnet else "https://fapi.binance.com"
+        ws = "wss://stream.binancefuture.com/ws" if testnet else "wss://fstream.binance.com/ws"
+        self._testnet = testnet
+        self._adapter = _BinanceSession(
+            _ExchangeConfig(
+                exchange_id=_ExchangeId.Binance,
+                api_key=api_key,
+                api_secret=api_secret,
+                rest_base_url=rest,
+                ws_url=ws,
+                testnet=testnet,
+                proxy=proxy_url,
+            )
+        )
+        logger.info(f"SignedBinanceAdapter 已构造: testnet={testnet}")
+
+    def connect(self) -> None:
+        """连接交易所（REST ping + 时钟校准 + user data stream）"""
+        self._adapter.connect()
+
+    def close(self) -> None:
+        """断开并释放 WebSocket / 监督任务"""
+        self._adapter.disconnect()
+
+    # ── 成交回报 ──
+
+    def fetch_my_trades(
+        self, symbol: str, since_ms: int | None = None, limit: int | None = None
+    ) -> list[dict[str, Any]]:
+        """账户成交列表（Rust trade_id 形如 "binfut:BTCUSDT:123"）"""
+        return self._adapter.fetch_my_trades(db_symbol_to_rust(symbol), since_ms, limit)
+
+    # ── 持仓 / 余额 ──
+
+    def fetch_positions(self) -> list[dict[str, Any]]:
+        """合约持仓（含 leverage/mark_price/liquidation_price 等富化字段）"""
+        return self._adapter.get_positions()
+
+    def fetch_futures_balance(self) -> dict[str, Any]:
+        """合约账户余额（/fapi/v2/balance，availableBalance→available、其余占用→locked）"""
+        return self._adapter.get_futures_balance()
+
+    def fetch_spot_balance(self) -> dict[str, Any]:
+        """现货账户余额（固定走现货 base_url，与合约域隔离）"""
+        return self._adapter.get_spot_balance()
+
+    # ── 挂单 / 历史 / 撤单 ──
+
+    def fetch_open_orders(self, symbol: str | None = None) -> list[dict[str, Any]]:
+        """当前挂单；symbol=None 查全交易对（交易所权重更高，慎用）"""
+        return self._adapter.get_open_orders(db_symbol_to_rust(symbol) if symbol else None)
+
+    def fetch_order_history(self, symbol: str, limit: int | None = None) -> list[dict[str, Any]]:
+        """历史订单（含已成交/已撤销），limit 上限 1000"""
+        return self._adapter.fetch_order_history(db_symbol_to_rust(symbol), limit)
+
+    def cancel_exchange_order(
+        self,
+        symbol: str,
+        order_id: str | None = None,
+        orig_client_order_id: str | None = None,
+    ) -> dict[str, Any]:
+        """按交易所原生 orderId 或 clientOrderId 撤单（二选一）"""
+        return self._adapter.cancel_exchange_order(db_symbol_to_rust(symbol), order_id, orig_client_order_id)
+
+    # ── 资金流 ──
+
+    def get_income(
+        self,
+        symbol: str | None = None,
+        income_type: str | None = None,
+        start_ms: int | None = None,
+        end_ms: int | None = None,
+        limit: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """资金流水（REALIZED_PNL / FUNDING_FEE / COMMISSION 等，Decimal→str）"""
+        return self._adapter.get_income(
+            db_symbol_to_rust(symbol) if symbol else None,
+            income_type,
+            start_ms,
+            end_ms,
+            limit,
+        )
+
+
+def build_signed_binance_adapter(
+    api_key: str,
+    api_secret: str,
+    *,
+    testnet: bool = True,
+    proxy_url: str | None = None,
+) -> SignedBinanceAdapter:
+    """构造签名直连适配器（worker / collector 带密钥调用的统一入口）。
+
+    调用方负责凭证来源（策略参数 / 系统配置），本函数只做装配。
+    """
+    return SignedBinanceAdapter(api_key, api_secret, testnet=testnet, proxy_url=proxy_url)

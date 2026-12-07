@@ -365,6 +365,102 @@ class StockKline(TimezoneAwareBase):
     updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
 
 
+class InstrumentSpecRecord(TimezoneAwareBase):
+    """统一标的合约规格注册表（A 股等显式市场元数据）。
+
+    键为完整 instrument_id；(venue, raw_symbol, instrument_class) 唯一，
+    同一 raw 在不同 venue/类别下可并存。multiplier 用 DECIMAL 存储，
+    禁止把合约乘数写成浮点字面量。
+    """
+
+    __tablename__ = "instrument_specs"
+
+    instrument_id = Column(String(120), primary_key=True)
+    venue = Column(String(16), nullable=False, index=True)
+    raw_symbol = Column(String(32), nullable=False, index=True)
+    instrument_class = Column(String(16), nullable=False)  # equity / spot / swap / futures
+    market = Column(String(16), nullable=False)  # cn_a 等市场域
+    currency = Column(String(8), nullable=False)
+    multiplier = Column(sqlalchemy.DECIMAL(30, 8), nullable=False, default=Decimal(1))
+    lot_size = Column(Integer, nullable=False, default=100)
+    price_tick = Column(sqlalchemy.DECIMAL(30, 8), nullable=False, default=Decimal("0.01"))
+    t_plus_one = Column(Boolean, nullable=False, default=True)
+    spec_json = Column(Text, nullable=True)  # 扩展字段（交易时段/规则版本等）JSON
+    active = Column(Boolean, default=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", "instrument_class", name="unique_instrument_spec"),
+    )
+
+
+class CnADailyKline(TimezoneAwareBase):
+    """A 股日线行情（AKShare 下载落库，仅 raw 不复权）。
+
+    与旧 stock_klines 完全隔离：旧表无 venue/source 维度，不能证明来源，
+    不参与新 A 股回测。本表唯一键含 venue/source，同 raw 不同场所/来源的数据
+    不会互相覆盖；timestamp 为 UTC 纳秒整型。
+    """
+
+    __tablename__ = "cn_a_daily_klines"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    instrument_id = Column(String(120), nullable=False, index=True)
+    venue = Column(String(16), nullable=False, index=True)
+    raw_symbol = Column(String(32), nullable=False, index=True)
+    source = Column(String(32), nullable=False, index=True)  # akshare_tx / akshare_em
+    timestamp = Column(sqlalchemy.BigInteger, nullable=False, index=True)  # UTC 纳秒
+    open = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
+    high = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
+    low = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
+    close = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
+    volume = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))  # 股
+    amount = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))  # 元
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", "source", "timestamp", name="unique_cn_a_daily_kline"),
+    )
+
+
+class MarketDataDataset(TimezoneAwareBase):
+    """行情数据集绑定元数据：哪个 source 为哪个标的抓取过什么区间。
+
+    回测前按完整 instrument_id 定位唯一可用数据集并校验覆盖；结果可回溯
+    source / adjust / provider 版本。同 (venue, raw, source, 类型, 周期, 复权)
+    唯一，备选数据源并存。
+    """
+
+    __tablename__ = "market_data_datasets"
+
+    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
+    instrument_id = Column(String(120), nullable=False, index=True)
+    venue = Column(String(16), nullable=False)
+    raw_symbol = Column(String(32), nullable=False, index=True)
+    source = Column(String(32), nullable=False)
+    data_type = Column(String(16), nullable=False, default="kline")
+    interval = Column(String(8), nullable=False, default="1d")
+    adjust = Column(String(8), nullable=False, default="raw")
+    start_ts = Column(sqlalchemy.BigInteger, nullable=True)  # UTC 纳秒
+    end_ts = Column(sqlalchemy.BigInteger, nullable=True)  # UTC 纳秒
+    provider_version = Column(String(32), nullable=True)
+    fetched_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "venue",
+            "raw_symbol",
+            "source",
+            "data_type",
+            "interval",
+            "adjust",
+            name="unique_market_data_dataset",
+        ),
+    )
+
+
 class ScheduledTask(TimezoneAwareBase):
     """定时任务SQLAlchemy模型
 

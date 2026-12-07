@@ -20,6 +20,7 @@ def _fill(fill_id: int, ts: int, side: str = "Buy") -> dict:
     return {
         "timestamp_ns": ts,
         "instrument": ("spot", "BTC", "USDT"),
+        "instrument_id": "BTCUSDT.BINANCE",
         "taker_order_id": f"t{fill_id}",
         "maker_order_id": "",
         "taker_side": side,
@@ -91,10 +92,10 @@ def db_session_factory(monkeypatch):
 
 
 def test_to_trade_data_spot():
-    d = PaperTradeSync(7)._to_trade_data(_fill(0, NS))
+    d = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])._to_trade_data(_fill(0, NS))
     assert d["worker_id"] == 7
     assert d["fill_id"] == f"paper:7:0:{NS}"
-    assert d["symbol"] == "BTC/USDT"
+    assert d["instrument_id"] == "BTCUSDT.BINANCE"
     assert d["side"] == "buy"  # 引擎 "Buy" → ccxt 小写
     assert d["order_type"] == "MARKET"
     assert d["quantity"] == 30.0
@@ -111,12 +112,13 @@ def test_to_trade_data_spot():
 def test_to_trade_data_swap_instrument():
     fill = _fill(1, NS)
     fill["instrument"] = ("swap", "ETH", "USDT", "usd_margin", 0.01)
-    d = PaperTradeSync(7)._to_trade_data(fill)
-    assert d["symbol"] == "ETH/USDT"
+    fill["instrument_id"] = "ETHUSDT-PERP.BINANCE"
+    d = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT-PERP.BINANCE"])._to_trade_data(fill)
+    assert d["instrument_id"] == "ETHUSDT-PERP.BINANCE"
 
 
 def test_sync_once_cursor_and_idempotency(db_session_factory):
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver([[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]])
     driver.advance()
 
@@ -144,13 +146,13 @@ def test_sync_once_cursor_and_idempotency(db_session_factory):
 
 def test_fill_id_idempotent_across_run_replay(db_session_factory):
     """paper 重启清零重放同根 bar：fill_id 局部查重命中，不重复插入。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver([[_fill(0, NS)]])
     driver.advance()
     sync.sync_once(driver)
 
     # 模拟重启：新同步器游标归零、同 fill_id 同 bar 重演
-    replay = PaperTradeSync(7)
+    replay = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     assert replay.sync_once(driver) == 0
 
     with db_session_factory() as db:
@@ -159,7 +161,7 @@ def test_fill_id_idempotent_across_run_replay(db_session_factory):
 
 def test_backfill_paired_pnl_to_finalize_fill(db_session_factory):
     """配对毛盈亏只回填 finalize fill（exit_fill_ids 最大者）行，entry 行保持 None。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     exit_ts = NS + 120_000_000_000
     driver = FakeDriver(
         batches=[[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]],
@@ -187,7 +189,7 @@ def test_backfill_idempotent_across_run_replay(db_session_factory):
         batches=[[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]],
         trade_batches=[[], [_trade([1], exit_ts)]],
     )
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver.advance()
     sync.sync_once(driver)
     driver.advance()
@@ -195,7 +197,7 @@ def test_backfill_idempotent_across_run_replay(db_session_factory):
 
     # 模拟重启重放：游标与索引归零，fills 幂等命中、配对行已带盈亏被跳过
     # （跳过也消费游标，故 trades_cursor 推进到 1）
-    replay = PaperTradeSync(7)
+    replay = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     assert replay.sync_once(driver) == 0
     assert replay._trades_cursor == 1
 
@@ -210,7 +212,7 @@ def test_backfill_writes_round_trip_id_to_all_rows(db_session_factory):
 
     组键以 finalize fill id（exit_fill_ids 最大者）定位：rt:{worker_id}:{finalize_id}。
     """
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     exit_ts = NS + 180_000_000_000
     driver = FakeDriver(
         batches=[
@@ -241,13 +243,13 @@ def test_round_trip_id_idempotent_across_replay(db_session_factory):
         batches=[[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]],
         trade_batches=[[], [_trade([1], exit_ts)]],
     )
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver.advance()
     sync.sync_once(driver)
     driver.advance()
     sync.sync_once(driver)
 
-    replay = PaperTradeSync(7)
+    replay = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     assert replay.sync_once(driver) == 0
 
     with db_session_factory() as db:
@@ -258,7 +260,7 @@ def test_round_trip_id_idempotent_across_replay(db_session_factory):
 
 def test_fill_persists_order_filled_rows(db_session_factory):
     """每笔新落库 fill 同步落 FILLED 订单行（client_order_id 由 taker_order_id 派生）。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver([[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]])
     driver.advance()
     sync.sync_once(driver)
@@ -272,7 +274,7 @@ def test_fill_persists_order_filled_rows(db_session_factory):
     entry = orders[0]
     # 落库方向词汇统一为 canonical 小写（上游原词大小写由 crud 归一）
     assert entry.side == "buy"
-    assert entry.symbol == "BTC/USDT"
+    assert entry.instrument_id == "BTCUSDT.BINANCE"
     assert entry.order_type == "MARKET"
     assert entry.filled_quantity == pytest.approx(30.0)
     assert entry.avg_fill_price == pytest.approx(100.05)
@@ -283,7 +285,7 @@ def test_same_order_partial_fills_accumulate(db_session_factory):
     f2 = _fill(1, NS + 1_000_000_000)
     f2["taker_order_id"] = "t0"  # 与 fill 0 同单
     f2["price"] = 101.05
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver([[_fill(0, NS), f2]])
     driver.advance()
     sync.sync_once(driver)
@@ -299,12 +301,12 @@ def test_same_order_partial_fills_accumulate(db_session_factory):
 
 def test_order_upsert_idempotent_across_replay(db_session_factory):
     """paper 重启重放同批 fill：查重命中走 exists 分支，订单行不重复累加。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver([[_fill(0, NS)]])
     driver.advance()
     sync.sync_once(driver)
 
-    replay = PaperTradeSync(7)
+    replay = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     assert replay.sync_once(driver) == 0
 
     with db_session_factory() as db:
@@ -318,8 +320,8 @@ def test_order_upsert_idempotent_across_replay(db_session_factory):
 
 def test_positions_upserted_from_snapshot(db_session_factory):
     """引擎 snapshot 净仓对账落 worker_positions：方向/数量以引擎为准，明细复用 derive。"""
-    sync = PaperTradeSync(7)
-    driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTC/USDT": 30.0}])
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+    driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}])
     driver.advance()
     sync.sync_once(driver)
 
@@ -327,8 +329,8 @@ def test_positions_upserted_from_snapshot(db_session_factory):
         rows = db.scalars(select(WorkerPosition)).all()
     assert len(rows) == 1
     row = rows[0]
-    assert row.position_id == "paper:7:BTC/USDT"
-    assert row.symbol == "BTC/USDT"
+    assert row.position_id == "paper:7:BTCUSDT.BINANCE"
+    assert row.instrument_id == "BTCUSDT.BINANCE"
     assert row.position_side == "long"
     assert row.quantity == pytest.approx(30.0)
     # entry/current 复用未配对 fill 推导（同 derive 算法，不另立口径）
@@ -338,12 +340,34 @@ def test_positions_upserted_from_snapshot(db_session_factory):
     assert row.opened_at is not None
 
 
+def test_positions_keep_spot_and_perp_separate(db_session_factory):
+    """同 raw 的现货与永续必须按完整 ID 落两行，旧 BASE/QUOTE 键不得参与归因。"""
+    from worker import crud
+
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "BTCUSDT-PERP.BINANCE"])
+    positions = {
+        "BTCUSDT.BINANCE": 1.0,
+        "BTCUSDT-PERP.BINANCE": -2.0,
+        "BTC/USDT": 99.0,
+    }
+    driver = FakeDriver(batches=[[]], snapshot_positions=[positions])
+    driver.advance()
+    assert sync._sync_positions(driver, crud) == 2
+
+    with db_session_factory() as db:
+        rows = {row.instrument_id: row for row in db.scalars(select(WorkerPosition)).all()}
+    assert set(rows) == {"BTCUSDT.BINANCE", "BTCUSDT-PERP.BINANCE"}
+    assert rows["BTCUSDT.BINANCE"].quantity == pytest.approx(1.0)
+    assert rows["BTCUSDT-PERP.BINANCE"].position_side == "short"
+    assert rows["BTCUSDT-PERP.BINANCE"].quantity == pytest.approx(2.0)
+
+
 def test_positions_unchanged_skips_rewrite(db_session_factory):
     """连续两轮同持仓：第二轮对账无写库（dirty 未触发，updated_at 不刷新）。"""
     from worker import crud
 
-    sync = PaperTradeSync(7)
-    driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTC/USDT": 30.0}])
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+    driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}])
     driver.advance()
     sync.sync_once(driver)
 
@@ -359,10 +383,10 @@ def test_positions_unchanged_skips_rewrite(db_session_factory):
 
 def test_positions_closed_when_engine_flat(db_session_factory):
     """引擎净仓归零：OPEN 行标 CLOSED 留痕（quantity 清零、closed_at 落时刻）。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver(
         batches=[[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]],
-        snapshot_positions=[{"BTC/USDT": 30.0}, {}],
+        snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}, {}],
     )
     for _ in range(2):
         driver.advance()
@@ -377,25 +401,25 @@ def test_positions_closed_when_engine_flat(db_session_factory):
 
 def test_positions_row_reused_across_run_replay(db_session_factory):
     """paper 重启重演：position_id 稳定，CLOSED→OPEN 复用同一行不重复建。"""
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     driver = FakeDriver(
         batches=[[_fill(0, NS)], [_fill(1, NS + 60_000_000_000, "Sell")]],
-        snapshot_positions=[{"BTC/USDT": 30.0}, {}],
+        snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}, {}],
     )
     for _ in range(2):
         driver.advance()
         sync.sync_once(driver)
 
     # 重启：的重同步器从头重演，引擎重新建仓
-    replay = PaperTradeSync(7)
-    replay_driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTC/USDT": 30.0}])
+    replay = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+    replay_driver = FakeDriver([[_fill(0, NS)]], snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}])
     replay_driver.advance()
     replay.sync_once(replay_driver)
 
     with db_session_factory() as db:
         rows = db.scalars(select(WorkerPosition)).all()
     assert len(rows) == 1
-    assert rows[0].position_id == "paper:7:BTC/USDT"
+    assert rows[0].position_id == "paper:7:BTCUSDT.BINANCE"
     assert rows[0].status == "OPEN"
     assert rows[0].quantity == pytest.approx(30.0)
 
@@ -403,12 +427,12 @@ def test_positions_row_reused_across_run_replay(db_session_factory):
 def test_positions_entry_fallback_when_derive_missing(db_session_factory):
     """反手后 derive 缺行（fill 已配对被排除）：entry 退回最后一笔 fill 成交价。"""
     exit_ts = NS + 60_000_000_000
-    sync = PaperTradeSync(7)
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
     # fill 已全部配对（round_trip_id 回填）→ derive 无行；引擎 net 持仓仍 30（模拟反手）
     driver = FakeDriver(
         batches=[[_fill(0, NS)]],
         trade_batches=[[_trade([0], exit_ts)]],
-        snapshot_positions=[{"BTC/USDT": 30.0}],
+        snapshot_positions=[{"BTCUSDT.BINANCE": 30.0}],
     )
     driver.advance()
     sync.sync_once(driver)
@@ -425,14 +449,14 @@ def test_positions_snapshot_without_fills(db_session_factory):
     """引擎有仓但 fill 未落库（游标时差）：对账不炸，产出 entry=0 的 OPEN 行。"""
     from worker import crud
 
-    sync = PaperTradeSync(7)
-    driver = FakeDriver(batches=[[]], snapshot_positions=[{"ETH/USDT": 5.0}])
+    sync = PaperTradeSync(7, ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+    driver = FakeDriver(batches=[[]], snapshot_positions=[{"ETHUSDT.BINANCE": 5.0}])
     driver.advance()
     assert sync._sync_positions(driver, crud) == 1
 
     with db_session_factory() as db:
         row = db.scalars(select(WorkerPosition)).one()
-    assert row.symbol == "ETH/USDT"
+    assert row.instrument_id == "ETHUSDT.BINANCE"
     assert row.position_side == "long"
     assert row.quantity == pytest.approx(5.0)
     assert row.entry_price == pytest.approx(0.0)

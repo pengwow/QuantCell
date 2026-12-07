@@ -129,6 +129,9 @@ class TrainTask:
     error: str | None = None
     model_path: str | None = None
     meta_path: str | None = None
+    # done 终态携带训练结果摘要（model_id + metrics），对齐同步 /train 的响应契约，
+    # 前端工作台据此展示结果卡片，无需二次请求
+    result: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.monotonic)
     started_at: float | None = None
     finished_at: float | None = None
@@ -157,6 +160,7 @@ class TrainTask:
                 "error": self.error,
                 "model_path": self.model_path,
                 "meta_path": self.meta_path,
+                "result": self.result,
                 "elapsed_ms": int((end - self.created_at) * 1000),
             }
 
@@ -578,6 +582,10 @@ def _run_task(task: TrainTask, config: Any, train_fn: Callable[[Any, Any], Any])
                 message="训练完成",
                 model_path=model_path,
                 meta_path=_meta_path_of(model_path),
+                result={
+                    "model_id": getattr(result, "model_id", ""),
+                    "metrics": getattr(result, "metrics", None) or {},
+                },
             )
 
 
@@ -619,6 +627,7 @@ def _finish(
     error: str | None = None,
     model_path: str | None = None,
     meta_path: str | None = None,
+    result: dict[str, Any] | None = None,
 ) -> None:
     with task.lock:
         if task.status in TERMINAL_STATUSES:
@@ -631,6 +640,8 @@ def _finish(
         task.error = error
         task.model_path = model_path or task.model_path
         task.meta_path = meta_path or task.meta_path
+        if result is not None:
+            task.result = result
         task.finished_at = time.monotonic()
         task.active = False
     task._broadcast_state()

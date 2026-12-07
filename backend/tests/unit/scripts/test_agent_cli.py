@@ -1,16 +1,25 @@
 """Agent管理CLI单元测试
 
-当前口径：`tool` / `params` 为真实功能；`session` / `chat` / `workspace` / `action`
-未实现，必须显式失败（非 0 退出码 + 提示语），不允许静默 no-op 或假成功输出。
+当前口径：`tool` / `params` / `action` 为真实功能（action 进程内直调
+registry.execute，spec: unify-agent-tool-integration Task 11）；`session` /
+`chat` / `workspace` 未实现，必须显式失败（非 0 退出码 + 提示语），不允许静默
+no-op 或假成功输出。
 """
 
 import json
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import AsyncMock, MagicMock, mock_open, patch
 
 import pytest
 from typer.testing import CliRunner
 
 runner = CliRunner()
+
+
+def _fake_registry(execute_return: str) -> MagicMock:
+    """构造一个 execute 返回固定字符串的 mock registry"""
+    registry = MagicMock()
+    registry.execute = AsyncMock(return_value=execute_return)
+    return registry
 
 
 class TestAgentCliSession:
@@ -110,6 +119,50 @@ class TestAgentCliTool:
         result = runner.invoke(app, ["tool", "list", "--format", "json"])
         assert result.exit_code == 0
         assert '"name"' in result.output
+
+    def test_tool_list_json_includes_metadata(self):
+        """tool list --format json 含 version/category/risk_level 新字段（spec Task 11.2）"""
+        from cli.agent import app
+
+        class _FakeTool:
+            description = "假工具"
+            version = "2.1.0"
+            category = "trading"
+            risk_level = "write"
+
+        mock_registry = MagicMock()
+        mock_registry.tool_names = ["fake_tool"]
+        mock_registry.get.return_value = _FakeTool()
+
+        with patch("agent.tools.create_registry", return_value=mock_registry):
+            result = runner.invoke(app, ["tool", "list", "--format", "json"])
+
+        assert result.exit_code == 0
+        data = json.loads(result.output)
+        assert data[0]["name"] == "fake_tool"
+        assert data[0]["version"] == "2.1.0"
+        assert data[0]["category"] == "trading"
+        assert data[0]["risk_level"] == "write"
+
+    def test_tool_list_text_shows_metadata_badge(self):
+        """text 模式一行展示风险/分类/版本徽标"""
+        from cli.agent import app
+
+        class _FakeTool:
+            description = "假工具"
+            version = "2.1.0"
+            category = "trading"
+            risk_level = "write"
+
+        mock_registry = MagicMock()
+        mock_registry.tool_names = ["fake_tool"]
+        mock_registry.get.return_value = _FakeTool()
+
+        with patch("agent.tools.create_registry", return_value=mock_registry):
+            result = runner.invoke(app, ["tool", "list"])
+
+        assert result.exit_code == 0
+        assert "fake_tool [write/trading v2.1.0]" in result.output
 
     @patch("cli.agent._get_tools_from_registry")
     def test_tool_info_found(self, mock_get_tools):
@@ -404,113 +457,95 @@ class TestAgentCliParams:
 
 
 class TestAgentCliAction:
-    """测试高级操作命令"""
+    """action 命令组：进程内直调 registry.execute（spec: unify-agent-tool-integration Task 11）"""
+
+    def test_run_tool_async_executes_registry(self):
+        """_run_tool_async 真实调用 registry.execute，不再抛 NotImplementedError"""
+        import cli.agent as cli_agent
+
+        mock_registry = _fake_registry('{"success": true}')
+
+        with patch("agent.tools.create_registry", return_value=mock_registry):
+            out = cli_agent._run_tool_async("get_ticker", symbol="BTCUSDT")
+
+        assert out == '{"success": true}'
+        mock_registry.execute.assert_awaited_once_with("get_ticker", {"symbol": "BTCUSDT"})
 
     @patch("cli.agent._run_tool_async")
-    def test_action_generate_strategy(self, mock_run_tool):
-        """测试策略生成"""
+    def test_action_success_json_output(self, mock_run_tool):
+        """成功结果为 JSON 串 → echo_json 契约输出（含 success 字段）"""
         from cli.agent import app
 
         mock_run_tool.return_value = json.dumps(
-            {
-                "success": True,
-                "file_path": "/path/to/strategy.py",
-                "code": "# 策略代码",
-            }
+            {"success": True, "file_path": "/path/to/strategy.py", "code": "# 策略代码"}
         )
 
         result = runner.invoke(
             app,
-            [
-                "action",
-                "generate-strategy",
-                "--requirement",
-                "双均线策略",
-                "--name",
-                "ma_strategy",
-            ],
+            ["action", "generate-strategy", "--requirement", "双均线策略", "--name", "ma_strategy"],
         )
         assert result.exit_code == 0
-        assert "策略代码已生成" in result.output
+        data = json.loads(result.output)
+        assert data["success"] is True
+        assert data["file_path"] == "/path/to/strategy.py"
 
     @patch("cli.agent._run_tool_async")
-    def test_action_analyze_backtest(self, mock_run_tool):
-        """测试回测分析"""
+    def test_action_plain_text_passthrough(self, mock_run_tool):
+        """工具返回非 JSON 文本 → 原样输出，不硬包装假 JSON"""
         from cli.agent import app
 
-        mock_run_tool.return_value = json.dumps({"analysis": "分析结果", "success": True})
-
-        result = runner.invoke(app, ["action", "analyze-backtest", "--backtest-id", "backtest-1"])
-        assert result.exit_code == 0
-        assert "分析结果" in result.output
-
-    @patch("cli.agent._run_tool_async")
-    def test_action_optimize_params(self, mock_run_tool):
-        """测试参数优化"""
-        from cli.agent import app
-
-        mock_run_tool.return_value = "优化结果"
+        mock_run_tool.return_value = "优化结果: best=0.42"
 
         result = runner.invoke(
             app,
-            [
-                "action",
-                "optimize-params",
-                "--strategy-name",
-                "strategy-1",
-                "--param-ranges",
-                "{}",
-            ],
+            ["action", "optimize-params", "--strategy-name", "strategy-1", "--param-ranges", "{}"],
         )
         assert result.exit_code == 0
-        assert "优化结果" in result.output
+        assert "优化结果: best=0.42" in result.output
 
     @patch("cli.agent._run_tool_async")
-    def test_action_diagnose(self, mock_run_tool):
-        """测试策略诊断"""
+    def test_action_error_string_exits_1(self, mock_run_tool):
+        """registry 错误串（错误[<code>]: 前缀）→ exit 1 + 错误输出，不假成功"""
         from cli.agent import app
 
-        mock_run_tool.return_value = json.dumps({"diagnosis": "诊断结果", "success": True})
-
-        result = runner.invoke(app, ["action", "diagnose", "--strategy-name", "strategy-1"])
-        assert result.exit_code == 0
-        assert "诊断结果" in result.output
-
-    @patch("cli.agent._run_tool_async")
-    def test_action_fetch_market(self, mock_run_tool):
-        """测试市场数据获取"""
-        from cli.agent import app
-
-        mock_run_tool.return_value = json.dumps({"data": "市场数据", "success": True})
+        mock_run_tool.return_value = "错误[not_found]: 工具 'fetch_market' 不存在。可用工具: get_ticker"
 
         result = runner.invoke(app, ["action", "fetch-market", "--symbol", "BTCUSDT"])
-        assert result.exit_code == 0
-        assert "市场数据" in result.output
+        assert result.exit_code == 1
+        assert "not_found" in result.output
 
-    @patch("cli.agent._run_tool_async")
-    def test_action_deploy(self, mock_run_tool):
-        """测试策略部署"""
+    def test_action_fetch_market_not_found_real_path(self):
+        """不 mock _run_tool_async：走真实 execute 路径，未注册工具显式失败"""
         from cli.agent import app
 
-        mock_run_tool.return_value = json.dumps({"status": "已部署", "success": True})
+        mock_registry = _fake_registry("错误[not_found]: 工具 'fetch_market' 不存在。")
 
-        result = runner.invoke(
-            app,
-            [
-                "action",
-                "deploy",
-                "--strategy-name",
-                "strategy-1",
-                "--symbols",
-                "BTCUSDT",
-            ],
+        with patch("agent.tools.create_registry", return_value=mock_registry):
+            result = runner.invoke(app, ["action", "fetch-market", "--symbol", "BTCUSDT"])
+
+        assert result.exit_code == 1
+        assert "not_found" in result.output
+
+    def test_action_deploy_dangerous_blocked(self):
+        """deploy 为 dangerous 语义：CLI 无 SSE 审批通道时 registry 退回拦截文案，exit 1"""
+        from cli.agent import app
+
+        mock_registry = _fake_registry(
+            "错误[blocked_approval]: 工具 'deploy' 被标记为危险操作，需要人工确认后才能执行。"
         )
-        assert result.exit_code == 0
-        assert "已部署" in result.output
+
+        with patch("agent.tools.create_registry", return_value=mock_registry):
+            result = runner.invoke(
+                app,
+                ["action", "deploy", "--strategy-name", "strategy-1", "--symbols", "BTCUSDT"],
+            )
+
+        assert result.exit_code == 1
+        assert "blocked_approval" in result.output
 
     @patch("cli.agent._run_tool_async")
-    def test_action_error(self, mock_run_tool):
-        """测试高级操作错误"""
+    def test_action_exception_exits_1(self, mock_run_tool):
+        """execute 之外的异常（如 registry 构建失败）也必须显式 exit 1"""
         from cli.agent import app
 
         mock_run_tool.side_effect = Exception("生成失败")
@@ -520,6 +555,17 @@ class TestAgentCliAction:
             ["action", "generate-strategy", "--requirement", "测试", "--name", "test"],
         )
         assert result.exit_code == 1
+        assert "生成失败" in result.output
+
+    def test_action_help_lists_commands(self):
+        """命令注册面保持完整"""
+        from cli.agent import app
+
+        result = runner.invoke(app, ["action", "--help"])
+
+        assert result.exit_code == 0
+        for cmd in ("generate-strategy", "analyze-backtest", "optimize-params", "diagnose", "fetch-market", "deploy"):
+            assert cmd in result.output
 
 
 if __name__ == "__main__":

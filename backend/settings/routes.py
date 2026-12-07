@@ -75,6 +75,7 @@ from collector.db.models import UserBusiness
 # 导入统一的ApiResponse模型
 from common.schemas import ApiResponse
 from settings.models import SystemConfigBusiness as SystemConfig
+from settings.models import is_sensitive_key, mask_config_value
 
 # Schema 化设置（P2-05）：schema 定义与 values 读写的核心逻辑都在 schema.py
 from settings.schema import (
@@ -396,11 +397,10 @@ def get_all_configs(request: Request):
             if name not in grouped_configs:
                 grouped_configs[name] = {}
 
-            # 如果是敏感配置，返回空字符串，否则返回实际值
-            if config.get("is_sensitive", False):
-                grouped_configs[name][key] = ""
-            else:
-                grouped_configs[name][key] = config["value"]
+            # 敏感配置返回空字符串；is_sensitive=False 但 key 命中敏感模式的存量行也兜底掩码
+            grouped_configs[name][key] = mask_config_value(
+                key, config["value"], bool(config.get("is_sensitive", False)), name
+            )
 
         logger.info(f"成功获取所有系统配置，共 {len(configs)} 项，分为 {len(grouped_configs)} 组")
 
@@ -434,9 +434,11 @@ def get_config(
         config = SystemConfig.get_with_details(key)
 
         if config:
-            # 如果是敏感配置，返回空字符串
-            if config.get("is_sensitive", False):
+            # 敏感配置返回空字符串；deep 判定含 key 模式命中（自动覆盖存量标记缺失）
+            sensitive = bool(config.get("is_sensitive", False)) or is_sensitive_key(key, config.get("name"))
+            if sensitive:
                 config["value"] = ""
+                config["is_sensitive"] = True
             logger.info(f"成功获取配置: {key}")
             return ApiResponse(code=0, message="获取配置成功", data=config)
         else:
@@ -485,8 +487,11 @@ def update_config(request: Request, config: ConfigUpdateRequest):
         name = config.name
         is_sensitive = config.is_sensitive
 
+        # 日志不打敏感明文（key 命中敏感模式即使未显式标记也不打）
+        sensitive = bool(is_sensitive) or is_sensitive_key(key, name)
         logger.info(
-            f"开始更新配置: key={key}, value={value}, plugin={plugin}, name={name}, is_sensitive={is_sensitive}"
+            f"开始更新配置: key={key}, value={'<masked>' if sensitive else value}, "
+            f"plugin={plugin}, name={name}, is_sensitive={sensitive}"
         )
 
         # 更新配置
@@ -501,7 +506,9 @@ def update_config(request: Request, config: ConfigUpdateRequest):
             logger.info("系统配置上下文已刷新")
 
             # 如果是敏感配置，返回空字符串
-            response_value = "" if is_sensitive else value
+            response_value = "" if sensitive else value
+            if sensitive:
+                is_sensitive = True
 
             return ApiResponse(
                 code=0,
@@ -639,7 +646,8 @@ def update_configs_batch(
         if isinstance(batch_configs, dict):
             for key, value in batch_configs.items():
                 if not key.startswith("__v"):
-                    logger.info(f"更新配置: key={key}, value={value}")
+                    # 日志不打敏感明文（key 模式判定兜底）
+                    logger.info(f"更新配置: key={key}, value={'<masked>' if is_sensitive_key(key) else value}")
                     SystemConfig.set(key, value)
                     updated_count += 1
         elif isinstance(batch_configs, list):
@@ -951,6 +959,13 @@ def get_notification_channels(
                         channel_config["id"] = channel_id
                     if "name" not in channel_config:
                         channel_config["name"] = channel_id
+                    # 凭证字段脱敏返回（SMTP 密码 / 群机器人 webhook URL 内含 token）；
+                    # 前端留空保存时由保存端点做字段级空值保护
+                    config_fields = channel_config.get("config")
+                    if isinstance(config_fields, dict):
+                        for secret_field in ("password", "webhookUrl"):
+                            if config_fields.get(secret_field):
+                                config_fields[secret_field] = ""
                     channels.append(channel_config)
                 except json.JSONDecodeError:
                     logger.warning(f"解析渠道配置失败: {channel_id}")
@@ -1008,6 +1023,22 @@ def save_notification_channels(
                 "isDefault": channel.get("isDefault", False),
                 "config": channel.get("config", {}),
             }
+            # 敏感字段空值保护：读取端点把凭证掩码为空串，前端回显示后原样保存会
+            # 把真实 SMTP 密码 / webhook URL 抹掉；空字段用库中旧值回填（"空=不修改"）
+            saved = SystemConfig.get_with_details(channel_id)
+            if saved and saved.get("value"):
+                try:
+                    old_config = saved["value"]
+                    if isinstance(old_config, str):
+                        old_config = json.loads(old_config)
+                    old_fields = old_config.get("config", {}) if isinstance(old_config, dict) else {}
+                    new_fields = channel_config.get("config")
+                    if isinstance(new_fields, dict):
+                        for secret_field in ("password", "webhookUrl"):
+                            if not new_fields.get(secret_field) and old_fields.get(secret_field):
+                                new_fields[secret_field] = old_fields[secret_field]
+                except json.JSONDecodeError:
+                    logger.warning(f"渠道旧配置解析失败，跳过空值保护: {channel_id}")
             config_json = json.dumps(channel_config, ensure_ascii=False)
 
             # 保存到系统配置，key=渠道ID，name=notification_channel
@@ -1166,12 +1197,19 @@ def get_exchange_configs(
                     "trading_mode": config_data.get("trading_mode", "spot"),
                     "quote_currency": config_data.get("quote_currency", "USDT"),
                     "commission_rate": config_data.get("commission_rate", 0.001),
-                    "api_key": config_data.get("api_key", ""),
-                    "api_secret": config_data.get("api_secret", ""),
+                    # 凭证字段脱敏返回；前端留空保存时由 set_flattened 的空值保护保留旧值
+                    "api_key": mask_config_value(
+                        f"exchange.{exchange_id}.api_key", config_data.get("api_key", ""), name="exchange"
+                    ),
+                    "api_secret": mask_config_value(
+                        f"exchange.{exchange_id}.api_secret", config_data.get("api_secret", ""), name="exchange"
+                    ),
                     "proxy_enabled": config_data.get("proxy_enabled", False),
                     "proxy_url": config_data.get("proxy_url", ""),
                     "proxy_username": config_data.get("proxy_username", ""),
-                    "proxy_password": config_data.get("proxy_password", ""),
+                    "proxy_password": mask_config_value(
+                        f"exchange.{exchange_id}.proxy_password", config_data.get("proxy_password", ""), name="exchange"
+                    ),
                     "is_enabled": config_data.get("is_enabled", False),
                     "is_default": config_data.get("is_default", False),
                 }
@@ -1245,7 +1283,17 @@ def create_exchange_config(
             return ApiResponse(
                 code=0,
                 message="交易所配置创建成功",
-                data={"key": exchange_id, "exchange_id": exchange_id, **config_data},
+                # 凭证字段不回显明文
+                data={
+                    "key": exchange_id,
+                    "exchange_id": exchange_id,
+                    **{
+                        k: mask_config_value(f"{prefix}.{k}", v, name="exchange")
+                        if k in ("api_key", "api_secret", "proxy_password")
+                        else v
+                        for k, v in config_data.items()
+                    },
+                },
             )
         else:
             logger.error(f"交易所配置创建失败: {exchange_id}")
@@ -1311,7 +1359,17 @@ def update_exchange_config(
             return ApiResponse(
                 code=0,
                 message="交易所配置更新成功",
-                data={"key": key, "exchange_id": key, **config_data},
+                # 凭证字段不回显明文
+                data={
+                    "key": key,
+                    "exchange_id": key,
+                    **{
+                        k: mask_config_value(f"{prefix}.{k}", v, name="exchange")
+                        if k in ("api_key", "api_secret", "proxy_password")
+                        else v
+                        for k, v in config_data.items()
+                    },
+                },
             )
         else:
             logger.error(f"交易所配置更新失败: {key}")
@@ -1427,24 +1485,16 @@ def get_env_variables(
         env_vars = {}
         for key, config in all_configs.items():
             if config.get("name") == "env":
-                if config.get("is_sensitive", False):
-                    env_vars[key] = {
-                        "key": key,
-                        "value": "",
-                        "description": config.get("description", ""),
-                        "is_sensitive": True,
-                        "created_at": config.get("created_at"),
-                        "updated_at": config.get("updated_at"),
-                    }
-                else:
-                    env_vars[key] = {
-                        "key": key,
-                        "value": config.get("value", ""),
-                        "description": config.get("description", ""),
-                        "is_sensitive": False,
-                        "created_at": config.get("created_at"),
-                        "updated_at": config.get("updated_at"),
-                    }
+                # 双条件判定：用户显式标记或 key 命中敏感模式（如 *_PASSWORD/*_TOKEN）
+                sensitive = bool(config.get("is_sensitive", False)) or is_sensitive_key(key, "env")
+                env_vars[key] = {
+                    "key": key,
+                    "value": "" if sensitive else config.get("value", ""),
+                    "description": config.get("description", ""),
+                    "is_sensitive": sensitive,
+                    "created_at": config.get("created_at"),
+                    "updated_at": config.get("updated_at"),
+                }
 
         items = list(env_vars.values())
         logger.info(f"成功获取环境变量配置，共 {len(items)} 项")

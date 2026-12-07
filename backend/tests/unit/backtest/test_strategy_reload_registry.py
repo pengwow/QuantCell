@@ -12,7 +12,7 @@ def _load(name: str):
     return StrategyLoaderService.load_strategy(
         strategy_name=name,
         strategy_params={"mode": "heuristic"},
-        instrument_ids=[{"symbol": "BTCUSDT"}],
+        instrument_ids=["BTCUSDT.BINANCE"],
         bar_types=["BTCUSDT-1h"],
         run_mode=None,
     )

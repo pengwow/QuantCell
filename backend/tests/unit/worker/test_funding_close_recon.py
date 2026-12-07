@@ -1,8 +1,9 @@
 """P1-03 资金费 / 平仓专项对账验收。
 
-覆盖：funding income 摘要与 venue_absent 单边缺失、现货跳过不落库、
-close 配对链两类 break（closed_without_rt / rt_unfilled_pnl，finalize 行
-回填断裂）、run_funding_close_reconcile 一条龙。
+覆盖：funding income 摘要与 venue_absent 单边缺失、close 配对链两类 break
+（closed_without_rt / rt_unfilled_pnl，finalize 行回填断裂）、
+run_funding_close_reconcile 一条龙。income 走 Rust 签名直连（get_income），
+样本按 Rust IncomeRecord dict 契约构造。
 """
 
 import json
@@ -30,16 +31,28 @@ class _Ctx:
         return False
 
 
-class _FundingExchange:
-    """fetch_funding_fees 最小替身（BinanceExchange 实现的同形接口）"""
+class _FundingAdapter:
+    """get_income 最小替身（SignedBinanceAdapter 的 Rust dict 契约形态）"""
 
     def __init__(self, income_rows):
         self._rows = income_rows
         self.calls = []
 
-    def fetch_funding_fees(self, symbol, since_ms):
-        self.calls.append((symbol, since_ms))
+    def get_income(self, symbol=None, income_type=None, start_ms=None, end_ms=None, limit=None):
+        self.calls.append({"symbol": symbol, "income_type": income_type, "start_ms": start_ms})
         return self._rows
+
+
+def _income(amount: str, ts: int = 1) -> dict:
+    # Rust IncomeRecord dict 契约样本（income 为 decimal 字符串）
+    return {
+        "symbol": "BTCUSDT",
+        "income_type": "FUNDING_FEE",
+        "income": amount,
+        "asset": "USDT",
+        "time_ms": ts,
+        "tran_id": str(ts),
+    }
 
 
 @pytest.fixture()
@@ -63,12 +76,10 @@ def test_funding_summary_then_absent_break(db_session):
     """有持仓 + income 正常 → 摘要落库 ok；窗口内 income 缺失 → venue_absent WARNING"""
     ok = rec.funding_breaks(
         WID,
-        _FundingExchange(
-            [{"ts_ms": 1, "amount": 0.25, "currency": "USDT"}, {"ts_ms": 2, "amount": -0.1, "currency": "USDT"}]
-        ),
-        "BTC/USDT:USDT",
+        _FundingAdapter([_income("0.25"), _income("-0.1", ts=2)]),
+        "BTCUSDT.BINANCE",
         since_ms=0,
-        local_positions={"BTC/USDT": 0.5},
+        local_positions={"BTCUSDT.BINANCE": 0.5},
         db=db_session,
     )
     assert ok["ok"] is True and ok["income_count"] == 2
@@ -78,31 +89,30 @@ def test_funding_summary_then_absent_break(db_session):
 
     # 单边缺失：持续在仓（本地影子账非空）而交易所 income 为空
     absent = rec.funding_breaks(
-        WID, _FundingExchange([]), "BTC/USDT:USDT", 0, local_positions={"BTC/USDT": 0.5}, db=db_session
+        WID, _FundingAdapter([]), "BTCUSDT.BINANCE", 0, local_positions={"BTCUSDT.BINANCE": 0.5}, db=db_session
     )
     assert absent["ok"] is False and absent["counts"]["venue_absent"] == 1
     (warn,) = [r for r in _recon_logs(db_session) if r.level == "WARNING"]
     assert json.loads(warn.message)["kind"] == "funding"
 
     # 无交易所 income 但本地无仓（空窗）不误报
-    idle = rec.funding_breaks(WID, _FundingExchange([]), "BTC/USDT:USDT", 0, local_positions={}, db=db_session)
+    idle = rec.funding_breaks(WID, _FundingAdapter([]), "BTCUSDT.BINANCE", 0, local_positions={}, db=db_session)
     assert idle["ok"] is True and idle["income_count"] == 0
 
 
-def test_funding_skips_spot(db_session):
-    """现货符号（无结算后缀）无资金费概念：不调用交易所、不落库"""
-    exch = _FundingExchange([])
-    out = rec.funding_breaks(WID, exch, "BTC/USDT", 0, local_positions={}, db=db_session)
-    assert out.get("skipped") == "spot"
-    assert exch.calls == [] and _recon_logs(db_session) == []
+def test_funding_income_query_contract(db_session):
+    """get_income 调用参数契约：合约域 symbol 直传，无现货 skip 分支"""
+    adapter = _FundingAdapter([])
+    rec.funding_breaks(WID, adapter, "BTCUSDT.BINANCE", since_ms=5, local_positions={}, db=db_session)
+    assert adapter.calls == [{"symbol": "BTCUSDT", "income_type": "FUNDING_FEE", "start_ms": 5}]
 
 
-def _add_trade(session, fill_id, symbol, rt=None, pnl=0.25):
+def _add_trade(session, fill_id, instrument_id, rt=None, pnl=0.25):
     session.add(
         WorkerTrade(
             worker_id=WID,
             fill_id=fill_id,
-            symbol=symbol,
+            instrument_id=instrument_id,
             side="buy",
             order_type="market",
             quantity=1.0,
@@ -117,8 +127,8 @@ def _add_trade(session, fill_id, symbol, rt=None, pnl=0.25):
 def test_close_consistency_healthy(db_session):
     """正常配对：finalize 行已回填 pnl + 无 CLOSED 残破 → ok"""
     # 一组正常 rt：组键尾部 fill7，finalize 行 fill_id=...:fill7:...，pnl 已回填
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=-2.5)
-    _add_trade(db_session, "paper:9:fill2:90", "BTC/USDT", rt="rt:9:fill7", pnl=None)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=-2.5)
+    _add_trade(db_session, "paper:9:fill2:90", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=None)
 
     out = rec.close_consistency(WID, db=db_session)
     assert out["ok"] is True and out["counts"] == {"closed_without_rt": 0, "rt_unfilled_pnl": 0}
@@ -131,61 +141,43 @@ def test_close_consistency_breaks(db_session):
         WorkerPosition(
             worker_id=WID,
             position_id="pos1",
-            symbol="ETH/USDT",
+            instrument_id="ETHUSDT.BINANCE",
             position_side="long",
             quantity=0.0,
             entry_price=1.0,
             status="CLOSED",
         )
     )
-    _add_trade(db_session, "paper:9:fill3:88", "ETH/USDT")  # 无 rt 组
+    _add_trade(db_session, "paper:9:fill3:88", "ETHUSDT.BINANCE")  # 无 rt 组
     # break 2：rt 组产出但 finalize 行 realized_pnl 为 NULL（回填断裂）
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=None)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=None)
     db_session.commit()
 
     out = rec.close_consistency(WID, db=db_session)
     assert out["ok"] is False
     assert out["counts"] == {"closed_without_rt": 1, "rt_unfilled_pnl": 1}
-    assert out["symbols"] == ["ETH/USDT"]
+    assert out["instrument_ids"] == ["ETHUSDT.BINANCE"]
     (row,) = _recon_logs(db_session)
     assert row.level == "WARNING" and json.loads(row.message)["kind"] == "close"
 
 
-def test_binance_fetch_funding_fees_symbol_mapping():
-    """BinanceExchange 实现：统一符号去后缀转 market_id、income 字段按 ts/amount/currency 逐笔透出"""
-    from exchange.binance.exchange import BinanceExchange
-
-    class _Ccxt:
-        def fapiPrivate_get_income(self, params):
-            assert params == {"symbol": "BTCUSDT", "incomeType": "FUNDING_FEE", "startTime": 5, "limit": 1000}
-            return [{"time": 10, "income": "0.25", "asset": "USDT"}, {"time": 20, "income": "-0.10", "asset": "USDT"}]
-
-    exch = BinanceExchange.__new__(BinanceExchange)  # 绕开 ccxt.binance(config) 网络配置
-    exch.exchange = _Ccxt()
-    rows = exch.fetch_funding_fees("BTC/USDT:USDT", since_ms=5)
-    assert rows == [
-        {"ts_ms": 10, "symbol": "BTC/USDT:USDT", "amount": 0.25, "currency": "USDT"},
-        {"ts_ms": 20, "symbol": "BTC/USDT:USDT", "amount": -0.10, "currency": "USDT"},
-    ]
-
-
 def test_run_funding_close_reconcile_critical(tmp_path, db_session):
-    """一条龙：funding（spot 跳过后仍保留 close）→ 返回落库摘要列表"""
+    """一条龙：funding + close 各落一条摘要"""
     from types import SimpleNamespace
 
     class _Driver:
         def snapshot(self):
             # 引擎 LocalSnapshot 是属性对象（.positions），非 dict
-            return SimpleNamespace(positions={"BTC/USDT": 0.5}, cash=1.0, fill_ids=[])
+            return SimpleNamespace(positions={"BTCUSDT.BINANCE": 0.5}, cash=1.0, fill_ids=[])
 
-    _add_trade(db_session, "paper:9:fill7:100", "BTC/USDT", rt="rt:9:fill7", pnl=1.2)
+    _add_trade(db_session, "paper:9:fill7:100", "BTCUSDT.BINANCE", rt="rt:9:fill7", pnl=1.2)
     db_session.commit()
 
     out = rec.run_funding_close_reconcile(
         WID,
         _Driver(),
-        _FundingExchange([{"ts_ms": 1, "amount": 0.5, "currency": "USDT"}]),
-        "BTC/USDT:USDT",
+        _FundingAdapter([_income("0.5")]),
+        "BTCUSDT.BINANCE",
         since_ms=0,
         db=db_session,
     )

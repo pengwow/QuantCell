@@ -86,9 +86,9 @@ class Worker(Base):
     # 交易配置 (JSON格式，支持复杂配置)
     # {
     #   "exchange": "binance",
-    #   "symbols_config": {
+    #   "instruments_config": {
     #     "type": "symbols",  # "symbols" | "pool"
-    #     "symbols": ["BTCUSDT", "ETHUSDT"],
+    #     "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
     #     "pool_id": null,
     #     "pool_name": null
     #   },
@@ -195,17 +195,13 @@ class Worker(Base):
         cfg = self.get_trading_config_dict()
         return cfg.get("interval") or cfg.get("timeframe") or "1h"
 
-    def get_symbols(self) -> list:
-        """获取交易标的列表（兼容旧版本）"""
+    def get_instrument_ids(self) -> list[str]:
+        """获取统一合约 ID；自选组需由服务层展开后补全。"""
         trading_config = self.get_trading_config_dict()
-        symbols_config = trading_config.get("symbols_config", {})
-
-        if symbols_config.get("type") == "pool":
-            # 如果是自选组，返回空列表（需要从数据池获取）
+        instruments_config = trading_config.get("instruments_config", {})
+        if instruments_config.get("type") == "pool":
             return []
-        else:
-            # 直接返回货币对列表
-            return symbols_config.get("symbols", [])
+        return instruments_config.get("instrument_ids", [])
 
     def _get_total_profit(self) -> float:
         """列表卡片/详情的总盈亏：聚合 worker_trades 的已实现盈亏。
@@ -268,7 +264,7 @@ class Worker(Base):
     def to_dict(self) -> dict[str, Any]:
         """转换为字典"""
         trading_config = self.get_trading_config_dict()
-        symbols_config = trading_config.get("symbols_config", {})
+        instruments_config = trading_config.get("instruments_config", {})
         strategy_info = self._get_strategy_info()
 
         return {
@@ -280,7 +276,7 @@ class Worker(Base):
             "strategy_info": strategy_info,
             "trading_config": trading_config,
             "exchange": trading_config.get("exchange", "binance"),
-            "symbols": symbols_config.get("symbols", []),
+            "instrument_ids": instruments_config.get("instrument_ids", []),
             "interval": self.get_interval(),
             "market_type": trading_config.get("market_type", "spot"),
             "trading_mode": trading_config.get("trading_mode", "paper"),
@@ -604,7 +600,7 @@ class WorkerTrade(Base):
     # 成交行的唯一标识：paper 链路为 "paper:{worker_id}:{fill_id}:{ts_ns}"，
     # live 链路为交易所原生成交 ID。列名按审计裁决用 fill_id（成交语境禁用 trade_id）
     fill_id = Column(String(100), unique=True, nullable=False)
-    symbol = Column(String(50), nullable=False)
+    instrument_id = Column(String(120), nullable=False)
     side = Column(String(10), nullable=False)  # buy, sell
     # 订单声明值透传（铁律2，非由 side 推导）：live 直取回报 info.positionSide，
     # paper 单向模式固定 both；存量行由 Alembic 40 回填 'both'
@@ -648,9 +644,9 @@ class WorkerTrade(Base):
     __table_args__ = (
         Index("idx_worker_trades_worker_id", "worker_id"),
         Index("idx_worker_trades_fill_id", "fill_id"),
-        Index("idx_worker_trades_symbol", "symbol"),
+        Index("idx_worker_trades_instrument_id", "instrument_id"),
         Index("idx_worker_trades_created_at", "created_at"),
-        Index("idx_worker_trades_worker_symbol", "worker_id", "symbol"),
+        Index("idx_worker_trades_worker_instrument", "worker_id", "instrument_id"),
         Index("idx_worker_trades_round_trip", "round_trip_id"),
         Index("idx_worker_trades_client_order_id", "client_order_id"),
     )
@@ -660,7 +656,7 @@ class WorkerTrade(Base):
             "id": self.id,
             "worker_id": self.worker_id,
             "fill_id": self.fill_id,
-            "symbol": self.symbol,
+            "instrument_id": self.instrument_id,
             "side": self.side,
             # 声明值透传（铁律2）：与 side 独立，不从 side 推导
             "position_side": self.position_side,
@@ -694,7 +690,7 @@ class WorkerOrder(Base):
     venue_order_id = Column(String(100), nullable=True)  # 交易所订单ID
 
     # 订单基本信息
-    symbol = Column(String(50), nullable=False)
+    instrument_id = Column(String(120), nullable=False)
     side = Column(String(10), nullable=False)  # buy/sell（canonical 小写，入库前经 vocab.normalize_side 归一）
     # 订单声明值透传（铁律2，非由 side 推导）：live 直取回报 info.positionSide，
     # paper 单向模式固定 both；存量行由 Alembic 40 回填 'both'
@@ -737,7 +733,7 @@ class WorkerOrder(Base):
             "worker_id": self.worker_id,
             "client_order_id": self.client_order_id,
             "venue_order_id": self.venue_order_id,
-            "symbol": self.symbol,
+            "instrument_id": self.instrument_id,
             "side": self.side,
             # 声明值透传（铁律2）：与 side 独立，不从 side 推导
             "position_side": self.position_side,
@@ -766,7 +762,7 @@ class WorkerPosition(Base):
 
     # 持仓标识
     position_id = Column(String(100), unique=True, nullable=False)  # 策略引擎 PositionId
-    symbol = Column(String(50), nullable=False)
+    instrument_id = Column(String(120), nullable=False)
 
     # 持仓方向和数量
     # 声明值语义的持仓方向：canonical 小写；列名由 side 改名（旧注释写 LONG/SHORT
@@ -803,7 +799,7 @@ class WorkerPosition(Base):
     __table_args__ = (
         Index("idx_worker_positions_worker_id", "worker_id"),
         Index("idx_worker_positions_position_id", "position_id"),
-        Index("idx_worker_positions_symbol", "symbol"),
+        Index("idx_worker_positions_instrument_id", "instrument_id"),
         Index("idx_worker_positions_status", "status"),
     )
 
@@ -812,7 +808,7 @@ class WorkerPosition(Base):
             "id": self.id,
             "worker_id": self.worker_id,
             "position_id": self.position_id,
-            "symbol": self.symbol,
+            "instrument_id": self.instrument_id,
             "position_side": self.position_side,
             # deprecated 响应别名：老前端消费方分批切换，与 position_side 恒同值。
             # 不再防御性 lower：写入端归一（vocab）+ 存量归一（迁移 UPDATE）已保证 canonical
@@ -855,7 +851,7 @@ class WorkerFillEvidence(Base):
     client_order_id = Column(String(100), nullable=False, index=True)
     venue_order_id = Column(String(100), nullable=True)
     venue_trade_id = Column(String(64), nullable=False, unique=True)
-    symbol = Column(String(50), nullable=False)
+    instrument_id = Column(String(120), nullable=False)
     side = Column(String(10), nullable=False)  # buy/sell（canonical 小写，create_trade_if_not_exists 归一后透传）
     quantity = Column(
         PriceAsFloat(), nullable=False

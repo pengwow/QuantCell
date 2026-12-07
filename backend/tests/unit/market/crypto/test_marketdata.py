@@ -6,8 +6,8 @@ import pandas as pd
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from marketdata import service
-from marketdata.routes import router
+from market.crypto import service
+from market.crypto.routes import router
 
 
 def _client() -> TestClient:

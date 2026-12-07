@@ -8,7 +8,7 @@
 import queue as queue_mod
 from types import SimpleNamespace
 
-from worker.ws_fill_events import _norm_symbol, broadcast_strategy_fill
+from worker.ws_fill_events import broadcast_strategy_fill
 
 
 class _FakeQueue:
@@ -26,8 +26,8 @@ class _FakeQueue:
 
 def test_broadcast_envelope(monkeypatch):
     """信封结构：type/topic 固定 strategy.fill，id 为 fill_<uuid12>，
-    data 含 worker_id/strategy_id/symbol/side/price/quantity/ts，
-    symbol 归一为无分隔大写、side 小写对齐 ccxt 口径。"""
+    data 含 worker_id/strategy_id/instrument_id/side/price/quantity/ts，
+    instrument_id 原样使用完整合约身份，side 小写对齐 ccxt 口径。"""
     import websocket.manager as ws_manager
 
     q = _FakeQueue()
@@ -35,7 +35,7 @@ def test_broadcast_envelope(monkeypatch):
     broadcast_strategy_fill(
         worker_id="7",
         strategy_id="12",
-        symbol="BTC/USDT:USDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         side="Buy",
         price=65000.5,
         quantity=0.01,
@@ -50,7 +50,7 @@ def test_broadcast_envelope(monkeypatch):
     data = msg["data"]
     assert data["worker_id"] == "7"
     assert data["strategy_id"] == "12"
-    assert data["symbol"] == "BTCUSDT"
+    assert data["instrument_id"] == "BTCUSDT-PERP.BINANCE"
     assert data["side"] == "buy"
     assert data["price"] == 65000.5
     assert data["quantity"] == 0.01
@@ -67,7 +67,7 @@ def test_broadcast_survives_queue_full(monkeypatch):
     broadcast_strategy_fill(
         worker_id="7",
         strategy_id="",
-        symbol="BTC/USDT",
+        instrument_id="BTCUSDT.BINANCE",
         side="buy",
         price=1.0,
         quantity=1.0,
@@ -84,7 +84,7 @@ def test_broadcast_without_queue_is_silent(monkeypatch):
     broadcast_strategy_fill(
         worker_id="7",
         strategy_id="",
-        symbol="BTC/USDT",
+        instrument_id="BTCUSDT.BINANCE",
         side="buy",
         price=1.0,
         quantity=1.0,
@@ -97,20 +97,12 @@ def test_broadcast_without_queue_is_silent(monkeypatch):
     broadcast_strategy_fill(
         worker_id="7",
         strategy_id="",
-        symbol="BTC/USDT",
+        instrument_id="BTCUSDT.BINANCE",
         side="buy",
         price=1.0,
         quantity=1.0,
         ts=0,
     )
-
-
-def test_norm_symbol_variants():
-    """符号归一覆盖三种现场口径：DB 口径 / ccxt 永续后缀 / 中划线。"""
-    assert _norm_symbol("BTC/USDT") == "BTCUSDT"
-    assert _norm_symbol("BTC/USDT:USDT") == "BTCUSDT"
-    assert _norm_symbol("eth-usdt") == "ETHUSDT"
-    assert _norm_symbol("") == ""
 
 
 def test_live_trade_sync_importable():

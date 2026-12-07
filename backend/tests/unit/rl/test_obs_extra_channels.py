@@ -302,7 +302,7 @@ def test_run_backtest_passes_extra_channels(monkeypatch, tmp_path):
         )(),
     )
 
-    svc.run_backtest(str(model_path), "BTCUSDT")
+    svc.run_backtest(str(model_path), "BTCUSDT.BINANCE")
     assert captured["obs_extra_channels"] == ["spread"]
 
 
@@ -422,7 +422,7 @@ def test_run_backtest_loads_same_data_type_as_training(monkeypatch, tmp_path):
         )(),
     )
 
-    svc.run_backtest(str(model_path), "BTCUSDT", interval="5m", candle_type="future")
+    svc.run_backtest(str(model_path), "BTCUSDT-PERP.BINANCE", interval="5m", candle_type="future")
     assert calls == {"symbol": "BTCUSDT", "data_type": "bookTicker", "market": "um"}
 
 

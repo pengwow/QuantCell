@@ -32,7 +32,7 @@ def test_baseline_runs_and_writes_reports(tmp_path: Path, trending_kline: pd.Dat
     """跑基线回测,产出 json + md。"""
     svc = BaselineBacktestService(
         strategy_name="momentum",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -41,7 +41,7 @@ def test_baseline_runs_and_writes_reports(tmp_path: Path, trending_kline: pd.Dat
     report = svc.run()
 
     assert report.template == "momentum"
-    assert report.symbol == "BTCUSDT"
+    assert report.instrument_id == "BTCUSDT.BINANCE"
     # json + md 存在
     json_files = list(tmp_path.glob("*.json"))
     md_files = list(tmp_path.glob("*.md"))
@@ -59,7 +59,7 @@ def test_baseline_dual_ma_runs(tmp_path: Path, trending_kline: pd.DataFrame) -> 
     """dual_ma 跑通。"""
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,
@@ -74,7 +74,7 @@ def test_baseline_empty_data_raises(tmp_path: Path) -> None:
     """K 线为空 → ValueError。"""
     svc = BaselineBacktestService(
         strategy_name="dual_ma",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-10",
         output_dir=tmp_path,

@@ -47,8 +47,11 @@ def _get_engine_service(data_provider):
 @app.command()
 def run(
     strategy: Annotated[str, Option("--strategy", "-s", help="策略名称或路径")],
+    instrument_ids: Annotated[
+        str,
+        Option("--instrument-ids", "--instruments", help="完整统一标的 ID 列表，逗号分隔，如 BTCUSDT-PERP.BINANCE"),
+    ],
     params: Annotated[str, Option("--params", "-p", help="策略参数JSON字符串")] = "{}",
-    symbols: Annotated[str, Option("--symbols", "--sym", help="交易对列表，逗号分隔")] = "BTCUSDT",
     timeframes: Annotated[str, Option("--timeframes", "--tf", help="时间周期列表，逗号分隔")] = "1h",
     initial_capital: Annotated[float, Option("--initial-capital", "--cash", help="初始资金")] = 10000,
     commission: Annotated[float, Option("--commission", "-c", help="手续费率")] = 0.001,
@@ -86,16 +89,16 @@ def run(
 
     示例:
       # 基本回测
-      uv run python -m cli.backtest run --strategy sma_crossover --symbols BTCUSDT --timeframes 1h
+      uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT.BINANCE --timeframes 1h
 
       # 自定义初始资金
       uv run python -m cli.backtest run --strategy sma_crossover --initial-capital 100000
 
       # 多品种回测
-      uv run python -m cli.backtest run --strategy sma_crossover --symbols BTCUSDT,ETHUSDT --timeframes 1h
+      uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT.BINANCE,ETHUSDT.BINANCE --timeframes 1h
 
       # 永续合约回测（含资金费率结算）
-      uv run python -m cli.backtest run --strategy sma_crossover --symbols BTCUSDT --trading-mode futures
+      uv run python -m cli.backtest run --strategy sma_crossover --instrument-ids BTCUSDT-PERP.BINANCE --trading-mode futures
     """
     console = Console()
 
@@ -107,12 +110,15 @@ def run(
 
         # 解析参数
         strategy_params = json.loads(params)
-        symbols_list = [s.strip() for s in symbols.split(",")]
+        from instrument_ids import validate_instrument_ids_for_trading_mode
+
+        instrument_id_list = [s.strip() for s in instrument_ids.split(",") if s.strip()]
+        validate_instrument_ids_for_trading_mode(instrument_id_list, trading_mode)
         timeframes_list = [t.strip() for t in timeframes.split(",")]
 
         console.print("\n[bold blue]🚀 开始执行回测[/bold blue]")
         console.print(f"   策略: {strategy}")
-        console.print(f"   品种: {', '.join(symbols_list)}")
+        console.print(f"   标的: {', '.join(instrument_id_list)}")
         console.print(f"   周期: {', '.join(timeframes_list)}")
         console.print(f"   模式: {'永续合约' if trading_mode == 'futures' else '现货'}")
         console.print("   引擎: 事件驱动 (axon-quant)")
@@ -130,7 +136,7 @@ def run(
         results = service.run_backtest(
             strategy_name=strategy,
             strategy_params=strategy_params,
-            symbols=symbols_list,
+            instrument_ids=instrument_id_list,
             timeframes=timeframes_list,
             engine_config={
                 "initial_capital": initial_capital,
@@ -270,8 +276,8 @@ def show(
                 table.add_row(
                     str(r.get("id", "-")),
                     r.get("strategy_name", "-"),
-                    # symbols 现为数组，CLI 表格 join 展示
-                    ", ".join(r.get("symbols") or []) or "-",
+                    # instrument_ids 为完整统一 ID 数组
+                    ", ".join(r.get("instrument_ids") or []) or "-",
                     r.get("created_at", "-")[:19],
                     f"[{status_style}]{r.get('status', '-')}[/{status_style}]",
                 )
@@ -375,8 +381,11 @@ def _generate_chart(results: dict, console: Console) -> str | None:
     trade_records = results.get("trade_records") or trade_records
     meta = results.get("_meta", {})
     strategy_name = meta.get("strategy", "Strategy")
-    symbols = meta.get("symbols", ["BTCUSDT"])
-    symbol = symbols[0] if isinstance(symbols, list) else symbols
+    raw_instrument_ids = meta.get("instrument_ids")
+    if not raw_instrument_ids:
+        console.print("[red]结果元数据缺少 instrument_ids，无法确定图表标的；请先显式迁移历史结果。[/red]")
+        return None
+    instrument_id = raw_instrument_ids[0] if isinstance(raw_instrument_ids, list) else raw_instrument_ids
 
     if not equity_curve:
         console.print("[yellow]⚠️ 无权益曲线数据，跳过图表生成[/yellow]")
@@ -421,7 +430,7 @@ def _generate_chart(results: dict, console: Console) -> str | None:
     # 创建图表
     fig, axes = plt.subplots(4, 1, figsize=(14, 16), gridspec_kw={"height_ratios": [3, 1.5, 1, 1]})
     fig.suptitle(
-        f"{symbol} PPO Backtest\n"
+        f"{instrument_id} PPO Backtest\n"
         f"PnL: {'+' if total_pnl >= 0 else ''}{total_pnl:,.0f} ({pnl_pct:+.1f}%) | "
         f"Sharpe: {sharpe:.2f} | MaxDD: {abs(max_dd):.2f}%",
         fontsize=14,
@@ -530,7 +539,8 @@ def _generate_chart(results: dict, console: Console) -> str | None:
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     safe_name = "".join(c for c in strategy_name if c.isalnum() or c in ["_", "-"])[:20]
-    chart_path = str(chart_dir / f"{timestamp}_{safe_name}_{symbol}_chart.png")
+    safe_instrument = "".join(c for c in str(instrument_id) if c.isalnum() or c in {"_", "-"})
+    chart_path = str(chart_dir / f"{timestamp}_{safe_name}_{safe_instrument}_chart.png")
 
     plt.savefig(chart_path, dpi=150, bbox_inches="tight")
     plt.close()
@@ -561,22 +571,22 @@ def _output_results(results: dict, output_format: str, output_file: str | None, 
         # 生成带时间戳的文件名
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        # 从结果中提取策略名称和交易对作为文件名的一部分
+        # 从结果中提取策略名称和完整标的 ID 作为文件名的一部分
         strategy_name = "unknown"
-        symbols = "unknown"
+        instruments = "unknown"
 
         if isinstance(results, dict):
             strategy_name = results.get("_meta", {}).get("strategy", "unknown")
-            symbols = results.get("_meta", {}).get("symbols", ["unknown"])
-            if isinstance(symbols, list):
-                symbols = "_".join(symbols[:3])
-            elif isinstance(symbols, str):
-                symbols = symbols.replace(",", "_")[:20]
+            instruments = results.get("_meta", {}).get("instrument_ids", ["unknown"])
+            if isinstance(instruments, list):
+                instruments = "_".join(instruments[:3])
+            elif isinstance(instruments, str):
+                instruments = instruments.replace(",", "_")
 
         safe_strategy = "".join(c for c in str(strategy_name) if c.isalnum() or c in ["_", "-"])[:30]
-        safe_symbols = "".join(c for c in str(symbols) if c.isalnum() or c in ["_", "-"])[:20]
+        safe_instruments = "".join(c for c in str(instruments) if c.isalnum() or c in {"_", "-"})[:80]
 
-        output_file = str(default_output_dir / f"{timestamp}_{safe_strategy}_{safe_symbols}.json")
+        output_file = str(default_output_dir / f"{timestamp}_{safe_strategy}_{safe_instruments}.json")
 
         logger.info(f"[回测结果] 自动保存到: {output_file}")
 

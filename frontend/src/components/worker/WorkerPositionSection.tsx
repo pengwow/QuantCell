@@ -72,11 +72,11 @@ const WorkerPositionSection: React.FC<WorkerPositionSectionProps> = ({ workerId,
   // 表格列：按量化行业标准排序（§6.5：标识 mono、方向涨跌色、时间弱色；类别值不上色）
   const columns: TableColumnsType<Position> = [
     {
-      title: t('symbol'),
-      dataIndex: 'symbol',
-      key: 'symbol',
-      width: 120,
-      render: (symbol: string) => <span className="qc-mono">{symbol}</span>,
+      title: t('instrument_id'),
+      dataIndex: 'instrument_id',
+      key: 'instrument_id',
+      width: 200,
+      render: (instrumentId: string) => <span className="qc-mono">{instrumentId}</span>,
     },
     {
       title: t('direction'),
@@ -248,7 +248,7 @@ const WorkerPositionSection: React.FC<WorkerPositionSectionProps> = ({ workerId,
           <DataTable
             columns={columns}
             dataSource={positions}
-            rowKey={(record) => `${record.symbol}-${record.position_side}`}
+            rowKey={(record) => `${record.instrument_id}-${record.position_side}`}
             rowClassName={rowClassName}
             pagination={false}
           />

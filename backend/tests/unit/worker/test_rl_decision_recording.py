@@ -42,7 +42,9 @@ def _read_lines(path):
 
 def test_records_each_predict_with_cascade_schema():
     path = worker_replay_path(7)
-    recorded = wrap_rl_predict(_sequence([0.8, 0.2, 0.2]), path=path, model_id="ppo-1", symbol="BTCUSDT")
+    recorded = wrap_rl_predict(
+        _sequence([0.8, 0.2, 0.2]), path=path, model_id="ppo-1", instrument_id="BTCUSDT-PERP.BINANCE"
+    )
 
     assert recorded([0.1, 0.2]) == 0.8
     assert recorded([0.2, 0.3]) == 0.2
@@ -55,13 +57,13 @@ def test_records_each_predict_with_cascade_schema():
     assert all(line["_decider"] == "RL:ppo-1" for line in lines)
     assert all(line["decision"]["source"] == "rl" for line in lines)
     assert all(line["decision"]["model_id"] == "ppo-1" for line in lines)
-    assert all(line["state"]["symbol"] == "BTCUSDT" for line in lines)
+    assert all(line["state"]["instrument_id"] == "BTCUSDT-PERP.BINANCE" for line in lines)
     assert lines[0]["state"]["obs"] == [0.1, 0.2]
 
 
 def test_rl_record_uses_same_keys_as_cascade_record(replay_dir):
     rl_path = worker_replay_path(11)
-    recorded = wrap_rl_predict(lambda obs: 0.5, path=rl_path, model_id="m", symbol="BTCUSDT")
+    recorded = wrap_rl_predict(lambda obs: 0.5, path=rl_path, model_id="m", instrument_id="BTCUSDT-PERP.BINANCE")
     recorded([1.0])
 
     class _EchoLayer:
@@ -82,7 +84,7 @@ def test_rl_record_uses_same_keys_as_cascade_record(replay_dir):
 
 def test_rl_record_is_locatable_by_seq_and_fingerprint():
     path = worker_replay_path(12)
-    recorded = wrap_rl_predict(lambda obs: 0.5, path=path, model_id="m", symbol="BTCUSDT")
+    recorded = wrap_rl_predict(lambda obs: 0.5, path=path, model_id="m", instrument_id="BTCUSDT-PERP.BINANCE")
     recorded([1.0])
 
     line = _read_lines(path)[0]

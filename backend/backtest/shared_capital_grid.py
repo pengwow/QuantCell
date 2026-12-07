@@ -13,17 +13,17 @@ from __future__ import annotations
 from typing import Any
 
 
-def build_shared_grid(bars_by_symbol: dict[str, list[dict[str, Any]]]) -> list[int]:
+def build_shared_grid(bars_by_instrument_id: dict[str, list[dict[str, Any]]]) -> list[int]:
     """取各品种 bar 纳秒时间戳的并集（升序），作为共享时钟的网格。
 
     Args:
-        bars_by_symbol: 各品种的 Rust bar dict 列表（键为 "timestamp" 纳秒整数）
+        bars_by_instrument_id: 以完整 instrument_id 为键的 Rust bar dict 列表
 
     Returns:
         升序纳秒时间戳列表；全部品种为空时返回空列表
     """
     ts_set: set[int] = set()
-    for bars in bars_by_symbol.values():
+    for bars in bars_by_instrument_id.values():
         for bar in bars:
             ts_set.add(int(bar["timestamp"]))
     return sorted(ts_set)

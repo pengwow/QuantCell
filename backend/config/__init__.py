@@ -128,3 +128,13 @@ def is_auth_check_disabled() -> bool:
     if os.environ.get("APP_ENV", "").lower() in ("production", "prod"):
         return False
     return not config_manager.get("security.auth_enabled", True)
+
+
+def is_register_disabled() -> bool:
+    """读取 [security].allow_register 判断是否关闭匿名自助注册
+
+    配套 core/auth_middleware.py 的白名单：register 默认匿名开放
+    （保持历史行为兼容），web 公网部署需要收权时在 config.toml 配
+    allow_register=false 即可，无需改代码。每次实时读取，可热更新。
+    """
+    return not config_manager.get("security.allow_register", True)

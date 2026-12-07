@@ -5,6 +5,7 @@
 - 组件：`frontend/src/pages/agent/Agent.tsx`（左聊天 `components/ChatPanel.tsx`，右栏两卡 `components/FirstScreenCards.tsx`）
 - **路由形态**：`DynamicRouter.tsx` 里 agent 只有一条路由 `/agent`，**没有子路由**。右栏已按 demo 收敛为「迭代足迹 + 记忆自迭代」两卡（原 8 页签工作台整体删除），URL 只剩 `?worker=<id>` 持久化选中的 Worker；旧的 `?tab=` 参数不再消费，带进来也不报错、直接忽略
 - 能力开关：`GET /api/v1/capabilities` 中 `agent_gateway` 必须为 true，否则整页渲染 403 文案`功能未开启`（这是部署配置，不是页面缺陷）
+- 工具管理入口：会话卡头「工具参数设置」图标钮打开抽屉（`components/ToolListDrawerWithConfig.tsx`），抽屉内「工具管理」页签为 `components/ToolManagePanel.tsx`（spec: unify-agent-tool-integration Task 10）；后端契约端点 `GET/POST /api/v1/agent/tools/registry`、`/tools/metrics`、`/tools/cli-commands`、`/approvals`
 - 种子：无需求；没有 Worker 时右栏全部落到空态/占位，页面骨架仍应完好。真实让 AI 跑任务会烧 LLM 配额，标"按需"
 
 ## 验证项
@@ -25,20 +26,27 @@
 | AG23 | 迭代足迹卡柱数 = 真实迭代数 | 无数据（新会话/仅历史恢复）时卡体为弱色空态提示，**不画占位柱**；发一条消息跑完 ReAct（按需，耗 LLM 配额）后出现对应柱：柱数 = 当前会话带轮次的 AI 回复数（SSE `iteration_start`/`complete` 聚合，与气泡「迭代 X/Y」徽标同源），不足 12 不补齐、不循环；均值 chip 只按画出的柱计算；熔断虚线取 SSE 真实上限（40）并置于轨顶，上限不可证时不画线 | L2（空态 L1；柱数须真实 LLM 回合，按需） |
 | AG24 | Dream 卡字段全部来自 self-loop 接口 | `GET /api/v1/agent/memory` 返回值渲染：chip 与 `QUANTCELL_AGENT_DREAM` 实际值一致（`QUANTCELL_AGENT_DREAM = 1/0` mono 形制）、MEMORY.md 只读体、`已整合 x/y` 进度条（x=dream_cursor，y=history_entries）、`待处理`（>0 才显示）、`上次运行` 三态如实；读取失败显示弱色提示 + 右上刷新钮，不显示假数据 | L2 |
 | AG26 | Dream 卡「下次运行」行（`next_run_at` 非空才有） | 同时读 `GET /api/v1/agent/loop-status` 里 `agent_dream` 的 `next_run_at`（后端直接取真实挂载的 APScheduler `job.next_run_time`，非解析 cron）：非空时 `上次运行` 下方出现一行「下次运行 `MM-DD HH:mm` · N 小时后」（相对量按分钟/小时/天取最小可读档位）；mount 时刻已过则显示「即将运行」而不是负值；`next_run_at` 为 `null`（job 未挂载，即 `QUANTCELL_AGENT_DREAM` 总闸未开）时**整行不渲染**，不得显示 04:00 之类推算值。`curl /api/v1/agent/loop-status` 可核实：总闸关闭时 `next_run_at: null` | L2 |
-| AG25 | 页头真值 + 两个跳转钮 | 页头轻量行（非 PageContainer）：标题`智能体工作台` + mono 副标`会话 #<id> · ReAct 单轮上限 40 次迭代 · SSE 实时`（会话 id 为真实 session key，「40」为项目常量 backend/agent/core/loop.py `max_iterations` 默认值）；右侧两枚 30px 钮：`策略智能体 →` 跳 `/strategy-worker`、`← 返回首页` 跳 `/home`；既有顶栏（会话/Worker 控件）不受影响 | L1 |
+| AG25 | 页头真值 + 跳转钮 | 页头轻量行（非 PageContainer）：标题`智能体工作台` + mono 副标`会话 #<id> · ReAct 单轮上限 40 次迭代 · SSE 实时`（会话 id 为真实 session key，「40」为项目常量 backend/agent/core/loop.py `max_iterations` 默认值）；右侧一枚 30px 钮：`策略任务 →` 跳 `/strategy-worker`（2026-12-04 起「← 返回首页」钮已删——一级页不放返回钮，左侧导航已有首页入口，见 strategy-worker.md 2026-11-25 裁定）；既有顶栏（会话/Worker 控件）不受影响 | L1 |
 | AG27 | 观察工具节点耗时 chip | 真实跑一次带工具调用的 ReAct 后（按需，耗 LLM 配额），每个工具节点右侧出现「耗时 x.xxs」chip，数值来自 SSE `tool_result.data.elapsed`（秒）；同轮多个工具各自独立、不共享同一数值；历史消息（无 `elapsed`）不显示该 chip，也不显示 `0s` | L2（按需） |
 | AG28 | 每日复盘消息结构化渲染 | 每日复盘消息（03:35 job 写入 default 会话）在聊天流里带出处 chip「定时任务 · 每日复盘」，并按 `meta.report.sections` 渲染 概览 / 活跃 Worker / 持仓异常 / 风控建议 / 模型与 OOS 小节；空节整节省略；刷新页面后从 history 恢复时同样识别（`meta` 原样回传） | L2 |
 | AG30 | 观察会话区外框与卡头 | 左侧聊天区是 demo 同款「会话卡」：1px 边 + 10px 圆角，卡头左侧「会话 · <会话名>」13px/650 + 绿点「实时」chip，右侧依次为 Worker 选择器、会话历史图标钮、工具参数图标钮、「清空会话」文字 mini 钮（无折叠钮——右栏恒显示）；消息区只在卡内滚动（滚到底时页头/卡头不动、`window.scrollY` 保持 0），输入区固定在卡片底部不被裁出视口 | L1 |
 | AG31 | 长会话滚到底后看整体 | `.ai-agent-layout` 高度吃满 `qc-main`：卡片底边贴在视口内（1440×900 下无纵向溢出、无窗口滚动条），换 1280×720 也不出现输入区被切；明暗两主题下卡片底/边、卡头分隔线、实时 chip 都随 token 切换 | L1 |
-| AG32 | 看页头右上动作钮 | 与 demo `page-head` 一致的两个 30px 文字钮：`策略智能体 →`（→ `/strategy-worker`）与 `← 返回首页`（→ `/home`），箭头是文案的一部分、**不叠加图标钮**（不得出现双箭头）；两钮同高 30px、同底边对齐，间距 8px | L1 |
+| AG32 | 看页头右上动作钮 | 与 demo `page-head` 一致的 30px 文字钮：`策略任务 →`（→ `/strategy-worker`），箭头是文案的一部分、**不叠加图标钮**（不得出现双箭头）；钮高 30px（2026-12-04 起「← 返回首页」钮已删，见 AG25） | L1 |
 | AG33 | 缩小窗口到 ~700/880px 与 1280×720 | 页面在 ≤1080px 退化为单列（demo `.agent-grid` 同口径）：会话卡整宽 560px 定高、右栏两卡堆到下方、整块工作台纵向滚动；任意宽度下会话卡卡头都是单行 44px（不换行）且 `scrollWidth == clientWidth`，Worker 选择器不压住「会话 · xxx」与「实时」chip，标题单行省略 | L1 |
 | AG35 | 页面底色与双栏对齐（亮/暗各跑一遍） | `.ai-agent-layout` 计算样式 `background-color` = `--qc-canvas`（亮 `#f2f3f5` / 暗 `#0b0c0e`），与首页等其他页面同底色，右栏空白处不是白面；1440×900 下页头左右内距 2px、双栏顶边同为页头下 12px，右栏宽 372px（demo `.agent-grid`），右栏两卡底边与左会话卡底边重合；两卡都有 `--qc-shadow-card` 阴影 | L1 |
-| AG34 | 展开 Worker 下拉，依次选名字最短/最长的 Worker | 卡头高度恒为 44px（换 Worker 不换行）；选中值单行省略（`title` 带全名），下拉选项单行省略、行高 32px；弹层宽度 220–320px 且整块落在会话卡内（不越过卡右缘盖到右栏） | L1 |
+| AG34 | 展开 Worker 下拉，依次选名字最短/最长的 Worker | 卡头高度恒为 44px（换 Worker 不换行）；**选择器视口定宽**（2026-12-03 三次调整，`.wb-worker-select` 终版 `flex: 0 0 auto` + `width: min(320px, 42vw)` + `min-width: 132px`，Select 在容器内 width:100%——**勿用 flex-basis 定宽**：父容器空间紧张时收缩分配受内容尺寸影响，实测同屏宽 320px 跳变回 216px，width 是定值、basis 只是期望值）——同一屏宽下选择器长度恒定，**不随选中 worker 名字长短伸缩**（长短名切换宽度逐位相等），长名单行省略（`title` 带全名）；窄视口 42vw 让宽度随屏宽平滑收缩（约 762px 以下开始主导），压缩让位次序固定：标题先省略 → 选择器让宽 → 状态 chip/按钮永不换行；下拉选项单行省略、行高 32px，**选项右侧带状态 chip**（2026-12-03 起 optionRender：与页头选中 worker 的状态徽标同一套 `qc-chip` 档位与 pdot 脉冲点，如运行=ok 绿 / 已停止=quiet 灰 / 错误=down 红 / 暂停·中断=warn 橙，打开下拉即可辨识各 worker 状态，选中值仍为纯文本不与页头 chip 重复，长名选项 label 先省略、chip 不被挤压）；弹层宽度 220–320px 且整块落在会话卡内（不越过卡右缘盖到右栏） | L1 |
 | AG36 | 意图面板点「转回测验证」类跳转（回复含策略名的场景） | 跳 `/backtest/config` 后策略下拉已预填该策略（`location.state.strategy.name` → 接收端按 name 取完整策略对象，成功 toast 含该策略名）；回复不含策略名或非回测类跳转不带 state，行为同旧，无 console error | L2 |
+| AG37 | 打开「工具参数设置」抽屉，切到「工具管理」页签 | `GET /api/v1/agent/tools/registry` 与 `GET /api/v1/agent/tools` 均 200；动态工具表与内置工具只读列表分别渲染，每行带状态徽标（draft/active/disabled/deprecated/archived，qc-chip 形制）+ 风险徽标（read 绿 / write 橙 / dangerous 红）+ 版本；无动态工具时列表为空态不是故障 | L1 |
+| AG38 | 工具管理页签点「新建」，adapter 选 cli | 命令下拉来自 `GET /api/v1/agent/tools/cli-commands`（反射 typer 命令清单）；选中命令后参数 Schema 预览渲染反射出的 JSON Schema（type=object、properties 与 typer 声明一致）；保存后工具以 draft 出现在列表（`POST /api/v1/agent/tools/registry` 201） | L2（写操作，结束后可删除该记录） |
+| AG39 | 对 draft 工具依次做激活 → 禁用 → 再激活 → 回滚 | 状态流转走 `POST /api/v1/agent/tools/registry/{id}/status`，徽标实时反映新状态；激活后工具即时出现在内置/会话工具列表（registry 合并 DB active manifest，无需重启）；非法流转（如 archived→active）返回 4xx 且列表状态不变；`POST {id}/rollback` 恢复上一激活快照（manifest 内容回到激活时点） | L2 |
+| AG40 | 工具管理页签选中一个动态工具看指标区 | 指标来自 `GET /api/v1/agent/tools/metrics?tool_name=<name>&days=7`：汇总行显示总调用量与加权成功率，下表按日列出调用量/成功率/P50/P95/blocked；无审计数据时空态提示，不显示编造的 0 值 | L2 |
+| AG41 | dangerous 人工确认回路（含前端审批卡） | LLM 触发 dangerous 工具时 SSE 推送 `approval_required`，当前 AI 消息上渲染红色审批卡（工具名+参数摘要+确认/拒绝按钮）；点「确认」→ `POST /api/v1/agent/approvals/{id}` 后 registry 放行执行一次（审计 status=approved_executed，token 一次性），卡片变「已确认执行」徽标且不可再点；「拒绝」回注「用户拒绝了该操作」；超时（默认 120s）卡片落「已超时」且会话可继续；`GET /api/v1/agent/approvals?session=<sid>` 可查 pending 列表；CLI 无 SSE 通道时 dangerous 工具直接退回 `错误[blocked_approval]:` 拦截文案 | L2 |
+| AG42 | 跑 `quantcell agent tool list --format json` / `quantcell agent tool list` | JSON 每项含 `name/description/version/category/risk_level` 五字段；text 模式每行形如 `get_klines [read/general v1.0.0] - 描述`；`quantcell agent action <子命令>` 已真实进程内执行 registry（spec Task 11）：成功输出 `{"success": true, ...}` JSON，未注册工具（如 fetch_market）输出 `错误[not_found]:` 并 exit 1，dangerous 工具 exit 1 拦截，无假成功 | L1（CLI） |
 
 > 原 8 页签工作台的验收项（旧 AG4–AG10、AG13：决策流/持仓订单/绩效/模型/日志/审计/事件/训练）随页签一起删除，防回归断言见 AG22。
 
 ## 历史雷区
+- **未迁移的本地库跑工具会打审计落库 warning**（2026-12-04 记录）：`agent_tool_audit` 已加 version/worker_id/session_id/error_code 列（spec Task 1），本地 sqlite 未跑迁移时每次工具执行日志出现 `工具审计落库失败: ... no column named version`。registry 侧是防御性 warning、不影响工具返回与 CLI 退出码，处理方式是把库迁移到位，别去改工具层代码
 - **工作区曾落临时目录（已根治）**：agent 会话/工作区文件此前写进 PyInstaller 临时解压目录，升级/重启即丢。现已统一落 `QUANTCELL_DATA_DIR/data/agent_workspace`
 - **无子路由**：不要构造 `/agent/xxx` 之类的地址找子页——React Router 里只有 `/agent`。右栏页签已于 2026-11 整体删除，`?tab=` 不再有任何效果，别按旧地址找入口
 - **URL 与 store 双向同步有回写竞态**（已修）：挂载首拍同时执行 URL→store 与 store→URL，曾把 URL 里的 tab/worker 打回默认值。断言 AG3 要等同步稳定（条件轮询 URL），不要在 `domcontentloaded` 瞬间取值

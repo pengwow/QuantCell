@@ -63,16 +63,17 @@ def test_fill_audit_timestamp_uses_sim_clock() -> None:
         .with_auto_rebalance(threshold=_AUTO_REBALANCE_THRESHOLD)
     )
     instrument = spot_instrument("BTC", "USDT")
+    instrument_id = "BTCUSDT.BINANCE"
 
-    # 复刻 BacktestLoop 步进协议:set_clock → begin_bar → set_target_position
+    # 复刻 BacktestLoop 步进协议:set_clock → begin_bar_for_id → set_target_position_for_id
     # → rebalance_to_target → drain pending_events
     for i, price in enumerate((100.0, 101.0, 102.0)):
         engine.set_clock(ts[i])
-        engine.begin_bar(price=price, instrument=instrument)
+        engine.begin_bar_for_id(instrument_id, price, instrument)
         if i == 1:
-            engine.set_target_position(instrument, 10.0)  # bar2 买入开仓
+            engine.set_target_position_for_id(instrument_id, instrument, 10.0)  # bar2 买入开仓
         if i == 2:
-            engine.set_target_position(instrument, 0.0)  # bar3 平仓
+            engine.set_target_position_for_id(instrument_id, instrument, 0.0)  # bar3 平仓
         engine.rebalance_to_target()
         while engine.pending_events > 0:
             engine.step()

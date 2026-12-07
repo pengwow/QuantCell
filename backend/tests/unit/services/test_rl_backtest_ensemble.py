@@ -62,7 +62,7 @@ class FakeKernel:
             "stats": stats,
         }
 
-    def run(self, bars_by_symbol):
+    def run(self, bars_by_instrument_id):
         return FakeResult()
 
 
@@ -104,7 +104,7 @@ def test_kernel_backtest_uses_ensemble_spec():
     from services.rl_service import RLService
 
     FakeKernel.added = {}
-    metrics = RLService().run_backtest("", "BTC/USDT:USDT", engine="kernel", ensemble_id="ens_bt")
+    metrics = RLService().run_backtest("", "BTCUSDT.BINANCE", engine="kernel", ensemble_id="ens_bt")
     assert FakeKernel.added["model_id"] == "ens_bt"
     # 内核收到的 features 就是 meta 原始特征定义 list[dict](真实落盘口径)
     assert FakeKernel.added["features"] == META["features"]
@@ -118,4 +118,4 @@ def test_run_backtest_rejects_ensemble_with_trading_env():
     from services.rl_service import RLService
 
     with pytest.raises(ValueError, match="kernel"):
-        RLService().run_backtest("", "BTC/USDT:USDT", engine="trading_env", ensemble_id="ens_bt")
+        RLService().run_backtest("", "BTCUSDT.BINANCE", engine="trading_env", ensemble_id="ens_bt")

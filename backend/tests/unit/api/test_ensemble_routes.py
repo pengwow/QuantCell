@@ -151,7 +151,7 @@ def test_ensemble_backtest_endpoint(monkeypatch):
     client = _make_app()
     resp = client.post(
         "/api/v1/ensemble/abc123/backtest",
-        json={"symbol": "BTCUSDT", "interval": "4h", "initial_capital": 50000.0},
+        json={"instrument_id": "BTCUSDT.BINANCE", "interval": "4h", "initial_capital": 50000.0},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -159,7 +159,7 @@ def test_ensemble_backtest_endpoint(monkeypatch):
     assert data["data"]["total_pnl"] == 1234.5
     assert captured["ensemble_id"] == "abc123"
     assert captured["engine"] == "kernel"
-    assert captured["symbol"] == "BTCUSDT"
+    assert captured["instrument_id"] == "BTCUSDT.BINANCE"  # raw 由 service 在行情边界反解
     assert captured["interval"] == "4h"
     assert captured["initial_capital"] == 50000.0
 
@@ -174,6 +174,6 @@ def test_ensemble_backtest_not_found_400(monkeypatch):
     monkeypatch.setattr(RLService, "run_backtest", fake_run_backtest)
 
     client = _make_app()
-    resp = client.post("/api/v1/ensemble/nope/backtest", json={"symbol": "BTCUSDT"})
+    resp = client.post("/api/v1/ensemble/nope/backtest", json={"instrument_id": "BTCUSDT.BINANCE"})
     assert resp.status_code == 400
     assert "不存在" in resp.json()["detail"]

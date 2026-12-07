@@ -297,9 +297,23 @@ export default function UnifiedModelTable({
         key: 'download',
         icon: <DownloadOutlined />,
         label: t('umt_action_download'),
-        // 下载不经 axios:后端该端点刻意不带 Authorization(见 model_routes.download),location 跳转直接触发下载
-        onClick: () => {
-          window.location.href = `/api/v1/models/${encodeURIComponent(record.model_id ?? '')}/download`;
+        // 全局认证中间件上线后该端点受保护,浏览器直跳无法带 Authorization 头,
+        // 改走 axios blob（自动携带凭据）;文件名与后端 FileResponse 的 zip 对齐
+        onClick: async () => {
+          if (!record.model_id) return;
+          try {
+            const blob = await modelApi.downloadModelArtifact(record.model_id);
+            const url = URL.createObjectURL(blob);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `${record.model_id}.zip`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            URL.revokeObjectURL(url);
+          } catch (err) {
+            message.error(t('umt_msg_download_failed', { err: err instanceof Error ? err.message : String(err) }));
+          }
         },
       });
       acts.push({

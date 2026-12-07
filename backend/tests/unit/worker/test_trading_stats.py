@@ -32,7 +32,7 @@ class TestEnhancedTradeQuery:
             trade = WorkerTrade(
                 worker_id=worker_id,
                 fill_id=f"trade-{i}",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1.0,
@@ -54,7 +54,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -66,7 +66,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -76,9 +76,9 @@ class TestEnhancedTradeQuery:
         )
         db_session.commit()
 
-        trades, total = crud.get_worker_trades_paginated(db_session, worker_id, symbol="BTCUSDT")
+        trades, total = crud.get_worker_trades_paginated(db_session, worker_id, instrument_id="BTCUSDT.BINANCE")
         assert total == 1
-        assert trades[0].symbol == "BTCUSDT"
+        assert trades[0].instrument_id == "BTCUSDT.BINANCE"
 
     def test_get_worker_trades_paginated_side_filter(self, db_session):
         """按方向筛选"""
@@ -87,7 +87,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -99,7 +99,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -120,7 +120,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -132,7 +132,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="limit",
                 quantity=1,
@@ -153,7 +153,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -166,7 +166,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -179,7 +179,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t3",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -193,7 +193,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t4",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -233,7 +233,7 @@ class TestEnhancedTradeQuery:
         old_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t1",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -246,7 +246,7 @@ class TestEnhancedTradeQuery:
         new_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t2",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -270,7 +270,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -283,7 +283,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 side="buy",
                 order_type="limit",
                 quantity=1,
@@ -296,7 +296,7 @@ class TestEnhancedTradeQuery:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t3",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -308,7 +308,7 @@ class TestEnhancedTradeQuery:
         db_session.commit()
 
         trades, total = crud.get_worker_trades_paginated(
-            db_session, worker_id, symbol="BTCUSDT", side="buy", pnl_status="profit"
+            db_session, worker_id, instrument_id="BTCUSDT.BINANCE", side="buy", pnl_status="profit"
         )
         assert total == 1
         assert trades[0].fill_id == "t1"
@@ -330,7 +330,7 @@ class TestOrderQuery:
             order = WorkerOrder(
                 worker_id=worker_id,
                 client_order_id=f"order-{i}",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1.0,
@@ -350,7 +350,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -361,7 +361,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -381,7 +381,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -392,7 +392,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -401,9 +401,9 @@ class TestOrderQuery:
         )
         db_session.commit()
 
-        orders, total = crud.get_worker_orders_paginated(db_session, worker_id, symbol="ETHUSDT")
+        orders, total = crud.get_worker_orders_paginated(db_session, worker_id, instrument_id="ETHUSDT.BINANCE")
         assert total == 1
-        assert orders[0].symbol == "ETHUSDT"
+        assert orders[0].instrument_id == "ETHUSDT.BINANCE"
 
     def test_get_worker_orders_paginated_combined_filters(self, db_session):
         """组合筛选条件"""
@@ -412,7 +412,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -423,7 +423,7 @@ class TestOrderQuery:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="o2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="LIMIT",
                 quantity=1,
@@ -433,7 +433,7 @@ class TestOrderQuery:
         db_session.commit()
 
         orders, total = crud.get_worker_orders_paginated(
-            db_session, worker_id, symbol="BTCUSDT", side="SELL", status="OPEN"
+            db_session, worker_id, instrument_id="BTCUSDT.BINANCE", side="SELL", status="OPEN"
         )
         assert total == 1
         assert orders[0].client_order_id == "o2"
@@ -449,7 +449,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -460,7 +460,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=3000.0,
@@ -480,7 +480,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -491,7 +491,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=3000.0,
@@ -511,7 +511,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -522,7 +522,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=3000.0,
@@ -531,9 +531,9 @@ class TestPositionQuery:
         )
         db_session.commit()
 
-        positions = crud.get_worker_positions_filtered(db_session, worker_id, symbol="ETHUSDT")
+        positions = crud.get_worker_positions_filtered(db_session, worker_id, instrument_id="ETHUSDT.BINANCE")
         assert len(positions) == 1
-        assert positions[0]["symbol"] == "ETHUSDT"
+        assert positions[0]["instrument_id"] == "ETHUSDT.BINANCE"
 
     def test_get_worker_positions_filtered_by_side(self, db_session):
         """按方向筛选"""
@@ -542,7 +542,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -553,7 +553,7 @@ class TestPositionQuery:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="short",
                 quantity=1.0,
                 entry_price=51000.0,
@@ -590,7 +590,7 @@ class TestTradingSummary:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -604,7 +604,7 @@ class TestTradingSummary:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -618,7 +618,7 @@ class TestTradingSummary:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t3",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 side="buy",
                 order_type="limit",
                 quantity=1,
@@ -657,7 +657,7 @@ class TestTradingSummary:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -671,7 +671,7 @@ class TestTradingSummary:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t2",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="sell",
                 order_type="market",
                 quantity=1,
@@ -699,7 +699,7 @@ class TestTradingSummary:
         old_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t1",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -713,7 +713,7 @@ class TestTradingSummary:
         new_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t2",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="sell",
             order_type="market",
             quantity=1,
@@ -750,7 +750,7 @@ class TestPnLDistribution:
                 WorkerTrade(
                     worker_id=worker_id,
                     fill_id=f"t{i}",
-                    symbol="BTCUSDT",
+                    instrument_id="BTCUSDT.BINANCE",
                     side="buy",
                     order_type="market",
                     quantity=1,
@@ -775,7 +775,7 @@ class TestPnLDistribution:
         old_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t1",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -789,7 +789,7 @@ class TestPnLDistribution:
         new_trade = WorkerTrade(
             worker_id=worker_id,
             fill_id="t2",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="sell",
             order_type="market",
             quantity=1,
@@ -830,7 +830,7 @@ class TestTradeHistoryChart:
         t1 = WorkerTrade(
             worker_id=worker_id,
             fill_id="t1",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -845,7 +845,7 @@ class TestTradeHistoryChart:
         t2 = WorkerTrade(
             worker_id=worker_id,
             fill_id="t2",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="sell",
             order_type="market",
             quantity=1,
@@ -859,7 +859,7 @@ class TestTradeHistoryChart:
         t3 = WorkerTrade(
             worker_id=worker_id,
             fill_id="t3",
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -882,7 +882,7 @@ class TestTradeHistoryChart:
         obj = WorkerTrade(
             worker_id=1,
             fill_id=fill_id,
-            symbol="BTCUSDT",
+            instrument_id="BTCUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -972,7 +972,7 @@ class TestTradingStatsService:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -986,7 +986,7 @@ class TestTradingStatsService:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="p2",
-                symbol="ETHUSDT",
+                instrument_id="ETHUSDT.BINANCE",
                 position_side="short",
                 quantity=5.0,
                 entry_price=3000.0,
@@ -1017,7 +1017,7 @@ class TestTradingStatsService:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -1042,7 +1042,7 @@ class TestTradingStatsService:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -1066,7 +1066,7 @@ class TestTradingStatsService:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="t1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -1092,7 +1092,7 @@ class TestDataIntegrity:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id="unique-1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity=1,
@@ -1105,7 +1105,7 @@ class TestDataIntegrity:
         duplicate = WorkerTrade(
             worker_id=worker_id,
             fill_id="unique-1",
-            symbol="ETHUSDT",
+            instrument_id="ETHUSDT.BINANCE",
             side="buy",
             order_type="market",
             quantity=1,
@@ -1124,7 +1124,7 @@ class TestDataIntegrity:
             WorkerOrder(
                 worker_id=worker_id,
                 client_order_id="order-1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="MARKET",
                 quantity=1,
@@ -1136,7 +1136,7 @@ class TestDataIntegrity:
         duplicate = WorkerOrder(
             worker_id=worker_id,
             client_order_id="order-1",
-            symbol="ETHUSDT",
+            instrument_id="ETHUSDT.BINANCE",
             side="buy",
             order_type="MARKET",
             quantity=1,
@@ -1154,7 +1154,7 @@ class TestDataIntegrity:
             WorkerPosition(
                 worker_id=worker_id,
                 position_id="pos-1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=1.0,
                 entry_price=50000.0,
@@ -1166,7 +1166,7 @@ class TestDataIntegrity:
         duplicate = WorkerPosition(
             worker_id=worker_id,
             position_id="pos-1",
-            symbol="ETHUSDT",
+            instrument_id="ETHUSDT.BINANCE",
             position_side="long",
             quantity=1.0,
             entry_price=3000.0,
@@ -1187,7 +1187,7 @@ class TestDerivePositionsFromTrades:
             WorkerTrade(
                 worker_id=worker_id,
                 fill_id=fill_id,
-                symbol=symbol,
+                instrument_id=symbol,
                 side=side,
                 order_type="market",
                 quantity=qty,
@@ -1203,15 +1203,19 @@ class TestDerivePositionsFromTrades:
         """buy 1@100 + buy 2@110 + sell 1@105（部分平仓未配对）→ 净 2 多头，均价同向加权"""
         worker_id = 1
         base = datetime(2026, 10, 28, 10, 0, 0)
-        self._add_fill(db_session, worker_id, "f1", "BTC/USDT", "buy", 1.0, 100.0, ts=base)
-        self._add_fill(db_session, worker_id, "f2", "BTC/USDT", "buy", 2.0, 110.0, ts=base + timedelta(minutes=5))
-        self._add_fill(db_session, worker_id, "f3", "BTC/USDT", "sell", 1.0, 105.0, ts=base + timedelta(minutes=10))
+        self._add_fill(db_session, worker_id, "f1", "BTCUSDT.BINANCE", "buy", 1.0, 100.0, ts=base)
+        self._add_fill(
+            db_session, worker_id, "f2", "BTCUSDT.BINANCE", "buy", 2.0, 110.0, ts=base + timedelta(minutes=5)
+        )
+        self._add_fill(
+            db_session, worker_id, "f3", "BTCUSDT.BINANCE", "sell", 1.0, 105.0, ts=base + timedelta(minutes=10)
+        )
         db_session.commit()
 
         items = crud.derive_positions_from_trades(db_session, worker_id)
         assert len(items) == 1
         pos = items[0]
-        assert pos["symbol"] == "BTC/USDT"
+        assert pos["instrument_id"] == "BTCUSDT.BINANCE"
         assert pos["side"] == "long"
         assert pos["quantity"] == 2.0
         # 开仓均价只取与净仓同向（buy）的 fill：(1*100 + 2*110) / 3
@@ -1225,7 +1229,7 @@ class TestDerivePositionsFromTrades:
         """纯 sell fill → 空头持仓，side 短格式与 to_dict 契约一致"""
         worker_id = 1
         base = datetime(2026, 10, 28, 10, 0, 0)
-        self._add_fill(db_session, worker_id, "s1", "ETH/USDT", "sell", 1.0, 200.0, ts=base)
+        self._add_fill(db_session, worker_id, "s1", "ETHUSDT.BINANCE", "sell", 1.0, 200.0, ts=base)
         db_session.commit()
 
         items = crud.derive_positions_from_trades(db_session, worker_id)
@@ -1233,14 +1237,14 @@ class TestDerivePositionsFromTrades:
         assert items[0]["side"] == "short"
         assert items[0]["quantity"] == 1.0
         assert items[0]["entry_price"] == 200.0
-        assert items[0]["position_id"] == "derived:1:ETH/USDT"
+        assert items[0]["position_id"] == "derived:1:ETHUSDT.BINANCE"
 
     def test_excludes_paired_rows(self, db_session):
         """已配对行（round_trip_id 组键回填）是历史 round-trip，不计入当前持仓"""
         worker_id = 1
         rt = "rt:1:f9"
-        self._add_fill(db_session, worker_id, "old1", "BTC/USDT", "buy", 1.0, 100.0, pnl=5.0, round_trip_id=rt)
-        self._add_fill(db_session, worker_id, "old2", "BTC/USDT", "sell", 1.0, 105.0, pnl=5.0, round_trip_id=rt)
+        self._add_fill(db_session, worker_id, "old1", "BTCUSDT.BINANCE", "buy", 1.0, 100.0, pnl=5.0, round_trip_id=rt)
+        self._add_fill(db_session, worker_id, "old2", "BTCUSDT.BINANCE", "sell", 1.0, 105.0, pnl=5.0, round_trip_id=rt)
         db_session.commit()
 
         assert crud.derive_positions_from_trades(db_session, worker_id) == []
@@ -1249,13 +1253,13 @@ class TestDerivePositionsFromTrades:
         """live 账口径：开仓 fill 的 realized_pnl 为 0.0（币安 realizedPnl="0" 误标）
         也无组键，必须参与净额推导——realized_pnl 过滤会让 live 持仓恒空"""
         worker_id = 3
-        self._add_fill(db_session, worker_id, "l1", "ETH/USDT", "buy", 0.5, 3000.0, pnl=0.0)
-        self._add_fill(db_session, worker_id, "l2", "ETH/USDT", "sell", 0.2, 3100.0, pnl=0.0)
+        self._add_fill(db_session, worker_id, "l1", "ETHUSDT.BINANCE", "buy", 0.5, 3000.0, pnl=0.0)
+        self._add_fill(db_session, worker_id, "l2", "ETHUSDT.BINANCE", "sell", 0.2, 3100.0, pnl=0.0)
         db_session.commit()
 
         items = crud.derive_positions_from_trades(db_session, worker_id)
         assert len(items) == 1
-        assert items[0]["symbol"] == "ETH/USDT"
+        assert items[0]["instrument_id"] == "ETHUSDT.BINANCE"
         assert items[0]["side"] == "long"
         assert items[0]["quantity"] == pytest.approx(0.3)
         assert items[0]["entry_price"] == pytest.approx(3000.0)
@@ -1263,20 +1267,20 @@ class TestDerivePositionsFromTrades:
     def test_net_zero_symbol_skipped(self, db_session):
         """未配对但净额归零（对冲抵消）的 symbol 不出持仓行"""
         worker_id = 1
-        self._add_fill(db_session, worker_id, "a1", "BTC/USDT", "buy", 1.0, 100.0)
-        self._add_fill(db_session, worker_id, "a2", "BTC/USDT", "sell", 1.0, 100.0)
-        self._add_fill(db_session, worker_id, "b1", "ETH/USDT", "buy", 3.0, 50.0)
+        self._add_fill(db_session, worker_id, "a1", "BTCUSDT.BINANCE", "buy", 1.0, 100.0)
+        self._add_fill(db_session, worker_id, "a2", "BTCUSDT.BINANCE", "sell", 1.0, 100.0)
+        self._add_fill(db_session, worker_id, "b1", "ETHUSDT.BINANCE", "buy", 3.0, 50.0)
         db_session.commit()
 
         items = crud.derive_positions_from_trades(db_session, worker_id)
         assert len(items) == 1
-        assert items[0]["symbol"] == "ETH/USDT"
+        assert items[0]["instrument_id"] == "ETHUSDT.BINANCE"
         assert items[0]["quantity"] == 3.0
 
     def test_fields_match_worker_position_to_dict(self, db_session):
         """推导行字段形状与 WorkerPosition.to_dict() 完全对齐"""
         worker_id = 1
-        self._add_fill(db_session, worker_id, "x1", "BTC/USDT", "buy", 1.0, 100.0)
+        self._add_fill(db_session, worker_id, "x1", "BTCUSDT.BINANCE", "buy", 1.0, 100.0)
         db_session.commit()
 
         derived = crud.derive_positions_from_trades(db_session, worker_id)[0]
@@ -1284,7 +1288,7 @@ class TestDerivePositionsFromTrades:
         expected = WorkerPosition(
             worker_id=worker_id,
             position_id="p",
-            symbol="BTC/USDT",
+            instrument_id="BTCUSDT.BINANCE",
             position_side="long",
             quantity=1.0,
             entry_price=100.0,
@@ -1311,7 +1315,7 @@ class TestDerivePositionsDirectionVocab:
             {
                 "worker_id": worker_id,
                 "fill_id": "vocab:case:1",
-                "symbol": "BTCUSDT",
+                "instrument_id": "BTCUSDT.BINANCE",
                 "side": "buy",
                 "order_type": "MARKET",
                 "quantity": 1.0,
@@ -1327,7 +1331,7 @@ class TestDerivePositionsDirectionVocab:
             {
                 "worker_id": worker_id,
                 "fill_id": "vocab:case:2",
-                "symbol": "BTCUSDT",
+                "instrument_id": "BTCUSDT.BINANCE",
                 "side": "BUY",
                 "order_type": "MARKET",
                 "quantity": 1.0,

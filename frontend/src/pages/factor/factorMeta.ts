@@ -11,6 +11,9 @@ export const CATEGORY_COLOR: Record<string, string> = {
   volume_price: 'cyan',
   technical: 'purple',
   fundamental: 'default',
+  sentiment: 'gold',
+  macro: 'volcano',
+  alternative: 'lime',
   custom: 'geekblue',
   llm_code: 'magenta',
   llm_composite: 'purple',
@@ -25,6 +28,9 @@ export const EDITABLE_CATEGORIES = [
   'volume_price',
   'technical',
   'fundamental',
+  'sentiment',
+  'macro',
+  'alternative',
   'llm_code',
 ] as const;
 

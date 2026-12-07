@@ -21,7 +21,7 @@ def test_full_backtest_with_funding_csv_runs_to_completion(tmp_path):
     df = _make_kline_with_funding()
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         data=df,
@@ -31,8 +31,8 @@ def test_full_backtest_with_funding_csv_runs_to_completion(tmp_path):
     report = svc.run()
     assert report.template == "funding_arbitrage"
     assert report.total_pnl is not None
-    assert (tmp_path / "funding_arbitrage_BTCUSDT_2024-07-01_2024-07-08.json").exists()
-    assert (tmp_path / "funding_arbitrage_BTCUSDT_2024-07-01_2024-07-08.md").exists()
+    assert (tmp_path / "funding_arbitrage_BTCUSDT.BINANCE_2024-07-01_2024-07-08.json").exists()
+    assert (tmp_path / "funding_arbitrage_BTCUSDT.BINANCE_2024-07-01_2024-07-08.md").exists()
 
 
 def test_backtest_equity_curve_includes_funding_cash(tmp_path):
@@ -47,7 +47,7 @@ def test_backtest_equity_curve_includes_funding_cash(tmp_path):
     df = _make_kline_with_funding()
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         data=df,
@@ -64,7 +64,7 @@ def test_backtest_with_missing_funding_csv_degrades_gracefully(tmp_path):
     df = _make_kline_with_funding()
     svc = BaselineBacktestService(
         strategy_name="funding_arbitrage",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         data=df,
@@ -99,7 +99,7 @@ def test_backtest_strategy_context_has_funding_cash_set(tmp_path):
     df = _make_kline_with_funding()
     svc = BaselineBacktestService(
         strategy_name="spy_funding_arb",
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT.BINANCE",
         start="2024-07-01",
         end="2024-07-08",
         data=df,

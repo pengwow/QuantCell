@@ -174,7 +174,7 @@ class TestLoaderReturnsBaseStrategy:
         strategy = StrategyLoaderService.load_strategy(
             "dual_ma",
             {"fast": 5, "slow": 20},
-            instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+            instrument_ids=["BTCUSDT.BINANCE"],
             bar_types=["BTCUSDT-1h"],
         )
         assert isinstance(strategy, BaseStrategy)

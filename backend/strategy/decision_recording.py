@@ -119,7 +119,7 @@ def wrap_rl_predict(
     *,
     path: str | Path,
     model_id: str,
-    symbol: str = "",
+    instrument_id: str = "",
 ) -> Callable[[list[float]], float]:
     """包装 RL predict：每次推理后按 cascade 同一 schema 追一条决策录制。
 
@@ -153,7 +153,7 @@ def wrap_rl_predict(
                 "target_position": target,
                 "model_id": model_id,
             }
-            state = {"symbol": symbol, "obs": list(obs)}
+            state = {"instrument_id": instrument_id, "obs": list(obs)}
             append_decision_record(path, decision=decision, state=state, questions={}, decider=f"RL:{model_id}")
         except Exception as exc:  # 录制是旁路，任何错误都不能打断交易
             logger.warning(f"[rl] 决策录制失败（不影响交易）: model={model_id}, error={exc}")

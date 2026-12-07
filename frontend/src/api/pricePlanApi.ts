@@ -5,24 +5,24 @@
  */
 import { apiRequest } from './index';
 import type { PricePlanPreviewResponse, WorkerPlanResponse } from '../types/pricePlan';
+import type { InstrumentId } from '@/utils/instrumentId';
 
 export interface PricePlanPreviewPayload {
   strategy_name: string;
   params: Record<string, unknown>;
   ref_price: number | null;
-  /** 多标的预览：当前标的（后端按它取 params_by_symbol 对应覆盖） */
-  symbol?: string;
-  /** 按标的参数覆盖 {symbol: {param: value}}（spec 2026-11-28） */
-  params_by_symbol?: Record<string, Record<string, unknown>>;
+  /** 当前统一身份；后端按它取 params_by_instrument 对应覆盖。 */
+  instrument_id?: InstrumentId;
+  params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
 }
 
 /** POST /api/v1/strategies/preview —— 422 detail={code,message} 由调用方处理 */
 export const previewPricePlan = (payload: PricePlanPreviewPayload): Promise<PricePlanPreviewResponse> =>
   apiRequest.post('/strategies/preview', payload);
 
-/** GET /api/v1/workers/{id}/plan —— 固化计划 + 运行态增量（多标的固化后按 symbol 取对应快照） */
-export const getWorkerPlan = (workerId: number, symbol?: string): Promise<WorkerPlanResponse> =>
-  apiRequest.get(`/workers/${workerId}/plan`, symbol ? { symbol } : undefined);
+/** GET /api/v1/workers/{id}/plan —— 固化计划 + 运行态增量，按完整 instrument_id 筛选。 */
+export const getWorkerPlan = (workerId: number, instrumentId?: InstrumentId): Promise<WorkerPlanResponse> =>
+  apiRequest.get(`/workers/${workerId}/plan`, instrumentId ? { instrument_id: instrumentId } : undefined);
 
 /**
  * GET /api/v1/marketdata/klines —— 真实K线（ts 毫秒升序，价格计划预览用）。

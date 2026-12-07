@@ -601,6 +601,76 @@ def test_schema_quick_rejects_multiple_loops():
         )
 
 
+def test_strategy_schema_requires_explicit_instrument_map():
+    from pydantic import ValidationError
+
+    from research.schemas import ResearchCreateReq
+
+    base = {
+        "mode": "quick",
+        "scenario": "strategy",
+        "symbols": ["BTCUSDT"],
+        "start": "2026-01-01",
+        "end": "2026-06-01",
+    }
+    with pytest.raises(ValidationError, match="instrument_ids"):
+        ResearchCreateReq(**base)
+    cfg = ResearchCreateReq(**base, instrument_ids=["BTCUSDT.BINANCE"]).to_config()
+    assert cfg["instrument_ids"] == ["BTCUSDT.BINANCE"]
+
+
+def test_strategy_schema_rejects_duplicate_instrument_ids():
+    from pydantic import ValidationError
+
+    from research.schemas import ResearchCreateReq
+
+    with pytest.raises(ValidationError, match="instrument_ids 不能重复"):
+        ResearchCreateReq(
+            mode="quick",
+            scenario="strategy",
+            symbols=["BTCUSDT", "ETHUSDT"],
+            instrument_ids=["BTCUSDT.BINANCE", "BTCUSDT.BINANCE"],
+            start="2026-01-01",
+            end="2026-06-01",
+        )
+
+
+@pytest.mark.parametrize(
+    ("symbols", "instrument_ids", "candle_type", "match"),
+    [
+        (
+            ["BTCUSDT", "ETHUSDT"],
+            ["ETHUSDT.BINANCE", "BTCUSDT.BINANCE"],
+            "spot",
+            "不是同一标的",
+        ),
+        (["BTCUSDT"], ["BTCUSDT-PERP.BINANCE"], "spot", "永续合约"),
+        (["BTCUSDT"], ["BTCUSDT.BINANCE"], "future", "不是永续合约"),
+        (
+            ["BTCUSDT", "BTCUSDT-PERP"],
+            ["BTCUSDT.BINANCE", "BTCUSDT-PERP.BINANCE"],
+            "future",
+            "同一 raw 对应多个",
+        ),
+    ],
+)
+def test_strategy_schema_rejects_mismatched_raw_and_instrument(symbols, instrument_ids, candle_type, match):
+    from pydantic import ValidationError
+
+    from research.schemas import ResearchCreateReq
+
+    with pytest.raises(ValidationError, match=match):
+        ResearchCreateReq(
+            mode="quick",
+            scenario="strategy",
+            symbols=symbols,
+            instrument_ids=instrument_ids,
+            candle_type=candle_type,
+            start="2026-01-01",
+            end="2026-06-01",
+        )
+
+
 # ---------- 回归：控制面 / 续跑 / 预算落库 / CAS ----------
 
 

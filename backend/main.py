@@ -58,7 +58,8 @@ from factor import router as factor_router
 from indicators.alerts_routes import router as indicator_alerts_router
 from indicators.routes import router as indicators_router
 from jobs.routes import router as jobs_router  # 作业池队列观测（M3）
-from marketdata.routes import router as marketdata_router
+from market.cn_a.routes import router as cn_a_market_router  # A 股市场数据（日线下载）
+from market.crypto.routes import router as marketdata_router
 from plugins.routes import router as plugins_router
 from realtime.routes import realtime_router
 from research.routes import research_ws_endpoint
@@ -82,6 +83,16 @@ app = FastAPI(
     version=get_settings().app_version,
     lifespan=lifespan,
 )
+
+# ========== 全局认证中间件（2026-12-05 认证缺口审计产出的兜底层） ==========
+# 本项目 venv 实测 add_middleware 为「后注册者在外层」，因此必须最先 add
+# （置于 CORS 之前），执行链为 Metrics -> RequestID -> CORS -> Auth -> 路由：
+# 401 响应同样携带 X-Request-ID，CORS 预检不会被认证拦截。
+# 豁免判定复用 utils.auth.is_auth_exempt（桌面 QUANTCELL_DESKTOP_LOCAL=1 全放行，
+# 生产环境 fail-closed），白名单外一律 401。
+from core.auth_middleware import AuthMiddleware
+
+app.add_middleware(AuthMiddleware)
 
 # ========== CORS 配置（统一走 config.settings，不再散落 os.environ） ==========
 from config.settings import get_cors_origin_list
@@ -119,6 +130,7 @@ app.include_router(factor_router)
 app.include_router(indicator_alerts_router)  # 指标信号提醒规则 CRUD/测试发送（P2-07）
 app.include_router(indicators_router)
 app.include_router(marketdata_router)  # /chart 订单簿快照/OI/资金费率历史补充接口
+app.include_router(cn_a_market_router)  # A 股市场数据（AKShare 日线下载）
 app.include_router(strategy_router)
 app.include_router(preview_router, prefix="/api/v1")  # /api/v1/strategies/preview 价格计划预览（spec §3.3）
 app.include_router(backtest_router)
@@ -316,8 +328,9 @@ def get_uvicorn_log_level() -> str:
     Returns:
         str: 日志级别 (DEBUG, INFO, WARNING, ERROR, CRITICAL)
     """
-    import tomllib
     from pathlib import Path
+
+    import tomllib
 
     from config.settings import get_settings
 

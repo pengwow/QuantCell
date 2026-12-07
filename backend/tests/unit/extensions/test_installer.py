@@ -79,7 +79,7 @@ def test_install_success_locks_argv(tmp_path: Path, fake_uv: Path):
     target = argv[argv.index("--target") + 1]
     assert target == str(tmp_path / "extensions" / "rl" / "site-packages")
     assert argv[argv.index("--python-platform") + 1] == installer.uv_python_platform()
-    assert argv[argv.index("--python-version") + 1] == "3.14"
+    assert argv[argv.index("--python-version") + 1] == "3.15"
     for dep in rl.deps:  # 包名只能来自 manifest 白名单
         assert dep in argv
     assert (tmp_path / "extensions" / "rl" / "site-packages" / "INSTALLED").exists()

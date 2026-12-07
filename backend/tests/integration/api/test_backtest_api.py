@@ -86,7 +86,7 @@ class TestBacktestRunAPI:
                 "params": {"n1": 10, "n2": 20},
             },
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -109,7 +109,7 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "InvalidStrategy", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -137,7 +137,7 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "", "params": "invalid"},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -152,7 +152,7 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "invalid-date",
                 "end_time": "2023-12-31 23:59:59",
@@ -177,7 +177,7 @@ class TestBacktestRunAPI:
                 "params": {"n1": 10, "n2": 20},
             },
             "backtest_config": {
-                "symbols": ["BTCUSDT", "ETHUSDT", "ADAUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE", "ADAUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-03-31 23:59:59",
@@ -199,7 +199,7 @@ class TestBacktestRunAPI:
             request_data = {
                 "strategy_config": {"strategy_name": "SmaCross", "params": {}},
                 "backtest_config": {
-                    "symbols": ["BTCUSDT"],
+                    "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": interval,
                     "start_time": "2023-01-01 00:00:00",
                     "end_time": "2023-01-31 23:59:59",
@@ -258,7 +258,7 @@ class TestBacktestAnalyzeAPI:
             "backtest_id": "bt_1234567890",
             "analysis": {
                 "summary": {"total_symbols": 1},
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
             },
         }
         mocker.patch(
@@ -383,7 +383,7 @@ class TestBacktestDetailAPI:
                 BacktestTask(
                     id="bt_decisions_passthrough",
                     strategy_name="cascade_signal888",
-                    backtest_config='{"symbols": ["BTCUSDT"], "interval": "1h"}',
+                    backtest_config='{"instrument_ids": ["BTCUSDT.BINANCE"], "interval": "1h"}',
                     status="completed",
                 )
             )
@@ -425,7 +425,7 @@ class TestBacktestDetailAPI:
             "strategy_name": "grid",
             "status": "completed",
             "created_at": "2026-11-28T17:13:32.064876",
-            "config": {"symbols": ["BTCUSDT"], "interval": "1h", "engine_type": "default"},
+            "config": {"instrument_ids": ["BTCUSDT.BINANCE"], "interval": "1h", "engine_type": "default"},
         }
         mock_result = {
             "status": "completed",
@@ -451,41 +451,34 @@ class TestBacktestDetailAPI:
         assert response.json()["code"] == 1
 
 
-class TestBacktestSymbolsAPI:
-    """回测货币对列表API测试类"""
+class TestBacktestInstrumentsAPI:
+    """回测完整标的列表API测试类"""
 
-    def test_get_backtest_symbols_success(self, client: TestClient, mocker, assert_api_response):
+    def test_get_backtest_instrument_ids_success(self, client: TestClient, mocker, assert_api_response):
         """测试获取回测货币对列表成功"""
         mock_result = {
             "status": "success",
-            "data": {
-                "symbols": [
-                    {"symbol": "BTCUSDT", "status": "success", "message": "回测成功"},
-                    {"symbol": "ETHUSDT", "status": "success", "message": "回测成功"},
-                ],
-                "total": 2,
-            },
+            "data": {"instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]},
         }
         mocker.patch(
-            "backtest.routes.backtest_service.get_backtest_symbols",
+            "backtest.routes.backtest_service.get_backtest_instrument_ids",
             return_value=mock_result,
         )
 
-        response = client.get("/api/v1/backtest/bt_1234567890/symbols")
+        response = client.get("/api/v1/backtest/bt_1234567890/instruments")
         assert_api_response(response)
         data = response.json()
-        assert "symbols" in data["data"]
-        assert len(data["data"]["symbols"]) == 2
+        assert data["data"]["instrument_ids"] == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
 
-    def test_get_backtest_symbols_failed(self, client: TestClient, mocker):
+    def test_get_backtest_instrument_ids_failed(self, client: TestClient, mocker):
         """测试获取回测货币对列表失败"""
         mock_result = {"status": "error", "message": "回测不存在"}
         mocker.patch(
-            "backtest.routes.backtest_service.get_backtest_symbols",
+            "backtest.routes.backtest_service.get_backtest_instrument_ids",
             return_value=mock_result,
         )
 
-        response = client.get("/api/v1/backtest/bt_nonexistent/symbols")
+        response = client.get("/api/v1/backtest/bt_nonexistent/instruments")
         assert response.status_code == 200
         data = response.json()
         assert data["code"] == 1
@@ -565,6 +558,48 @@ class TestBacktestUploadAPI:
 
         response = client.post("/api/v1/backtest/strategy", json=request_data)
         assert response.status_code == 422
+
+
+class TestDataPrecheckAPI:
+    """数据预检：完整 ID 与 raw 行情代码是两种显式入口。"""
+
+    def test_instrument_ids_are_converted_to_raw_symbols(self, client: TestClient, mocker):
+        check = mocker.patch(
+            "backtest.data_provider.BacktestDataProvider.check_data_availability",
+            return_value={"all_available": True, "missing": [], "available": []},
+        )
+        response = client.get(
+            "/api/v1/backtest/precheck-data",
+            params={"instrument_ids": "BTCUSDT-PERP.BINANCE", "intervals": "1h"},
+        )
+        assert response.status_code == 200
+        assert check.call_args.kwargs["symbols"] == ["BTCUSDT"]
+        assert check.call_args.kwargs["timeframes"] == ["1h"]
+
+    def test_raw_symbols_are_preserved_for_factor_research(self, client: TestClient, mocker):
+        check = mocker.patch(
+            "backtest.data_provider.BacktestDataProvider.check_data_availability",
+            return_value={"all_available": True, "missing": [], "available": []},
+        )
+        response = client.get(
+            "/api/v1/backtest/precheck-data",
+            params={"raw_symbols": "BTCUSDT,ETHUSDT", "intervals": "1h"},
+        )
+        assert response.status_code == 200
+        assert check.call_args.kwargs["symbols"] == ["BTCUSDT", "ETHUSDT"]
+
+    def test_identity_and_raw_inputs_are_mutually_exclusive(self, client: TestClient):
+        both = client.get(
+            "/api/v1/backtest/precheck-data",
+            params={
+                "instrument_ids": "BTCUSDT.BINANCE",
+                "raw_symbols": "BTCUSDT",
+                "intervals": "1h",
+            },
+        )
+        neither = client.get("/api/v1/backtest/precheck-data", params={"intervals": "1h"})
+        assert both.status_code == 400
+        assert neither.status_code == 400
 
 
 class TestDataIntegrityAPI:
@@ -700,7 +735,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -719,7 +754,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -738,7 +773,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-01-01 00:00:00",
@@ -748,15 +783,12 @@ class TestBacktestEdgeCases:
         response = client.post("/api/v1/backtest/run", json=request_data)
         assert response.status_code == 200
 
-    def test_run_backtest_special_chars_in_symbol(self, client: TestClient, mocker):
-        """测试特殊字符交易对"""
-        mock_result = {"task_id": "bt_123", "status": "completed"}
-        mocker.patch("backtest.routes.run_backtest_task", return_value=mock_result)
-
+    def test_run_backtest_rejects_invalid_instrument_id(self, client: TestClient):
+        """缺少 venue 或含空白的标的不能进入统一身份回测。"""
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTC-USDT", "ETH_USDT"],
+                "instrument_ids": ["BTC-USDT", "ETH USDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -764,7 +796,7 @@ class TestBacktestEdgeCases:
         }
 
         response = client.post("/api/v1/backtest/run", json=request_data)
-        assert response.status_code == 200
+        assert response.status_code == 422
 
     def test_run_backtest_very_long_time_range(self, client: TestClient, mocker):
         """测试超长回测时间范围"""
@@ -774,7 +806,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2010-01-01 00:00:00",
                 "end_time": "2024-12-31 23:59:59",
@@ -792,7 +824,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "策略_中文", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -816,7 +848,7 @@ class TestBacktestEdgeCases:
                 },
             },
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -846,7 +878,7 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
-                "symbols": ["BTCUSDT"],
+                "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "invalid",
                 "start_time": "2023-01-01 00:00:00",
                 "end_time": "2023-12-31 23:59:59",
@@ -874,7 +906,7 @@ class TestBacktestEdgeCases:
             request_data = {
                 "strategy_config": {"strategy_name": "SmaCross", "params": {}},
                 "backtest_config": {
-                    "symbols": ["BTCUSDT"],
+                    "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": "1d",
                     "start_time": "2023-01-01 00:00:00",
                     "end_time": "2023-12-31 23:59:59",

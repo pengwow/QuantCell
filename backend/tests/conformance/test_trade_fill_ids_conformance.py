@@ -52,13 +52,13 @@ def test_round_trip_close_fills_association() -> None:
     strategy = StrategyLoaderService.load_strategy(
         strategy_name="dual_ma",
         strategy_params={},
-        instrument_ids=[{"symbol": "BTCUSDT", "venue": "BINANCE"}],
+        instrument_ids=["BTCUSDT.BINANCE"],
         bar_types=["1h"],
     )
     assert strategy is not None
 
     loop = BacktestLoop(initial_cash=100_000.0)
-    result = loop.run(strategy, _zigzag(), symbol="BTCUSDT")
+    result = loop.run(strategy, _zigzag(), instrument_id="BTCUSDT.BINANCE")
 
     records = result.trade_records
     assert records, "zigzag 行情 dual_ma 应产生至少一条 round-trip trade"

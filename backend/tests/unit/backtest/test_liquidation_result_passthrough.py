@@ -12,7 +12,7 @@ from backtest.result_formatter_service import ResultFormatterService
 
 EVENT_BTC = {
     "timestamp_ns": 1_700_000_000_000_000_000,
-    "symbol": "BTC/USDT",
+    "instrument_id": "BTCUSDT-PERP.BINANCE",
     "margin_mode": "cross",
     "tier_from": 0,
     "tier_to": 0,
@@ -24,7 +24,7 @@ EVENT_BTC = {
 }
 EVENT_ETH = {
     "timestamp_ns": 1_700_000_060_000_000_000,
-    "symbol": "ETH/USDT",
+    "instrument_id": "ETHUSDT-PERP.BINANCE",
     "margin_mode": "isolated",
     "tier_from": 1,
     "tier_to": 0,
@@ -35,7 +35,7 @@ EVENT_ETH = {
     "price_basis": "close",
 }
 EFFECTIVE_SPEC = {
-    "symbol": "BTC/USDT",
+    "instrument_id": "BTCUSDT-PERP.BINANCE",
     "leverage": 20.0,
     "margin_mode": "cross",
     "bracket_source": "default",
@@ -65,12 +65,12 @@ def test_format_axon_results_passes_liquidation_fields():
     """单品种格式化：品种条目 / account / portfolio 都带保证金字段。"""
     formatted = ResultFormatterService.format_axon_results(
         results=_raw_results([EVENT_BTC]),
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
 
-    entry = formatted["BTCUSDT_1h"]
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
     assert entry["liquidation_events"] == [EVENT_BTC]
     assert entry["insurance_fund_loss"] == 12.5
     assert entry["price_basis"] == "close"
@@ -90,19 +90,19 @@ def test_format_axon_results_passes_liquidation_fields():
 
     # 结果 JSON 要落盘，时间戳必须是 int 且整体可序列化
     dumped = json.loads(json.dumps(formatted))
-    assert dumped["BTCUSDT_1h"]["liquidation_events"][0]["timestamp_ns"] == EVENT_BTC["timestamp_ns"]
+    assert dumped["BTCUSDT-PERP.BINANCE_1h"]["liquidation_events"][0]["timestamp_ns"] == EVENT_BTC["timestamp_ns"]
 
 
 def test_format_axon_results_defaults_for_legacy_results():
     """旧结果没有这些字段：兜底 [] / 0.0 / "close" / False / 0，且不抛异常。"""
     formatted = ResultFormatterService.format_axon_results(
         results={"initial_capital": 10_000.0, "final_nav": 10_000.0, "trades": [], "equity_curve": []},
-        symbol="BTCUSDT",
+        instrument_id="BTCUSDT-PERP.BINANCE",
         timeframe="1h",
         strategy_name="dual_ma",
     )
 
-    entry = formatted["BTCUSDT_1h"]
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
     assert entry["liquidation_events"] == []
     assert entry["insurance_fund_loss"] == 0.0
     assert entry["price_basis"] == "close"
@@ -117,14 +117,14 @@ def test_format_axon_results_defaults_for_legacy_results():
 def _shared_per_symbol(events: list[dict]) -> dict[str, dict]:
     """共享账户：每个品种条目都复制了全账户结果（事件是全量）。"""
     return {
-        symbol: {
+        instrument_id: {
             **_raw_results(events),
-            "symbol": symbol,
+            "instrument_id": instrument_id,
             "fills": 0,
             "max_drawdown_pct": 0.0,
             "sharpe_ratio": 0.0,
         }
-        for symbol in ("BTCUSDT", "ETHUSDT")
+        for instrument_id in ("BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE")
     }
 
 
@@ -138,18 +138,18 @@ def test_format_results_filters_events_per_symbol_in_shared_mode():
             **_raw_results(events, final_nav=10_200.0, total_pnl=200.0),
             "equity_curve": [],
         },
-        symbols=["BTCUSDT", "ETHUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
         timeframe="1h",
         strategy_name="dual_ma",
-        per_symbol_results=_shared_per_symbol(events),
+        per_instrument_results=_shared_per_symbol(events),
         capital_mode="shared",
     )
 
-    assert formatted["results_by_symbol"]["BTCUSDT"]["liquidation_events"] == [EVENT_BTC]
-    assert formatted["results_by_symbol"]["ETHUSDT"]["liquidation_events"] == [EVENT_ETH]
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["liquidation_events"] == [EVENT_BTC]
+    assert formatted["results_by_instrument"]["ETHUSDT-PERP.BINANCE"]["liquidation_events"] == [EVENT_ETH]
     # 品种条目的强平计数按过滤后的本品种事件重算，不是账户总数
-    assert formatted["results_by_symbol"]["BTCUSDT"]["liquidation_count"] == 1
-    assert formatted["results_by_symbol"]["ETHUSDT"]["liquidation_count"] == 1
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["liquidation_count"] == 1
+    assert formatted["results_by_instrument"]["ETHUSDT-PERP.BINANCE"]["liquidation_count"] == 1
     assert formatted["portfolio"]["liquidation_events"] == events
     assert formatted["portfolio"]["insurance_fund_loss"] == 12.5
     assert formatted["portfolio"]["price_basis"] == "close"
@@ -164,13 +164,13 @@ def test_format_results_collects_events_for_independent_pools():
     """独立资金池：聚合 dict 不含列表字段，组合视图需从各品种结果拼接全量事件。"""
     svc = EventDrivenBacktestService(data_provider=MagicMock())
     per_symbol = {
-        "BTCUSDT": {
+        "BTCUSDT-PERP.BINANCE": {
             **_raw_results([EVENT_BTC], insurance_fund_loss=1.0),
             "initial_capital": 10_000.0,
             "final_nav": 10_050.0,
             "total_pnl": 50.0,
         },
-        "ETHUSDT": {
+        "ETHUSDT-PERP.BINANCE": {
             **_raw_results([EVENT_ETH], insurance_fund_loss=2.0),
             "initial_capital": 10_000.0,
             "final_nav": 10_050.0,
@@ -181,15 +181,15 @@ def test_format_results_collects_events_for_independent_pools():
     formatted = svc._format_results(
         # 独立模式聚合结果只有标量，没有 liquidation_events
         results={"total_pnl": 100.0, "fills": 0, "equity_curve": []},
-        symbols=["BTCUSDT", "ETHUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
         timeframe="1h",
         strategy_name="dual_ma",
-        per_symbol_results=per_symbol,
+        per_instrument_results=per_symbol,
         capital_mode="per_symbol",
     )
 
-    assert formatted["results_by_symbol"]["BTCUSDT"]["liquidation_events"] == [EVENT_BTC]
-    assert formatted["results_by_symbol"]["ETHUSDT"]["liquidation_events"] == [EVENT_ETH]
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["liquidation_events"] == [EVENT_BTC]
+    assert formatted["results_by_instrument"]["ETHUSDT-PERP.BINANCE"]["liquidation_events"] == [EVENT_ETH]
     assert formatted["portfolio"]["liquidation_events"] == [EVENT_BTC, EVENT_ETH]
     # 各独立资金池的穿仓损失相加即组合总损失
     assert formatted["portfolio"]["insurance_fund_loss"] == 3.0
@@ -200,14 +200,14 @@ def test_format_results_legacy_input_uses_defaults():
     svc = EventDrivenBacktestService(data_provider=MagicMock())
     formatted = svc._format_results(
         results={"total_pnl": 0.0, "fills": 0, "equity_curve": []},
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT-PERP.BINANCE"],
         timeframe="1h",
         strategy_name="dual_ma",
-        per_symbol_results={"BTCUSDT": {"total_pnl": 0.0, "fills": 0}},
+        per_instrument_results={"BTCUSDT-PERP.BINANCE": {"total_pnl": 0.0, "fills": 0}},
         capital_mode="per_symbol",
     )
 
-    assert formatted["results_by_symbol"]["BTCUSDT"]["liquidation_events"] == []
+    assert formatted["results_by_instrument"]["BTCUSDT-PERP.BINANCE"]["liquidation_events"] == []
     assert formatted["portfolio"]["liquidation_events"] == []
     assert formatted["portfolio"]["insurance_fund_loss"] == 0.0
     assert formatted["portfolio"]["price_basis"] == "close"

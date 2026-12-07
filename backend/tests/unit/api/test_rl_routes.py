@@ -129,7 +129,7 @@ def _mock_rl_backtest_svc():
     svc.run_backtest_task.return_value = {
         "task_id": 1750000000000,
         "strategy_name": "rl_model:rl_model_ppo_1",
-        "symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT.BINANCE",
         "interval": "1h",
         "engine": "kernel",
         "total_pnl": 1.0,
@@ -166,7 +166,7 @@ def test_backtest_endpoint_success():
     ):
         resp = client.post(
             "/api/v1/rl/backtest",
-            json={"model_id": "rl_model_ppo_1", "symbol": "BTCUSDT"},
+            json={"model_id": "rl_model_ppo_1", "instrument_id": "BTCUSDT.BINANCE"},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -177,7 +177,7 @@ def test_backtest_endpoint_success():
         svc.run_backtest_task.assert_called_once()
         call = svc.run_backtest_task.call_args
         assert call.args[0] == "rl_model_ppo_1"
-        assert call.args[1] == "BTCUSDT"
+        assert call.args[1] == "BTCUSDT.BINANCE"
         # 任务行已写库：get_db_session() 直接返回 mock_session 本体，with 进入后的
         # db 即 mock_session.__enter__ 的返回值
         mock_session.__enter__.return_value.add.assert_called_once()
@@ -194,7 +194,7 @@ def test_backtest_endpoint_model_not_found():
     with patch("services.rl_service.RLService", return_value=svc):
         resp = client.post(
             "/api/v1/rl/backtest",
-            json={"model_id": "no_such_model", "symbol": "BTCUSDT"},
+            json={"model_id": "no_such_model", "instrument_id": "BTCUSDT.BINANCE"},
         )
         assert resp.status_code == 404
         assert "no_such_model" in resp.json()["detail"]
@@ -216,7 +216,7 @@ def test_backtest_endpoint_ensemble_skips_model_file_check():
     ):
         resp = client.post(
             "/api/v1/rl/backtest",
-            json={"model_id": "ignored", "symbol": "BTCUSDT", "ensemble_id": "ens_1"},
+            json={"model_id": "ignored", "instrument_id": "BTCUSDT.BINANCE", "ensemble_id": "ens_1"},
         )
         assert resp.status_code == 200
         assert resp.json()["data"]["strategy_name"] == "rl_ensemble:ens_1"
@@ -232,13 +232,13 @@ def test_backtest_endpoint_path_traversal_rejected():
     with patch("services.rl_service.RLService", return_value=svc):
         resp = client.post(
             "/api/v1/rl/backtest",
-            json={"model_id": "../etc/passwd", "symbol": "BTCUSDT"},
+            json={"model_id": "../etc/passwd", "instrument_id": "BTCUSDT.BINANCE"},
         )
         assert resp.status_code == 400
         svc.run_backtest_task.assert_not_called()
 
 
-def test_backtest_endpoint_missing_symbol_returns_422():
+def test_backtest_endpoint_missing_instrument_id_returns_422():
     client = _make_app()
     resp = client.post("/api/v1/rl/backtest", json={"model_id": "m1"})
     assert resp.status_code == 422

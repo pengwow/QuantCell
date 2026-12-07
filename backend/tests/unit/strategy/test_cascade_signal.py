@@ -37,7 +37,7 @@ class FakeTable:
 
 
 def _strategy(params, layer=None):
-    cfg = StrategyConfig(name="cascade_signal", symbol="BTCUSDT", params={**params})
+    cfg = StrategyConfig(name="cascade_signal", instrument_id="BTCUSDT.BINANCE", params={**params})
     if layer is not None:
         cfg.params["_cascade_layer"] = layer
     return cascade_signal.CascadeSignalStrategy(cfg)
@@ -46,12 +46,27 @@ def _strategy(params, layer=None):
 def _ctx():
     from strategy import StrategyContext
 
-    return StrategyContext(symbol="BTCUSDT")
+    return StrategyContext(instrument_id="BTCUSDT.BINANCE")
 
 
 def _feed(s, ctx, closes):
     bar = {"close": closes[-1], "open": closes[-1], "high": closes[-1], "low": closes[-1], "volume": 1.0}
     return s.on_bar(bar, ctx)
+
+
+def test_state_position_uses_reassigned_instrument_id_for_reused_instance():
+    """多品种复用策略实例后，config.instrument_id 必须随 adapter 切到 ETH。"""
+    from strategy.rust_adapter import RustStrategyAdapter
+
+    strategy = _strategy({"force_rule": True})
+    adapter = RustStrategyAdapter(strategy, instrument_id="ETHUSDT.BINANCE")
+    # 该策略覆写 on_start 且不调用 super，因此适配器自己持有的 ctx 才是实际传入对象。
+    ctx = adapter._ctx
+    ctx.positions = {"BTCUSDT.BINANCE": 1.0, "ETHUSDT.BINANCE": 0.25}
+    state, _ = strategy._build_request({"close": 100.0}, ctx)
+    assert adapter.instrument_id == "ETHUSDT.BINANCE"
+    assert strategy.config.instrument_id == "ETHUSDT.BINANCE"
+    assert state["position"] == 0.25
 
 
 def test_state_contains_required_features():

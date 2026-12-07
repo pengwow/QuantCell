@@ -86,40 +86,42 @@ NS_TS = re.compile(r"\.\d{9}")
 def test_persist_per_symbol_entries(manager, svc, saved):
     """两个 ref 有效标的：每份 fixed entry 完整（symbol/state/ref_price/plan/fixed_at），
     plan 是逐标的独立 preview 产物（身份互不相同）"""
-    manager._persist_worker_price_plan(1, "grid", {"levels": 20}, {"BTCUSDT": 100.0, "ETHUSDT": 2000.0})
+    manager._persist_worker_price_plan(1, "grid", {"levels": 20}, {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": 2000.0})
 
     assert len(saved) == 1
     wid, plans = saved[0]
     assert wid == 1
-    assert set(plans.keys()) == {"BTCUSDT", "ETHUSDT"}
-    for sym, ref in (("BTCUSDT", 100.0), ("ETHUSDT", 2000.0)):
+    assert set(plans.keys()) == {"BTCUSDT.BINANCE", "ETHUSDT.BINANCE"}
+    for sym, ref in (("BTCUSDT.BINANCE", 100.0), ("ETHUSDT.BINANCE", 2000.0)):
         entry = plans[sym]
-        assert entry["symbol"] == sym
+        assert entry["instrument_id"] == sym
         assert entry["state"] == "fixed"
         assert entry["ref_price"] == ref
         assert entry["plan"] == {"ref_price": ref}
-    assert plans["BTCUSDT"]["plan"] is not plans["ETHUSDT"]["plan"]  # 逐标的独立 preview
+    assert plans["BTCUSDT.BINANCE"]["plan"] is not plans["ETHUSDT.BINANCE"]["plan"]  # 逐标的独立 preview
     assert svc.previews == [("grid", {"levels": 20}, 100.0), ("grid", {"levels": 20}, 2000.0)]
     # 顺序按 ref_prices 输入序
-    assert list(plans.keys()) == ["BTCUSDT", "ETHUSDT"]
+    assert list(plans.keys()) == ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]
 
 
 def test_persist_fixed_at_nanoseconds(manager, svc, saved):
     """fixed_at 是 9 位小数的 ISO 时间戳（纳秒规范，补尾零）"""
-    manager._persist_worker_price_plan(1, "grid", {}, {"BTCUSDT": 100.0})
+    manager._persist_worker_price_plan(1, "grid", {}, {"BTCUSDT.BINANCE": 100.0})
     _, plans = saved[0]
-    assert NS_TS.search(plans["BTCUSDT"]["fixed_at"])
+    assert NS_TS.search(plans["BTCUSDT.BINANCE"]["fixed_at"])
 
 
 def test_persist_mixed_fixed_and_pending(manager, svc, saved):
     """部分标的有效：有价固化、无价/零/负价 pending"""
-    manager._persist_worker_price_plan(1, "grid", {}, {"BTCUSDT": 100.0, "ETHUSDT": None, "LTCUSDT": 0, "XRPUSDT": -5})
+    manager._persist_worker_price_plan(
+        1, "grid", {}, {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": None, "LTCUSDT.BINANCE": 0, "XRPUSDT.BINANCE": -5}
+    )
 
     _, plans = saved[0]
-    assert plans["BTCUSDT"]["state"] == "fixed"
-    assert plans["ETHUSDT"] is None
-    assert plans["LTCUSDT"] is None
-    assert plans["XRPUSDT"] is None
+    assert plans["BTCUSDT.BINANCE"]["state"] == "fixed"
+    assert plans["ETHUSDT.BINANCE"] is None
+    assert plans["LTCUSDT.BINANCE"] is None
+    assert plans["XRPUSDT.BINANCE"] is None
     # 只有 BTCUSDT 触发 preview
     assert [p[2] for p in svc.previews] == [100.0]
 
@@ -128,17 +130,17 @@ def test_persist_preview_error_falls_to_pending(manager, svc, saved):
     """preview 抛 PlanPreviewError：该标的 pending，不炸启动链路"""
     svc.error = PlanPreviewError("REF_PRICE_REQUIRED", "缺参考价")
 
-    manager._persist_worker_price_plan(1, "grid", {}, {"BTCUSDT": 100.0, "ETHUSDT": 2000.0})
+    manager._persist_worker_price_plan(1, "grid", {}, {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": 2000.0})
 
     _, plans = saved[0]
-    assert plans == {"BTCUSDT": None, "ETHUSDT": None}
+    assert plans == {"BTCUSDT.BINANCE": None, "ETHUSDT.BINANCE": None}
 
 
 def test_persist_no_price_plan_skips_db_write(manager, svc, saved):
     """非计划策略：早退不写库（避免无谓 config 写入）"""
     svc.supported = False
 
-    manager._persist_worker_price_plan(1, "dual_ma", {}, {"BTCUSDT": None})
+    manager._persist_worker_price_plan(1, "dual_ma", {}, {"BTCUSDT.BINANCE": None})
 
     assert saved == []
     assert svc.previews == []
@@ -152,8 +154,10 @@ def test_persist_empty_ref_prices_skips_db_write(manager, svc, saved):
 
 def test_persist_resolves_per_symbol_params(manager, svc, saved):
     """D1：固化按标的合并参数——BTC 有覆盖、ETH 无覆盖用公共参数（resolver 唯一出口）"""
-    by_symbol = {"BTCUSDT": {"lower": 100.0}, "ETHUSDT": {"lower": None}}  # None 视同未覆盖
-    manager._persist_worker_price_plan(1, "grid", {"levels": 20}, {"BTCUSDT": 50000.0, "ETHUSDT": 2000.0}, by_symbol)
+    by_instrument = {"BTCUSDT.BINANCE": {"lower": 100.0}, "ETHUSDT.BINANCE": {"lower": None}}  # None 视同未覆盖
+    manager._persist_worker_price_plan(
+        1, "grid", {"levels": 20}, {"BTCUSDT.BINANCE": 50000.0, "ETHUSDT.BINANCE": 2000.0}, by_instrument
+    )
     assert svc.previews[0][1] == {"levels": 20, "lower": 100.0}  # BTC：公共 + 覆盖
     assert svc.previews[1][1] == {"levels": 20}  # ETH：仅公共
 
@@ -180,18 +184,18 @@ class _PlanStrategyRow:
 
 
 class _StubWorkerRow:
-    def __init__(self, symbols=("BTCUSDT",)):
+    def __init__(self, instrument_ids=("BTCUSDT.BINANCE",)):
         self.id = 1
         self.name = "w"
         self.strategy_id = 1
         self.strategy = _PlanStrategyRow()
-        self._symbols = list(symbols)
+        self._instrument_ids = list(instrument_ids)
 
     def get_trading_config_dict(self):
         return {"interval": "1h", "market_type": "spot", "trading_mode": "paper"}
 
-    def get_symbols(self):
-        return list(self._symbols)
+    def get_instrument_ids(self):
+        return list(self._instrument_ids)
 
     def get_config_dict(self):
         return {}
@@ -236,12 +240,29 @@ def _run_start_to_plan(manager, monkeypatch, worker, ref_price=None):
         asyncio.run(manager._do_start_strategy(worker.id, worker, ref_price=ref_price))
 
 
+def test_startup_reads_exchange_from_trading_config(manager, monkeypatch):
+    """ORM 没有 exchange 列；配置为 okx 时不能被默认 binance 掩盖。"""
+    worker = _StubWorkerRow()
+    worker.get_trading_config_dict = lambda: {
+        "exchange": "okx",
+        "interval": "1h",
+        "market_type": "swap",
+        "trading_mode": "paper",
+    }
+    monkeypatch.setattr(
+        "worker.state.strategy_registry",
+        SimpleNamespace(get=lambda wid: SimpleNamespace(is_running=False)),
+    )
+    with pytest.raises(ValueError, match=r"venue.*okx.*不一致"):
+        asyncio.run(manager._do_start_strategy(worker.id, worker))
+
+
 def test_startup_no_refs_fixed_with_spot(manager, svc, saved, spot, monkeypatch):
     """无 ref_prices 启动（重启恢复 / restart / 批量）：条目 fixed 且 ref=现价、plan 非空"""
     _run_start_to_plan(manager, monkeypatch, _StubWorkerRow())
     assert spot.calls == [("BTCUSDT", "spot", "binance")]
     _, plans = saved[0]
-    entry = plans["BTCUSDT"]
+    entry = plans["BTCUSDT.BINANCE"]
     assert entry["state"] == "fixed"
     assert entry["ref_price"] == 666.5
     assert entry["plan"]
@@ -252,32 +273,34 @@ def test_startup_spot_failure_pending_without_block(manager, svc, saved, spot, m
     spot.error = RuntimeError("network unreachable")
     _run_start_to_plan(manager, monkeypatch, _StubWorkerRow())
     _, plans = saved[0]
-    assert plans["BTCUSDT"] is None
+    assert plans["BTCUSDT.BINANCE"] is None
 
 
 def test_startup_popup_refs_win_over_spot(manager, svc, saved, spot, monkeypatch):
     """弹窗逐标的传价：显式价不被现价重锚触碰（现价源零调用）"""
-    _run_start_to_plan(manager, monkeypatch, _StubWorkerRow(), ref_price={"BTCUSDT": 100.0})
+    _run_start_to_plan(manager, monkeypatch, _StubWorkerRow(), ref_price={"BTCUSDT.BINANCE": 100.0})
     assert spot.calls == []
     _, plans = saved[0]
-    assert plans["BTCUSDT"]["ref_price"] == 100.0
+    assert plans["BTCUSDT.BINANCE"]["ref_price"] == 100.0
 
 
 def test_startup_scalar_ref_reanchors_rest(manager, svc, saved, spot, monkeypatch):
     """标量 ref：首标用显式价，其余标的一律现价重锚（不再落 pending）"""
-    _run_start_to_plan(manager, monkeypatch, _StubWorkerRow(symbols=["BTCUSDT", "ETHUSDT"]), ref_price=100.0)
+    _run_start_to_plan(
+        manager, monkeypatch, _StubWorkerRow(instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]), ref_price=100.0
+    )
     _, plans = saved[0]
-    assert plans["BTCUSDT"]["ref_price"] == 100.0
-    assert plans["ETHUSDT"]["state"] == "fixed"
-    assert plans["ETHUSDT"]["ref_price"] == 666.5
+    assert plans["BTCUSDT.BINANCE"]["ref_price"] == 100.0
+    assert plans["ETHUSDT.BINANCE"]["state"] == "fixed"
+    assert plans["ETHUSDT.BINANCE"]["ref_price"] == 666.5
 
 
 def test_anchor_normalizes_market_type_aliases(manager, spot):
     """market_type 别名归一（trading_config 的 future / RL 的 swap → ticker 端点的 futures）"""
-    ref = {"BTCUSDT": None}
+    ref = {"BTCUSDT.BINANCE": None}
     asyncio.run(manager._anchor_missing_refs_with_spot(1, "grid", ref, "binance", "future"))
     assert spot.calls == [("BTCUSDT", "futures", "binance")]
-    assert ref == {"BTCUSDT": 666.5}
+    assert ref == {"BTCUSDT.BINANCE": 666.5}
 
 
 def test_startup_non_plan_strategy_skips_spot(manager, svc, saved, spot, monkeypatch):
@@ -317,8 +340,8 @@ class _DetailWorkerRow:
     def get_trading_config_dict(self):
         return {"exchange": "binance", "market_type": "spot", "trading_mode": "paper"}
 
-    def get_symbols(self):
-        return ["BTCUSDT"]
+    def get_instrument_ids(self):
+        return ["BTCUSDT.BINANCE"]
 
     def get_interval(self):
         return "1h"

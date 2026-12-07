@@ -49,7 +49,7 @@ def _write_task(svc: BacktestService, task_id: str, status: str, result: dict | 
     task = {
         "id": task_id,
         "strategy_name": "dual_ma",
-        "symbols": ["BTCUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
         "timeframes": ["1h"],
         "status": status,
         "created_at": "2026-01-01T00:00:00",
@@ -106,7 +106,7 @@ def test_get_inline_summary_uses_v2_without_result_io(tmp_path) -> None:
     assert data["metrics"]["total_return"] == 1.0
     assert data["metrics"]["sharpe_ratio"] == 2.5
     assert data["strategy_name"] == "dual_ma"
-    assert data["symbols"] == ["BTCUSDT"]
+    assert data["instrument_ids"] == ["BTCUSDT.BINANCE"]
 
 
 def test_get_inline_summary_upgrades_v1_and_persists(tmp_path) -> None:
@@ -172,7 +172,7 @@ def _write_task_full(
     task = {
         "id": task_id,
         "strategy_name": strategy_name,
-        "symbols": ["BTCUSDT"],
+        "instrument_ids": ["BTCUSDT.BINANCE"],
         "timeframes": ["1h"],
         "status": status,
         "created_at": created_at,

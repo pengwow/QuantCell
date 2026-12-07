@@ -33,14 +33,14 @@ def _row(
     round_trip_id: str | None = None,
     realized_pnl: float | None = None,
     exit_time: datetime | None = None,
-    symbol: str = "BTC/USDT",
+    instrument_id: str = "BTCUSDT.BINANCE",
     created_at: datetime | None = None,
 ) -> WorkerTrade:
     """直插 WorkerTrade 行（绕过 sync），fill_id 沿用 paper 口径。"""
     return WorkerTrade(
         worker_id=WORKER_ID,
         fill_id=f"paper:{WORKER_ID}:{fill_id}:{int(ts.timestamp() * 1e9)}",
-        symbol=symbol,
+        instrument_id=instrument_id,
         side=side,
         order_type="MARKET",
         quantity=qty,
@@ -119,20 +119,30 @@ def test_symbol_direction_and_date_filters(db):
                 datetime(2026, 10, 15, 10),
                 created_at=datetime(2026, 10, 15, 10),
             ),
-            _row(2, datetime(2026, 10, 16, 9), "sell", 2000.0, 1.0, rt_b, symbol="ETH/USDT"),
-            _row(3, datetime(2026, 10, 16, 10), "buy", 1990.0, 1.0, rt_b, 10.0, datetime(2026, 10, 16, 10), "ETH/USDT"),
+            _row(2, datetime(2026, 10, 16, 9), "sell", 2000.0, 1.0, rt_b, instrument_id="ETHUSDT.BINANCE"),
+            _row(
+                3,
+                datetime(2026, 10, 16, 10),
+                "buy",
+                1990.0,
+                1.0,
+                rt_b,
+                10.0,
+                datetime(2026, 10, 16, 10),
+                "ETHUSDT.BINANCE",
+            ),
             _row(4, datetime(2026, 10, 17, 9), "buy", 100.0, 1.0),  # 无配对 BTC 行
         ]
     )
     db.commit()
 
     # 标的过滤在行级
-    items, total = crud.get_worker_trades_grouped(db, WORKER_ID, symbol="ETH/USDT")
+    items, total = crud.get_worker_trades_grouped(db, WORKER_ID, instrument_id="ETHUSDT.BINANCE")
     assert total == 1 and items[0]["direction"] == "short"
 
     # 方向过滤在组级：unpaired 组 direction=None 自然被排除
     items, total = crud.get_worker_trades_grouped(db, WORKER_ID, direction="long")
-    assert total == 1 and items[0]["symbol"] == "BTC/USDT"
+    assert total == 1 and items[0]["instrument_id"] == "BTCUSDT.BINANCE"
 
     items, total = crud.get_worker_trades_grouped(db, WORKER_ID, start_time=datetime(2026, 10, 16, 0, 0, 0))
     assert total == 2  # 16 日 ETH 组 + 17 日 unpaired

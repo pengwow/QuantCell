@@ -233,17 +233,17 @@ class TestExchangeAdapter:
             adapter.get_positions()
 
     def test_binance_testnet_wiring(self):
-        """binance+testnet 时使用 binance_testnet_config 并实例化 BinanceAdapter"""
+        """binance+testnet 时使用 binance_testnet_config 并经 create_session 工厂装配"""
         with (
             mock.patch.object(adapter_mod, "AXON_AVAILABLE", True),
-            mock.patch.object(adapter_mod, "_BinanceAdapter") as mock_adapter_cls,
+            mock.patch.object(adapter_mod, "_create_session") as mock_create,
             mock.patch.object(adapter_mod, "_binance_testnet_config") as mock_cfg,
         ):
             adapter = adapter_mod.ExchangeAdapter("binance", testnet=True)
 
         mock_cfg.assert_called_once()
-        mock_adapter_cls.assert_called_once_with(mock_cfg.return_value)
-        assert adapter._adapter is mock_adapter_cls.return_value
+        mock_create.assert_called_once_with("binance", mock_cfg.return_value)
+        assert adapter._adapter is mock_create.return_value
 
     def test_fetch_ohlcv_delegates_with_limit(self):
         """fetch_ohlcv 转发到底层 axon 适配器，返回 list[dict] 并保留 limit"""
@@ -277,27 +277,41 @@ class TestExchangeAdapter:
             adapter.fetch_ohlcv("BTCUSDT", "1m", 10)
 
     def test_binance_mainnet_wiring(self):
-        """binance 非 testnet 时使用 ExchangeConfig(exchange_id=BINANCE, testnet=False)"""
+        """binance 非 testnet 时构造完整主网 ExchangeConfig（枚举=Binance + fapi 主网域，必填凭证走空串）"""
         with (
             mock.patch.object(adapter_mod, "AXON_AVAILABLE", True),
-            mock.patch.object(adapter_mod, "_BinanceAdapter"),
+            mock.patch.object(adapter_mod, "_create_session"),
             mock.patch.object(adapter_mod, "_ExchangeConfig") as mock_cfg,
             mock.patch.object(adapter_mod, "_ExchangeId") as mock_eid,
         ):
             adapter_mod.ExchangeAdapter("binance", testnet=False)
-        mock_cfg.assert_called_once_with(exchange_id=mock_eid.BINANCE, testnet=False)
+        mock_cfg.assert_called_once_with(
+            exchange_id=mock_eid.Binance,
+            api_key="",
+            api_secret="",
+            rest_base_url="https://fapi.binance.com",
+            ws_url="wss://fstream.binance.com/ws",
+            testnet=False,
+        )
 
     def test_okx_mainnet_wiring(self):
-        """okx 非 testnet 时使用 ExchangeConfig(exchange_id=OKX, testnet=False) 并实例化 OkxAdapter"""
+        """okx 非 testnet 时构造完整主网 ExchangeConfig（枚举=Okx，修复历史 .OKX AttributeError）"""
         with (
             mock.patch.object(adapter_mod, "AXON_AVAILABLE", True),
-            mock.patch.object(adapter_mod, "_OkxAdapter"),
+            mock.patch.object(adapter_mod, "_create_session") as mock_create,
             mock.patch.object(adapter_mod, "_ExchangeConfig") as mock_cfg,
             mock.patch.object(adapter_mod, "_ExchangeId") as mock_eid,
         ):
             adapter = adapter_mod.ExchangeAdapter("okx", testnet=False)
-        mock_cfg.assert_called_once_with(exchange_id=mock_eid.OKX, testnet=False)
-        assert adapter._adapter is not None
+        mock_cfg.assert_called_once_with(
+            exchange_id=mock_eid.Okx,
+            api_key="",
+            api_secret="",
+            rest_base_url="https://www.okx.com",
+            ws_url="wss://ws.okx.com:8443/ws/v5",
+            testnet=False,
+        )
+        assert adapter._adapter is mock_create.return_value
 
 
 class TestExchangeAdapterProxy:

@@ -24,7 +24,7 @@ def _trade(worker_id: int, pnl: float) -> WorkerTrade:
     return WorkerTrade(
         worker_id=worker_id,
         fill_id=f"t-{worker_id}-{pnl}",
-        symbol="BTC/USDT",
+        instrument_id="BTCUSDT.BINANCE",
         side="buy",
         order_type="market",
         quantity=0.01,

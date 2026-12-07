@@ -7,7 +7,7 @@ from strategy.templates.factor_timing import FactorTiming
 
 
 def _ctx() -> StrategyContext:
-    return StrategyContext(symbol="BTCUSDT")
+    return StrategyContext(instrument_id="BTCUSDT.BINANCE")
 
 
 def _bar(close: float = 100.0) -> dict:

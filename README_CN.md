@@ -119,7 +119,7 @@ QuantCell 是一款 AI 原生的量化交易系统，以 Rust 核心为交易引
 
 | 类别 | 技术 |
 |------|------|
-| 后端语言 | Python 3.14 |
+| 后端语言 | Python 3.15 |
 | Web 框架 | FastAPI 0.136（uvicorn） |
 | 交易引擎 | Rust 核心（PyO3，path 依赖） |
 | 数据库 | DuckDB 1.4 + Parquet + SQLAlchemy 2 + Alembic |

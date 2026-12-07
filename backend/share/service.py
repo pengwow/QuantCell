@@ -3,7 +3,7 @@ Worker 分享系统 业务逻辑层
 
 build_snapshot() 严格白名单聚合：
 - 复用 worker.stats_service.StatsService.get_overview() 获取 KPI / 收益曲线 / 盈亏分布
-- 持仓仅投影白名单字段（symbol / side / quantity / entry_price / current_price /
+- 持仓仅投影白名单字段（instrument_id / side / quantity / entry_price / current_price /
   unrealized_pnl / pnl_percentage / open_time）
 - 绝不暴露：strategy_code、worker_params、initial_capital、api_key、
   trades、orders、logs、leverage 详细阈值、mark_price、liquidation_price、margin_used
@@ -51,7 +51,7 @@ def _to_json_safe(obj: Any) -> Any:
 
 # 持仓白名单字段 —— 顺序敏感，前端按此顺序展示
 POSITION_SNAPSHOT_FIELDS = (
-    "symbol",
+    "instrument_id",
     "side",
     "quantity",
     "entry_price",
@@ -70,25 +70,23 @@ WORKER_SNAPSHOT_FIELDS = (
     "interval",
     "market_type",
     "trading_mode",
-    "symbols",
+    "instrument_ids",
     "created_at",
     "started_at",
 )
 
 
-def _extract_symbols_from_trading_config(trading_config_str: str) -> list:
-    """从 trading_config JSON 中提取交易标的列表（非敏感）"""
+def _extract_instrument_ids_from_trading_config(trading_config_str: str) -> list[str]:
+    """从 trading_config JSON 提取公开的完整合约 ID（非敏感）。"""
     if not trading_config_str:
         return []
     try:
         cfg = json.loads(trading_config_str)
     except json.JSONDecodeError, TypeError:
         return []
-    symbols_cfg = cfg.get("symbols_config", {}) or {}
-    items = symbols_cfg.get("symbols") or []
-    if isinstance(items, list):
-        return [str(s) for s in items if s]
-    return []
+    section = cfg.get("instruments_config", {}) or {}
+    items = section.get("instrument_ids") or []
+    return [str(item) for item in items if item] if isinstance(items, list) else []
 
 
 def _filter_worker(worker: Worker) -> dict:
@@ -103,7 +101,7 @@ def _filter_worker(worker: Worker) -> dict:
         "interval": worker.get_interval(),
         "market_type": _safe_get_trading_cfg_field(trading_cfg, "market_type"),
         "trading_mode": _safe_get_trading_cfg_field(trading_cfg, "trading_mode"),
-        "symbols": _extract_symbols_from_trading_config(trading_cfg),
+        "instrument_ids": _extract_instrument_ids_from_trading_config(trading_cfg),
         "created_at": worker.created_at.isoformat() if worker.created_at else None,
         "started_at": worker.started_at.isoformat() if worker.started_at else None,
     }
@@ -131,7 +129,7 @@ def _filter_position(p: WorkerPosition) -> dict:
         pnl_pct = 0.0
 
     return {
-        "symbol": p.symbol,
+        "instrument_id": p.instrument_id,
         # 取值随 WorkerPosition 列改名切换；"side" 是对外投影契约键，保持不变
         "side": p.position_side,
         "quantity": float(p.quantity or 0),

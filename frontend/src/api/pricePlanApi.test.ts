@@ -39,12 +39,14 @@ describe('pricePlanApi', () => {
     expect(query).not.toHaveProperty('params');
   });
 
-  it('getWorkerPlan 无 symbol 时不带查询，有 symbol 时带 { symbol }', async () => {
+  it('getWorkerPlan 按完整 instrument_id 查询，不发送旧 symbol 参数', async () => {
     await getWorkerPlan(42);
     expect(mockedGet).toHaveBeenLastCalledWith('/workers/42/plan', undefined);
 
-    await getWorkerPlan(42, 'ETHUSDT');
-    expect(mockedGet).toHaveBeenLastCalledWith('/workers/42/plan', { symbol: 'ETHUSDT' });
+    await getWorkerPlan(42, 'ETHUSDT-PERP.BINANCE');
+    expect(mockedGet).toHaveBeenLastCalledWith('/workers/42/plan', {
+      instrument_id: 'ETHUSDT-PERP.BINANCE',
+    });
   });
 
   it('KLINE_INTERVALS 白名单与后端一致', () => {

@@ -128,7 +128,7 @@ def test_money_columns_readout_types() -> None:
             WorkerTrade(
                 worker_id=1,
                 fill_id="f1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="market",
                 quantity="0.12345678",  # str 写入保真 8 位小数
@@ -142,7 +142,7 @@ def test_money_columns_readout_types() -> None:
             WorkerOrder(
                 worker_id=1,
                 client_order_id="o1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 side="buy",
                 order_type="limit",
                 status="NEW",
@@ -153,7 +153,7 @@ def test_money_columns_readout_types() -> None:
             WorkerPosition(
                 worker_id=1,
                 position_id="p1",
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
                 position_side="long",
                 quantity=2.0,
                 entry_price="123.45678901",

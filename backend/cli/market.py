@@ -34,6 +34,7 @@ from typing import Annotated
 
 import typer
 
+from cli._common import echo_json
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -66,6 +67,40 @@ def _get_exchange_config(exchange: str = "binance") -> dict[str, Any]:
         return {"enableRateLimit": True}
 
 
+def _fetch_ohlcv(symbol: str, timeframe: str, limit: int, exchange: str) -> list:
+    """拉取交易所原始 OHLCV 数组。
+
+    文本格式化（get_klines）与 --json 机器可读输出共用同一取数路径；
+    异常直接上抛，由调用方按输出模式处理。
+    """
+    from ccxt import binance as binance_exchange
+
+    config = _get_exchange_config(exchange)
+    ex = binance_exchange(config)
+
+    # 转换时间周期格式
+    tf_map = {
+        "1m": "1m",
+        "3m": "3m",
+        "5m": "5m",
+        "15m": "15m",
+        "30m": "30m",
+        "1h": "1h",
+        "2h": "2h",
+        "4h": "4h",
+        "6h": "6h",
+        "8h": "8h",
+        "12h": "12h",
+        "1d": "1d",
+        "3d": "3d",
+        "1w": "1w",
+        "1M": "1M",
+    }
+    tf = tf_map.get(timeframe, timeframe)
+
+    return ex.fetch_ohlcv(symbol.upper(), tf, limit=min(limit, 1000))
+
+
 def get_klines(
     symbol: str,
     timeframe: str = "1h",
@@ -85,33 +120,8 @@ def get_klines(
         str: K线数据或错误信息
     """
     try:
-        from ccxt import binance as binance_exchange
-
-        config = _get_exchange_config(exchange)
-        ex = binance_exchange(config)
-
-        # 转换时间周期格式
-        tf_map = {
-            "1m": "1m",
-            "3m": "3m",
-            "5m": "5m",
-            "15m": "15m",
-            "30m": "30m",
-            "1h": "1h",
-            "2h": "2h",
-            "4h": "4h",
-            "6h": "6h",
-            "8h": "8h",
-            "12h": "12h",
-            "1d": "1d",
-            "3d": "3d",
-            "1w": "1w",
-            "1M": "1M",
-        }
-        tf = tf_map.get(timeframe, timeframe)
-
         # 获取K线数据
-        ohlcv = ex.fetch_ohlcv(symbol.upper(), tf, limit=min(limit, 1000))
+        ohlcv = _fetch_ohlcv(symbol, timeframe, limit, exchange)
 
         if not ohlcv:
             return f"未找到 {symbol} 的 K 线数据"
@@ -142,6 +152,33 @@ def get_klines(
         return f"错误: 获取 K 线数据失败: {e}"
 
 
+def _fetch_ticker(symbol: str, exchange: str) -> dict:
+    """拉取交易所原始 ticker dict（文本格式化与 --json 输出共用；异常上抛由调用方处理）。"""
+    from ccxt import binance as binance_exchange
+
+    config = _get_exchange_config(exchange)
+    ex = binance_exchange(config)
+    return ex.fetch_ticker(symbol.upper())
+
+
+def _ticker_payload(symbol: str, ticker: dict) -> dict[str, Any]:
+    """把 ccxt ticker 收敛为稳定的机器可读字段（与 fetch 命令 24h_ticker 口径一致）。"""
+    return {
+        "symbol": symbol,
+        "ticker": {
+            "last": ticker.get("last"),
+            "change": ticker.get("change"),
+            "percentage": ticker.get("percentage"),
+            "baseVolume": ticker.get("baseVolume"),
+            "quoteVolume": ticker.get("quoteVolume"),
+            "high": ticker.get("high"),
+            "low": ticker.get("low"),
+            "bid": ticker.get("bid"),
+            "ask": ticker.get("ask"),
+        },
+    }
+
+
 def get_ticker(
     symbol: str,
     exchange: str = "binance",
@@ -157,12 +194,7 @@ def get_ticker(
         str: 行情数据或错误信息
     """
     try:
-        from ccxt import binance as binance_exchange
-
-        config = _get_exchange_config(exchange)
-        ex = binance_exchange(config)
-
-        ticker = ex.fetch_ticker(symbol.upper())
+        ticker = _fetch_ticker(symbol, exchange)
 
         if not ticker:
             return f"未找到 {symbol} 的行情数据"
@@ -323,14 +355,50 @@ def fetch_market_data(
 # ==================== CLI 命令 ====================
 
 
+def _echo_json_from_str(result: str) -> None:
+    """把底层函数已返回的契约 JSON 字符串经 echo_json 统一格式输出。
+
+    get_crypto_symbols / fetch_market_data 本身返回 {"success": ..., ...} JSON；
+    --json 模式下解析后重打，保证与 _common.echo_json 同一缩进/键序契约。
+    失败（success=false）时退出码置 1，便于 agent 子进程判定。
+    ponytail: 假定底层函数必返回合法 JSON（模块内自产），不做二次容错。
+    """
+    payload = json.loads(result)
+    echo_json(payload)
+    if not payload.get("success"):
+        raise typer.Exit(1)
+
+
 @app.command("klines")
 def cli_klines(
     symbol: Annotated[str, typer.Option("--symbol", "-s", help="交易对，如 BTCUSDT")],
     timeframe: Annotated[str, typer.Option("--timeframe", "-t", help="时间周期")] = "1h",
     limit: Annotated[int, typer.Option("--limit", "-l", help="返回条数")] = 100,
     exchange: Annotated[str, typer.Option("--exchange", "-e", help="交易所")] = "binance",
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
 ):
     """获取K线数据"""
+    if as_json:
+        # --json 要求 stdout 是单段可解析 JSON：logger sink 是 stdout，
+        # 因此错误只通过 {"success": false, "error": ...} 载荷回传，不再打日志
+        try:
+            ohlcv = _fetch_ohlcv(symbol, timeframe, limit, exchange)
+        except Exception as e:
+            echo_json({"symbol": symbol, "timeframe": timeframe, "error": str(e)}, success=False)
+            raise typer.Exit(1) from e
+        # JSON 模式输出全量数据（文本模式仅展示最近 10 条）
+        echo_json(
+            {
+                "symbol": symbol,
+                "timeframe": timeframe,
+                "count": len(ohlcv),
+                "klines": [
+                    dict(zip(("timestamp", "open", "high", "low", "close", "volume"), item, strict=False))
+                    for item in ohlcv
+                ],
+            }
+        )
+        return
     result = get_klines(symbol, timeframe, limit, exchange)
     typer.echo(result)
 
@@ -339,8 +407,20 @@ def cli_klines(
 def cli_ticker(
     symbol: Annotated[str, typer.Option("--symbol", "-s", help="交易对，如 BTCUSDT")],
     exchange: Annotated[str, typer.Option("--exchange", "-e", help="交易所")] = "binance",
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
 ):
     """获取最新行情"""
+    if as_json:
+        try:
+            ticker = _fetch_ticker(symbol, exchange)
+        except Exception as e:
+            echo_json({"symbol": symbol, "error": str(e)}, success=False)
+            raise typer.Exit(1) from e
+        if not ticker:
+            echo_json({"symbol": symbol, "error": f"未找到 {symbol} 的行情数据"}, success=False)
+            raise typer.Exit(1)
+        echo_json(_ticker_payload(symbol, ticker))
+        return
     result = get_ticker(symbol, exchange)
     typer.echo(result)
 
@@ -351,9 +431,13 @@ def cli_symbols(
     filter: Annotated[str, typer.Option("--filter", "-f", help="过滤条件，如 USDT")] = "USDT",
     limit: Annotated[int, typer.Option("--limit", "-l", help="返回数量")] = 100,
     market_type: Annotated[str, typer.Option("--market-type", help="市场类型：spot/future")] = "spot",
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
 ):
     """获取交易对列表"""
     result = get_crypto_symbols(exchange, filter, limit, market_type)
+    if as_json:
+        _echo_json_from_str(result)
+        return
     typer.echo(result)
 
 
@@ -364,9 +448,13 @@ def cli_fetch(
     interval: Annotated[str, typer.Option("--interval", "-i", help="K线时间周期")] = "1h",
     limit: Annotated[int, typer.Option("--limit", "-l", help="返回数据条数")] = 100,
     market_type: Annotated[str, typer.Option("--market-type", help="市场类型：spot/future")] = "spot",
+    as_json: Annotated[bool, typer.Option("--json", help='输出机器可读 JSON（{"success": true, ...}）')] = False,
 ):
     """获取市场数据（综合接口）"""
     result = fetch_market_data(symbol, data_type, interval, limit, market_type)
+    if as_json:
+        _echo_json_from_str(result)
+        return
     typer.echo(result)
 
 

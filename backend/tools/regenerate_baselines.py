@@ -30,56 +30,56 @@ from backtest.baseline import BaselineBacktestService, make_synthetic_kline
 STRATEGIES = [
     {
         "name": "dual_ma",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "llm_signal",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "trend_follow",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "mean_reversion",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "mean_reversion_rl",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "momentum",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "grid",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "cross_sectional",
-        "symbol": "BTCUSDT",
-        "spot_symbol": None,
+        "instrument_id": "BTCUSDT.BINANCE",
+        "spot_instrument_id": None,
         "funding_csv": None,
     },
     {
         "name": "funding_arbitrage",
-        "symbol": "BTCUSDT-PERP",
-        "spot_symbol": "BTCUSDT",
+        "instrument_id": "BTCUSDT-PERP.BINANCE",
+        "spot_instrument_id": "BTCUSDT.BINANCE",
         "funding_csv": "_auto_",  # 自动生成 funding CSV
     },
 ]
@@ -168,13 +168,13 @@ def regenerate_all_baselines() -> int:
                 try:
                     svc = BaselineBacktestService(
                         strategy_name=name,
-                        symbol=cfg["symbol"],
+                        instrument_id=cfg["instrument_id"],
                         start=start,
                         end=end,
                         output_dir=output_dir,
                         data=df,
                         funding_history_path=funding_csv,
-                        spot_symbol=cfg["spot_symbol"],
+                        spot_instrument_id=cfg["spot_instrument_id"],
                     )
                     t0 = time.time()
                     svc.run()

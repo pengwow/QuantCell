@@ -22,7 +22,12 @@ from research import ws as research_ws
 from research.job import make_runner, research_job_manager
 from research.scenario import get_scenario
 from research.scenarios.factor import load_seed_factor
-from research.schemas import ResearchCreateReq, ResearchExtendReq, ResearchTrialBatchReq
+from research.schemas import (
+    ResearchCreateReq,
+    ResearchExtendReq,
+    ResearchTrialBatchReq,
+    validate_instrument_map,
+)
 from utils.auth import authenticate_request, get_current_user
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
@@ -344,7 +349,7 @@ def _run_backtest_task(
     *,
     strategy_name: str,
     params: dict[str, Any],
-    symbols: list[str],
+    instrument_ids: list[str],
     interval: str,
     start: str,
     end: str,
@@ -365,7 +370,7 @@ def _run_backtest_task(
     request = BacktestRunRequest(
         strategy_config=StrategyConfig(strategy_name=strategy_name, params=params),
         backtest_config=BacktestConfig(
-            symbols=symbols,
+            instrument_ids=instrument_ids,
             interval=interval,
             start_time=start,
             end_time=end,
@@ -419,12 +424,19 @@ def trial_to_backtest(
 
     # 标的/周期/窗口全部取会话记录的真值：缺必需项直接报错，不默认全市场/全历史
     symbols = [str(s).strip() for s in (cfg.get("symbols") or []) if str(s).strip()]
+    instrument_ids = [str(s).strip() for s in (cfg.get("instrument_ids") or []) if str(s).strip()]
     interval = str(cfg.get("interval") or "").strip()
     start = str(cfg.get("start") or "").strip()
     end = str(cfg.get("end") or "").strip()
     missing = [
         key
-        for key, value in (("symbols", symbols), ("interval", interval), ("start", start), ("end", end))
+        for key, value in (
+            ("symbols", symbols),
+            ("instrument_ids", instrument_ids),
+            ("interval", interval),
+            ("start", start),
+            ("end", end),
+        )
         if not value
     ]
     if missing:
@@ -432,6 +444,10 @@ def trial_to_backtest(
             status_code=400,
             detail=f"会话配置缺少 {', '.join(missing)}，无法确定回测标的与数据窗口",
         )
+    try:
+        validate_instrument_map(symbols, instrument_ids, str(cfg.get("candle_type") or "spot"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"会话标的映射无效：{exc}") from exc
 
     reused = bool(promoted)
     if reused:
@@ -449,7 +465,7 @@ def trial_to_backtest(
         strategy_name=strategy_name,
         # trial 任务规格里的 params 原样传给回测；没有就不传（不编默认参数）
         params=dict((payload.get("task") or {}).get("params") or {}),
-        symbols=symbols,
+        instrument_ids=instrument_ids,
         interval=interval,
         start=start,
         end=end,

@@ -527,6 +527,26 @@
   margin-top: 6px;
 }
 
+/* ==================== dangerous 工具审批卡（spec unify-agent-tool-integration Task 8） ==================== */
+/* 红色系由 antd Alert type=error 提供；上间距与 .tool-chain 同档，紧跟工具链展示 */
+.approval-card {
+  margin-top: 10px;
+}
+
+/* 参数摘要：mono 11 + 限高滚动，防超长命令刷屏（后端已脱敏截断，这里兜排版） */
+.approval-params {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  word-break: break-all;
+  max-height: 120px;
+  overflow: auto;
+}
+
+.approval-hint {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
 /* ==================== 消息内折叠块（工具结果 / 思考过程） ==================== */
 .collapse-block {
   margin-top: 8px;
@@ -1187,16 +1207,26 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
-  max-width: 100%;
   border: 1px solid var(--border-color);
   border-radius: 8px;
   padding: 2px 8px;
   background: var(--agent-header-bg);
   transition: border-color 160ms ease-out;
-  /* 基准 210px，挤不下时才让宽（选中值单行省略，换 worker 不会因此换行） */
-  flex: 0 1 210px;
-  min-width: 104px;
+  /* 视口定宽：宽度只由视口决定（320px 基准，窄视口 42vw 平滑收缩），与 worker
+     名字长短、状态 chip 完全无关。勿改回 flex-basis 方案——flex: 0 1 <basis> 在
+     父容器空间紧张时会走收缩分配，分配量受内容尺寸影响，实测同屏宽下 320px 会
+     跳变回 216px（flex-basis 只是「期望值」，width 才是「定值」）；
+     名字长短由单行省略兜底，压缩让位次序不变：标题先省略 → 选择器让宽 → 永不换行 */
+  flex: 0 0 auto;
+  width: min(320px, 42vw);
+  /* 极窄视口（<314px）保底，避免选择器缩没 */
+  min-width: 132px;
+}
+
+/* 容器定宽后 Select 撑满容器（不跟内容走） */
+.wb-worker-select .ant-select {
+  width: 100%;
+  min-width: 0;
 }
 
 /* 选中值与下拉选项都单行省略：长名不换行、短名不抖动。
@@ -1597,3 +1627,8 @@
 /* D 重训台账 */
 
 /* 警示条：warning 35% 边 + 7% 底（§2.3 tint） */
+
+/* 工具管理表选中行（联动近 7 天指标区）：info 8% 底，与 qc-chip.info 同色语 */
+.tm-row-selected > td {
+  background: color-mix(in srgb, var(--qc-info) 8%, transparent) !important;
+}

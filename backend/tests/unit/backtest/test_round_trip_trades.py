@@ -16,7 +16,7 @@ from backtest.backtest_loop import BacktestLoop
 # 契约定稿字段全集（19 个，小写）
 CONTRACT_FIELDS = {
     "trade_id",
-    "symbol",
+    "instrument_id",
     "timestamp",
     "formatted_time",
     "entry_time",
@@ -97,7 +97,7 @@ ENGINE_FILLS = [
 
 
 def test_contract_fields_exact():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     assert len(trades) == 3
     # 字段集必须与契约完全一致：不允许缺字段，也不允许回流大写兼容字段
     for tr in trades:
@@ -105,10 +105,10 @@ def test_contract_fields_exact():
 
 
 def test_identity_and_side_semantics():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     for i, tr in enumerate(trades):
-        assert tr["trade_id"] == f"rt-BTCUSDT-{i + 1}"
-        assert tr["symbol"] == "BTCUSDT"
+        assert tr["trade_id"] == f"rt-BTCUSDT.BINANCE-{i + 1}"
+        assert tr["instrument_id"] == "BTCUSDT.BINANCE"
         assert tr["status"] == "closed"
     # 前两笔 net_quantity<0 → 做多: 开仓 buy / 平仓 sell
     assert trades[0]["direction"] == "long"
@@ -124,7 +124,7 @@ def test_identity_and_side_semantics():
 
 
 def test_fill_association_from_engine():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     assert trades[0]["entry_fill_ids"] == [0]
     assert trades[0]["exit_fill_ids"] == [1]
     # 加仓场景: 两笔开仓 fill 都归属同一条 trade
@@ -135,7 +135,7 @@ def test_fill_association_from_engine():
 
 
 def test_fills_assembly():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     for tr in trades:
         fills = tr["fills"]
         # fill 条数 = 开仓 fill + 平仓 fill（FLAT_TO_FLAT 下平仓也可能多条）
@@ -165,7 +165,7 @@ def test_fills_skipped_when_detail_missing():
 
 
 def test_pnl_and_prices_from_engine():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     # pnl 直接取引擎 realized_pnl, 不再手算
     assert trades[0]["pnl"] == 10.0
     assert trades[0]["entry_price"] == 100.0
@@ -180,7 +180,7 @@ def test_pnl_and_prices_from_engine():
 
 
 def test_timestamps():
-    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    trades = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     t0, t2 = trades[0], trades[2]
     # timestamp 是开仓秒级；exit_timestamp 是平仓秒级
     assert t0["timestamp"] == 1_700_000_000
@@ -199,7 +199,7 @@ def test_empty_input():
 def test_trade_id_unique_across_symbols():
     # 多品种结果会在 Python 侧聚合 trades,各品种独立编号,trade_id 必须全局唯一
     # (曾因每品种各自 rt-N 撞号导致前端 React duplicate key 报错)
-    btc = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT", ENGINE_FILLS)
+    btc = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "BTCUSDT.BINANCE", ENGINE_FILLS)
     ltc = BacktestLoop._format_round_trip_trades(ENGINE_TRADES, "LTCUSDT", ENGINE_FILLS)
     ids = [tr["trade_id"] for tr in btc + ltc]
     assert len(ids) == len(set(ids))

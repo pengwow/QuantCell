@@ -72,7 +72,7 @@ const ORDER_TYPE_LABEL_KEYS: Record<string, string> = {
 interface OrderRow {
   key: string;
   order_id: string;
-  symbol: string;
+  instrument_id: string;
   side: string;
   position_side?: PositionSide;
   reduce_only?: boolean;
@@ -88,7 +88,7 @@ interface OrderRow {
 interface MergedTradeRow {
   key: string;
   order_id: string;
-  symbol: string;
+  instrument_id: string;
   side: string;
   position_side?: PositionSide;
   reduce_only?: boolean;
@@ -103,7 +103,7 @@ interface MergedTradeRow {
 }
 
 interface FilterValues {
-  symbol?: string;
+  instrument_id?: string;
   side?: string;
   order_type?: string;
   time_range?: [Dayjs, Dayjs];
@@ -128,7 +128,7 @@ const orderParamsOf = (
   targetSize: number,
   mode: { status: 'OPEN' } | { exclude_open: true },
 ) => ({
-  symbol: applied.symbol || undefined,
+  instrument_id: applied.instrument_id || undefined,
   side: applied.side || undefined, // 交易方向 buy/sell（仓位页签的 side 是 long/short，语义不同）
   order_type: applied.order_type || undefined,
   ...(applied.time_range?.length === 2
@@ -143,7 +143,7 @@ const orderParamsOf = (
 });
 
 const tradeParamsOf = (applied: FilterValues, targetPage: number, targetSize: number): TradeQueryParams => ({
-  symbol: applied.symbol || undefined,
+  instrument_id: applied.instrument_id || undefined,
   side: applied.side || undefined, // canonical 值直传，后端归一兜底
   order_type: applied.order_type || undefined,
   ...(applied.time_range?.length === 2
@@ -160,7 +160,7 @@ const toOrderRows = (items: OrderInfo[]): OrderRow[] =>
   items.map((o) => ({
     key: `order-${o.client_order_id || o.venue_order_id}`,
     order_id: String(o.client_order_id || o.venue_order_id || ''),
-    symbol: String(o.symbol),
+    instrument_id: String(o.instrument_id),
     side: String(o.side || ''),
     position_side: o.position_side,
     reduce_only: o.reduce_only,
@@ -208,12 +208,12 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
 
   // ---------- 数据加载（按激活页签） ----------
 
-  // 仓位行数天然个位数（每 symbol 至多一行），接口无分页——分页观感由 DataTable 本地切片补齐
+  // 仓位行数天然个位数（每 instrument_id 至多一行），接口无分页——分页观感由 DataTable 本地切片补齐
   const fetchPositions = useCallback(
     async (applied: FilterValues) => {
       const items = await workerApi.getPositions(workerId, {
         status: 'OPEN',
-        symbol: applied.symbol || undefined,
+        instrument_id: applied.instrument_id || undefined,
         side: applied.side || undefined,
       });
       setPositions(items ?? []);
@@ -248,7 +248,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
         (res?.items ?? []).map((tr) => ({
           key: `trade-${tr.fill_id}`,
           order_id: tr.fill_id,
-          symbol: tr.symbol,
+          instrument_id: tr.instrument_id,
           side: tr.side || '',
           position_side: tr.position_side,
           reduce_only: tr.reduce_only,
@@ -338,7 +338,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
         timestampedFilename('worker_positions', workerId),
         positions,
         [
-          { header: t('symbol'), accessor: 'symbol' },
+          { header: t('instrument_id'), accessor: 'instrument_id' },
           { header: t('worker_position_side'), accessor: 'position_side' },
           { header: t('leverage'), accessor: (r) => r.leverage ?? '' },
           { header: t('quantity'), accessor: 'quantity' },
@@ -362,7 +362,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
         toOrderRows(res?.items ?? []),
         [
           { header: t('worker_order_id'), accessor: 'order_id' },
-          { header: t('symbol'), accessor: 'symbol' },
+          { header: t('instrument_id'), accessor: 'instrument_id' },
           { header: t('direction'), accessor: 'side' },
           { header: t('type'), accessor: 'order_type' },
           { header: t('worker_order_price'), accessor: (r) => r.price ?? '' },
@@ -378,7 +378,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
         timestampedFilename('worker_trades', workerId),
         (res?.items ?? []).map((tr) => ({
           order_id: tr.fill_id,
-          symbol: tr.symbol,
+          instrument_id: tr.instrument_id,
           side: tr.side || '',
           position_side: tr.position_side ?? '',
           reduce_only: tr.reduce_only,
@@ -390,7 +390,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
         })),
         [
           { header: t('worker_order_id'), accessor: 'order_id' },
-          { header: t('symbol'), accessor: 'symbol' },
+          { header: t('instrument_id'), accessor: 'instrument_id' },
           { header: t('direction'), accessor: 'side' },
           { header: t('position_side'), accessor: 'position_side' },
           { header: t('reduce_only'), accessor: (r) => (r.reduce_only == null ? '' : r.reduce_only ? 'true' : 'false') },
@@ -414,12 +414,12 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
 
   const positionColumns: TableColumnsType<PositionInfo> = [
     {
-      title: t('symbol'),
-      dataIndex: 'symbol',
-      key: 'symbol',
-      render: (symbol: string, record: PositionInfo) => (
+      title: t('instrument_id'),
+      dataIndex: 'instrument_id',
+      key: 'instrument_id',
+      render: (instrument_id: string, record: PositionInfo) => (
         <Space size={4}>
-          <span className="qc-mono">{symbol}</span>
+          <span className="qc-mono">{instrument_id}</span>
           <span className="qc-chip quiet">{t('worker_perpetual')}</span>
           {record.leverage ? <span className="qc-chip quiet">{record.leverage}x</span> : null}
         </Space>
@@ -551,10 +551,10 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
       ),
     },
     {
-      title: t('symbol'),
-      dataIndex: 'symbol',
-      key: 'symbol',
-      render: (symbol: string) => <span className="qc-mono">{symbol}</span>,
+      title: t('instrument_id'),
+      dataIndex: 'instrument_id',
+      key: 'instrument_id',
+      render: (instrument_id: string) => <span className="qc-mono">{instrument_id}</span>,
     },
     {
       title: t('direction'),
@@ -641,10 +641,10 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
       ),
     },
     {
-      title: t('symbol'),
-      dataIndex: 'symbol',
-      key: 'symbol',
-      render: (symbol: string) => <span className="qc-mono">{symbol}</span>,
+      title: t('instrument_id'),
+      dataIndex: 'instrument_id',
+      key: 'instrument_id',
+      render: (instrument_id: string) => <span className="qc-mono">{instrument_id}</span>,
     },
     {
       title: t('direction'),
@@ -794,7 +794,7 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
           items={tabItems}
         />
 
-        {/* 筛选面板（全页签；仓位接口只支持 symbol/持仓方向，订单/成交另加类型与时间） */}
+        {/* 筛选面板（全页签；仓位接口只支持 instrument_id/持仓方向，订单/成交另加类型与时间） */}
         {filterCollapsed && (
           <Form
             form={form}
@@ -802,8 +802,8 @@ const WorkerOrderTab: React.FC<WorkerOrderTabProps> = ({ workerId, active = true
             onFinish={handleApplyFilter}
             style={{ marginBottom: 16, rowGap: 8 }}
           >
-            <Form.Item name="symbol" label={t('trading_pair')}>
-              <Input placeholder={t('worker_symbol_placeholder')} allowClear style={{ width: 150 }} />
+            <Form.Item name="instrument_id" label={t('trading_pair')}>
+              <Input placeholder={t('worker_instrument_id_placeholder')} allowClear style={{ width: 150 }} />
             </Form.Item>
             {subTab === 'positions' ? (
               <Form.Item name="side" label={t('worker_position_side')}>

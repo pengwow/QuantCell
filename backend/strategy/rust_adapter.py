@@ -10,17 +10,17 @@ Rust 侧 axon_quant.worker.BacktestRunner 期望策略实现 `decide(bar_dict) -
     from strategy.rust_adapter import RustStrategyAdapter
     from axon_quant import worker
 
-    adapter = RustStrategyAdapter(base_strategy)
+    adapter = RustStrategyAdapter(base_strategy, instrument_id="BTCUSDT.BINANCE")
     runner = worker.BacktestRunner(initial_cash=100000.0)
     runner.add_strategy(adapter)
-    result = runner.run(bars_by_symbol={"BTC/USDT": [bar_dict, ...]})
+    result = runner.run(bars_by_instrument_id={"BTCUSDT.BINANCE": [bar_dict, ...]})
 """
 
 from __future__ import annotations
 
+from instrument_ids import InstrumentId
 from strategy.base import BaseStrategy, StrategyContext
 from strategy.target import ratio_to_target_qty
-from vocab import expand_symbol
 
 
 class RustStrategyAdapter:
@@ -38,28 +38,31 @@ class RustStrategyAdapter:
       动态权益只用于强平判定（`margin_equity`），不能挪来做仓位换算。
     - hold 决策**不改目标位**（与 BacktestLoop "仅 buy/sell 调 set_target_position" 一致），
       否则 Rust 侧会把 hold 当 target=0 平掉仓位。
-    - Rust `Instrument::from_symbol` 需要 `BASE/QUOTE` 分隔格式，故 symbol 归一化。
+    - 完整 instrument_id 原样传给 Rust 身份解析与策略上下文；raw symbol 只在行情
+      加载和交易所协议边界反解，不在策略/引擎适配层转成缺 venue 的 `BASE/QUOTE`。
 
-    `symbol` 可显式覆盖 `strategy.config.symbol`：多品种「独立资金池」分支复用同一个
-    策略实例，其 `config.symbol` 固定为首品种，而本次回测的品种由调用方给出。若不覆盖，
-    引擎会按策略 symbol 建 instrument，把入参品种的数据跑到**首品种**的 instrument 上。
+    `instrument_id` 可显式覆盖 `strategy.config.instrument_id`：多品种「独立资金池」分支
+    复用同一个策略实例，其 config 固定为首品种，而本次回测的品种由调用方给出。若不覆盖，
+    引擎会按首品种建标的，把入参品种的数据跑到首品种上。
     """
 
     def __init__(
         self,
         strategy: BaseStrategy,
         initial_cash: float = 100_000.0,
-        symbol: str | None = None,
+        instrument_id: str | None = None,
         leverage: float = 1.0,
     ):
         self._strategy = strategy
         self._initial_cash = initial_cash
         # 每品种杠杆，仅用于 decide 里的仓位换算（Rust 侧不再乘）
         self._leverage = float(leverage)
-        # 上下文与归一化 symbol 必须同源，否则 ctx.symbol 与引擎 instrument 会不一致
-        raw_symbol = symbol or getattr(strategy.config, "symbol", "BTCUSDT")
-        self._symbol = expand_symbol(raw_symbol)
-        self._ctx = StrategyContext(symbol=raw_symbol)
+        configured_id = instrument_id if instrument_id is not None else getattr(strategy.config, "instrument_id", "")
+        self._instrument_id = str(InstrumentId(configured_id))
+        # 多品种独立资金池会复用同一策略实例；必须同步本次品种，策略读取
+        # config.instrument_id 时才不会仍按首品种查询持仓或状态。
+        self._strategy.config.instrument_id = self._instrument_id
+        self._ctx = StrategyContext(instrument_id=self._instrument_id)
         self._strategy.on_start(self._ctx)
         # 当前目标持仓数量（绝对量），hold 时保持不变
         self._last_target_qty = 0.0
@@ -69,8 +72,42 @@ class RustStrategyAdapter:
         return self._strategy.config.name
 
     @property
-    def symbol(self) -> str:
-        return self._symbol
+    def instrument_id(self) -> str:
+        return self._instrument_id
+
+    def _apply_event_context(self, ctx: dict | None) -> None:
+        """把 Rust 事件快照映射到策略长期持有的 StrategyContext。"""
+        if not isinstance(ctx, dict):
+            return
+        self._ctx.account_equity = float(ctx.get("equity", self._ctx.account_equity))
+        positions = ctx.get("positions")
+        if isinstance(positions, dict):
+            self._ctx.positions = positions
+        last_price = ctx.get("last_price")
+        if isinstance(last_price, dict):
+            self._ctx.last_price = last_price
+        books = ctx.get("books")
+        if isinstance(books, dict):
+            self._ctx.books = books
+        event_time_ns = ctx.get("event_time_ns")
+        if event_time_ns is not None:
+            self._ctx.event_time_ns = int(event_time_ns)
+
+    def on_quote(self, event: dict, ctx: dict | None = None) -> None:
+        self._apply_event_context(ctx)
+        self._strategy.on_quote(event, self._ctx)
+
+    def on_trade(self, event: dict, ctx: dict | None = None) -> None:
+        self._apply_event_context(ctx)
+        self._strategy.on_trade(event, self._ctx)
+
+    def on_order(self, event: dict, ctx: dict | None = None) -> None:
+        self._apply_event_context(ctx)
+        self._strategy.on_order(event, self._ctx)
+
+    def on_fill(self, event: dict, ctx: dict | None = None) -> None:
+        self._apply_event_context(ctx)
+        self._strategy.on_fill(event, self._ctx)
 
     def decide(self, bar: dict) -> dict:
         """Rust 调用入口：bar dict → 决策 dict（target_position 为绝对目标数量）。

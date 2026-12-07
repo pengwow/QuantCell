@@ -137,7 +137,7 @@ def test_e2e_kernel_vs_trading_env_attribution(monkeypatch, tmp_path):
     svc = RLService()
     monkeypatch.setattr(svc, "load_model", lambda path: FixedModel())
 
-    kernel_result = svc._run_kernel_backtest(str(tmp_path / "demo_ppo.zip"), data, "BTCUSDT", "1h", 100_000.0)
+    kernel_result = svc._run_kernel_backtest(str(tmp_path / "demo_ppo.zip"), data, "BTCUSDT.BINANCE", "1h", 100_000.0)
 
     wrapped_env = GymnasiumWrapper(svc.create_env(data, initial_capital=100_000.0))
     try:
@@ -229,11 +229,12 @@ def test_run_backtest_task_persists_result(monkeypatch, tmp_path):
 
     monkeypatch.setattr(BacktestService, "__init__", fake_init)
 
-    summary = svc.run_backtest_task("demo_ppo", "BTCUSDT", "1h", "spot", 100_000.0)
+    summary = svc.run_backtest_task("demo_ppo", "BTCUSDT.BINANCE", "1h", "spot", 100_000.0)
 
     # 返回摘要：给前端 modal 直接展示的聚合指标
     assert summary["task_id"]
     assert summary["strategy_name"] == "rl_model:demo_ppo"
+    assert summary["instrument_id"] == "BTCUSDT.BINANCE"
     assert summary["engine"] == "kernel"
     assert summary["data_bars"] == n
 
@@ -243,10 +244,11 @@ def test_run_backtest_task_persists_result(monkeypatch, tmp_path):
     assert task["status"] == "completed"
     assert task["strategy_name"] == "rl_model:demo_ppo"
 
-    # 结果文件：详情/回放页复用所需的字段齐全（entry 键 = {SYMBOL}_{interval}）
+    # 结果文件：详情/回放页复用所需的字段齐全（entry 键 = {instrument_id}_{interval}）
     result = svc_bts.get_result(summary["task_id"])
     assert result["status"] == "completed"
-    entry = result["results"]["BTCUSDT_1h"]
+    assert task["instrument_ids"] == ["BTCUSDT.BINANCE"]
+    entry = result["results"]["BTCUSDT.BINANCE_1h"]
     assert len(entry["equity_curve"]) == n
     assert entry["trades"], "固定 20% 占比必须产生 round-trip 交易"
     assert entry["klines"] and len(entry["klines"]) == n
