@@ -23,6 +23,12 @@ export interface AssetWatermarkSpec {
   path: string;
 }
 
+/** 采集规则卡：标签 + 取值（demo .dm-rule 三张） */
+export interface AssetRuleSpec {
+  labelKey: string;
+  valueKey: string;
+}
+
 export interface AssetClassSpec {
   key: AssetClass;
   /** 类别名 i18n key */
@@ -36,6 +42,8 @@ export interface AssetClassSpec {
   chipClass: 'ok' | 'warn';
   /** 副行：交易所 / 能力范围 */
   subKey: string;
+  /** 采集规则（采集窗口 / 增量水位 / 数据源），采集页签的三张卡 */
+  rules?: AssetRuleSpec[];
   /** 右侧交易状态（实时 / 盘中 / 日盘） */
   metaKey: string;
   venues: string[];
@@ -102,6 +110,11 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
       { id: 'cm', labelKey: 'dm_mkt_cm' },
     ],
     kinds: CRYPTO_KINDS,
+    rules: [
+      { labelKey: 'dm_rule_window', valueKey: 'dm_rule_crypto_window' },
+      { labelKey: 'dm_rule_watermark', valueKey: 'dm_rule_crypto_watermark' },
+      { labelKey: 'dm_rule_source', valueKey: 'dm_rule_crypto_source' },
+    ],
     watermarks: [
       { id: 'kline', labelKey: 'dm_opt_kline', status: 'ready', path: 'crypto/{market}/klines/{interval}/{symbol}.parquet' },
       { id: 'fundingRate', labelKey: 'dm_opt_funding', status: 'ready', path: 'fundingRate/{market}/{symbol}/*.parquet' },

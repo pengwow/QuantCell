@@ -4241,5 +4241,18 @@
   "dm_storage_total": "合计",
   "dm_storage_report_empty": "本地还没有归档 parquet：先采集一批数据。",
   "dm_storage_report_footnote": "数据来源 GET /data/archive/watermark 的 storage 段；股票 / 期货归档接入前不出现在报告里。",
-  "dm_storage_report_failed": "存储报告加载失败"
+  "dm_storage_report_failed": "存储报告加载失败",
+  "dm_rule_window": "采集窗口",
+  "dm_rule_watermark": "增量水位",
+  "dm_rule_source": "数据源",
+  "dm_rule_crypto_window": "7×24 · WS 实时；断线自动重连 + 断档回填",
+  "dm_rule_crypto_watermark": "按最新 bar 时间戳续传；mode=inc 不重拉历史",
+  "dm_rule_crypto_source": "Binance 现货 / U 本位 / 币本位；OKX 规划中",
+  "dm_new_task_title": "新建采集任务",
+  "dm_kinds_ready_plan": "已接入 / 接入中 {{ready}} 类 · 规划 {{plan}} 类",
+  "dm_tasks_card_hint": "{{asset}} · 最新在前 · 点行或「子任务」展开",
+  "dm_form_asset_readonly": "资产类别",
+  "dm_collect_footnote": "逐标的入队；区间 / 周期 / 并发按本卡参数下发，任务在下方「采集任务」里跟踪。",
+  "dm_col_progress": "进度",
+  "dm_venue_okx_planned": "OKX 接入前只支持 Binance；不摆假的可选项。"
 }

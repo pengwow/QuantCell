@@ -30,6 +30,7 @@ import SymbolSelect from '@/components/SymbolSelect';
 import { wsService } from '@/services/websocketService';
 import { useDataKindOptions } from '../dataKinds';
 import { SYSTEM_CONFIG } from '../dataConfig';
+import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
 import type { FavoriteGroup, SymbolData } from '../dataTypes';
 
 const { Text } = Typography;
@@ -513,11 +514,31 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
           <div style={{ minWidth: 0 }}>
             <span className="qc-row-chips" style={{ flexWrap: 'nowrap' }}>
               <span className="qc-cell-strat">{DATA_KIND_LABEL[dataType as keyof typeof DATA_KIND_LABEL] ?? dataType}</span>
+              <span className="qc-chip quiet qc-mono">{String(p.exchange ?? SYSTEM_CONFIG.exchange).toUpperCase()}</span>
               <span className="qc-chip quiet qc-mono">{market.toUpperCase()}</span>
               {record.task_id === currentTaskId && <span className="qc-chip info">{t('dm_tag_current')}</span>}
             </span>
             {renderTaskSubLine(record)}
           </div>
+        );
+      },
+    },
+    {
+      title: t('dm_col_progress'),
+      key: 'progress',
+      width: 118,
+      render: (_, record: Task) => {
+        const progress = record.progress;
+        if (record.status !== 'running' || !progress) {
+          return <span className="qc-mono" style={{ fontSize: 11, color: 'var(--qc-text-quaternary)' }}>—</span>;
+        }
+        return (
+          <span className="qc-row-chips" style={{ flexWrap: 'nowrap' }}>
+            <span className="qc-prog" style={{ width: 48 }}><i style={{ width: `${Math.min(100, Math.max(0, progress.percentage || 0))}%` }} /></span>
+            <span className="qc-mono" style={{ fontSize: 11 }}>
+              {progress.completed || 0}/{progress.total || 0}
+            </span>
+          </span>
         );
       },
     },
@@ -744,7 +765,18 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
         </Form>
       </Card>
       <div>
-        <Card className="qc-card" title={t('dm_batch_collect_title')}>
+        <Card
+          className="qc-card"
+          title={t('dm_new_task_title')}
+          extra={
+            <span className="qc-card-sub qc-mono">
+              {t('dm_kinds_ready_plan', {
+                ready: ASSET_CLASS_BY_KEY.crypto.kinds.filter((kind) => kind.status !== 'plan').length,
+                plan: ASSET_CLASS_BY_KEY.crypto.kinds.filter((kind) => kind.status === 'plan').length,
+              })}
+            </span>
+          }
+        >
           <Form
             form={collectionForm}
             layout="vertical"
@@ -771,6 +803,26 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
           >
             {/* demo .dm-frm：字段排成可换行的横向表单，宽屏一行铺开、窄屏自然折行 */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 12px', alignItems: 'flex-start' }}>
+            {/* 0) 资产类别（只读 chip）：类别是一级维度，采集页签继承页面壳的 ?asset= */}
+            <div className="dm-fld" style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: 'var(--qc-text-tertiary)', marginBottom: 4 }}>
+                {t('dm_form_asset_readonly')}
+              </div>
+              <span className="qc-chip quiet" style={{ height: 30, display: 'inline-flex', alignItems: 'center' }}>
+                {t(ASSET_CLASS_BY_KEY.crypto.labelKey)} · {ASSET_CLASS_BY_KEY.crypto.mark}
+              </span>
+            </div>
+            {/* 0b) 交易所（只读）：加密目前固定 Binance，OKX 未接入 —— 不给假下拉 */}
+            <div className="dm-fld" style={{ marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: 'var(--qc-text-tertiary)', marginBottom: 4 }}>
+                {t('dm_col_venue')}
+              </div>
+              <Tooltip title={t('dm_venue_okx_planned')}>
+                <span className="qc-chip quiet qc-mono" style={{ height: 30, display: 'inline-flex', alignItems: 'center' }}>
+                  {SYSTEM_CONFIG.exchange.toUpperCase()}
+                </span>
+              </Tooltip>
+            </div>
             {/* 1) 数据类型（下拉选择，支持分组） */}
             <Form.Item
               name="dataType"
@@ -891,8 +943,23 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
             </Form.Item>
             </div>
           </Form>
+          <div className="qc-footnote">
+            <span>{t('dm_collect_footnote')}</span>
+          </div>
         </Card>
       </div>
+
+      {/* 采集规则三卡（demo .dm-rules）：采集窗口 / 增量水位 / 数据源，内容随资产类别走 descriptor */}
+      {(ASSET_CLASS_BY_KEY.crypto.rules ?? []).length > 0 && (
+        <div className="dm-rules">
+          {(ASSET_CLASS_BY_KEY.crypto.rules ?? []).map((rule) => (
+            <div className="dm-rule" key={rule.labelKey}>
+              <div className="lb">{t(rule.labelKey)}</div>
+              <div className="v">{t(rule.valueKey)}</div>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div>
           {/* 工具栏 §6.6：搜索（已加载行前端过滤） + 状态 ichip + 右侧计数 */}
@@ -955,7 +1022,14 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
         <Card
           className="qc-card"
           title={t('collection_tasks')}
-          extra={<span className="qc-count-chip qc-mono">{t('dm_total_n', { n: tasksTotal })}</span>}
+          extra={
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
+              <span className="qc-card-sub qc-mono">
+                {t('dm_tasks_card_hint', { asset: t(ASSET_CLASS_BY_KEY.crypto.labelKey) })}
+              </span>
+              <span className="qc-count-chip qc-mono">{t('dm_total_n', { n: tasksTotal })}</span>
+            </span>
+          }
         >
 
 
@@ -966,7 +1040,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
             rowKey="task_id"
             loading={taskListLoading}
             remote={!isTaskSearching}
-            scroll={{ x: 480 }} // 与左侧表单卡同排（容器常 ≈560px）；合并后固定宽合计 ≈332px（展开 40 + 任务 176 + 状态 72 + 操作 44），备注列吃剩余，480 起窄窗口也能保住操作列不被切
+            scroll={{ x: 560 }} // 与左侧表单卡同排（容器常 ≈560px）；合并后固定宽合计 ≈332px（展开 40 + 任务 176 + 状态 72 + 操作 44），备注列吃剩余，480 起窄窗口也能保住操作列不被切
             expandable={{
               columnWidth: 40,
               expandedRowRender: renderTaskDetails,

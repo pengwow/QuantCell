@@ -4241,5 +4241,18 @@
   "dm_storage_total": "Total",
   "dm_storage_report_empty": "No local parquet yet — collect some data first.",
   "dm_storage_report_footnote": "Source: the storage section of GET /data/archive/watermark. Stock and futures archives are not listed until they land.",
-  "dm_storage_report_failed": "Failed to load the storage report"
+  "dm_storage_report_failed": "Failed to load the storage report",
+  "dm_rule_window": "Collection window",
+  "dm_rule_watermark": "Incremental watermark",
+  "dm_rule_source": "Data source",
+  "dm_rule_crypto_window": "7×24 with live WS; auto-reconnect and gap backfill",
+  "dm_rule_crypto_watermark": "Resume from the latest bar timestamp; mode=inc does not re-pull history",
+  "dm_rule_crypto_source": "Binance spot / USD-M / COIN-M; OKX planned",
+  "dm_new_task_title": "New collection task",
+  "dm_kinds_ready_plan": "{{ready}} kinds ready · {{plan}} planned",
+  "dm_tasks_card_hint": "{{asset}} · newest first · click a row or “Subtasks” to expand",
+  "dm_form_asset_readonly": "Asset class",
+  "dm_collect_footnote": "Queued per instrument; range / interval / concurrency come from this card. Track jobs in “Collection tasks” below.",
+  "dm_col_progress": "Progress",
+  "dm_venue_okx_planned": "Only Binance until OKX lands; no fake selector options."
 }

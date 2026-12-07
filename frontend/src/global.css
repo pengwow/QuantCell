@@ -2549,3 +2549,31 @@ button.ant-switch.ant-switch {
     grid-template-columns: 1fr;
   }
 }
+
+/* 数据采集页签的「采集规则」三卡（demo .dm-rules / .dm-rule）：采集窗口 / 增量水位 / 数据源 */
+.dm-rules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.dm-rule {
+  border: 1px solid var(--qc-border);
+  border-radius: 8px;
+  background: var(--qc-surface);
+  padding: 9px 11px;
+}
+.dm-rule .lb {
+  font-size: 10px;
+  color: var(--qc-text-quaternary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+.dm-rule .v {
+  font-size: 11.5px;
+  color: var(--qc-text-secondary);
+  margin-top: 4px;
+  line-height: 1.55;
+}
+@media (max-width: 900px) {
+  .dm-rules { grid-template-columns: 1fr; }
+}
