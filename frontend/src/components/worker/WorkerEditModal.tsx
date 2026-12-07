@@ -529,6 +529,10 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       setLoading(true);
 
       // 自选组已展开为完整 instrument_id；旧 raw symbol 不会在本地补 venue。
+      if (!values.asset_class || !values.venue || !values.instrument_class) {
+        message.error(t('market_not_ready'));
+        return;
+      }
       const instrumentIds = Array.from(new Set(
         (values.instrumentIds as InstrumentId[] | undefined) ?? [],
       ));

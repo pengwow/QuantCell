@@ -32,7 +32,7 @@ import {
 } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { indicatorApi, notificationApi } from '../api';
-import SymbolSelect from '@/components/SymbolSelect';
+import RawSymbolSelect from '@/components/RawSymbolSelect';
 
 interface AlertRule {
   id: number;
@@ -451,7 +451,7 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
               style={{ width: 260 }}
             >
               {/* 全站共用标的池（compact 口径 BTCUSDT），输入关键词实时匹配 */}
-              <SymbolSelect
+              <RawSymbolSelect
                 valueFormat="compact"
                 placeholder={t('indicator.alertSymbolPlaceholder')}
               />

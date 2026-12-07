@@ -20,7 +20,7 @@ import type { EChartsOption } from 'echarts';
 import type { TableProps } from 'antd';
 import EChart from '@/components/EChart';
 import DataTable, { QcEmpty } from '@/components/ui/DataTable';
-import SymbolSelect from '@/components/SymbolSelect';
+import RawSymbolSelect from '@/components/RawSymbolSelect';
 import {
   factorApi,
   type FactorCompareParams,
@@ -437,7 +437,7 @@ const FactorCompare: React.FC = () => {
             {/* 全站公共标的下拉（自选组 + 交易所标的，选中自选组当场展开成组内标的）。
                 factor 引擎的标的口径是 compact（BTCUSDT），故 valueFormat="compact"；
                 页面自拉 /factor/instruments（含 intervals）继续驱动周期交集与 ?syms= 预校验 */}
-            <SymbolSelect
+            <RawSymbolSelect
               mode="multiple"
               valueFormat="compact"
               style={{ minWidth: 220 }}

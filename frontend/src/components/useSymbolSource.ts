@@ -1,7 +1,7 @@
 /**
  * 标的源加载/缓存：数据池 + 裸标的。
  *
- * InstrumentSelect / SymbolSelect 共用；按 query（exchange 统一小写）做模块级
+ * InstrumentSelect / RawSymbolSelect 共用；按 query（exchange 统一小写）做模块级
  * Promise 缓存，失败不缓存，下一次挂载自动重试。
  */
 import { useEffect, useState } from 'react';

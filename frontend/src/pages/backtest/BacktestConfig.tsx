@@ -475,7 +475,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     }).catch(() => setStockPools([]));
   }, []);
 
-  // 直接选股：按 venue 分页拉主板 active 标的，传 raw 六位代码给 SymbolSelect，
+  // 直接选股：按 venue 分页拉主板 active 标的，传 raw 六位代码给 RawSymbolSelect，
   // 由它统一映射为 SYMBOL.XSHG/XSHE；不做 venue 猜测。
   useEffect(() => {
     if (!isCnA || !watchedVenue) {

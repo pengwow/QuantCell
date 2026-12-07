@@ -244,6 +244,10 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       const values = await form.validateFields();
       setLoading(true);
 
+      if (!values.asset_class || !values.venue || !values.instrument_class) {
+        message.error(t('market_not_ready'));
+        return;
+      }
       // 自选组已由 InstrumentSelect 按当前市场三元组展开为完整 ID。
       const instrumentIds = Array.from(new Set((values.instrumentIds as InstrumentId[] | undefined) ?? []));
       if (instrumentIds.length === 0) {

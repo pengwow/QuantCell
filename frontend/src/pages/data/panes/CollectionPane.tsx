@@ -23,7 +23,7 @@ import type { DataKind } from '@/types/data';
 import { FUTURES_ONLY_KINDS, INTERVAL_REQUIRED_KINDS, DATA_KIND_LABEL } from '@/types/data';
 import DataTable, { QcEmpty } from '@/components/ui/DataTable';
 import PageToolbar from '@/components/ui/PageToolbar';
-import SymbolSelect from '@/components/SymbolSelect';
+import RawSymbolSelect from '@/components/RawSymbolSelect';
 import { wsService } from '@/services/websocketService';
 import { useDataKindOptions } from '../dataKinds';
 import { SYSTEM_CONFIG } from '../dataConfig';
@@ -660,7 +660,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
 
   // 渲染自选组侧边栏
   // 渲染数据采集
-  // 采集表单的标的下拉数据源：自选组 + 交易所标的（与全站同一个 SymbolSelect 形制）
+  // 采集表单的标的下拉数据源：自选组 + 交易所标的（与全站同一个 RawSymbolSelect 形制）
   const collectionSymbolSource = useMemo(
     () => ({
       dataPools: favoriteGroups.map((group) => ({
@@ -784,7 +784,7 @@ export default forwardRef<CollectionPaneHandle, { symbols: SymbolData[]; favorit
               style={{ width: 340, marginBottom: 12 }}
               rules={[{ required: true, message: t('please_select_symbol_or_group') }]}
             >
-              <SymbolSelect
+              <RawSymbolSelect
                 mode="multiple"
                 placeholder={t('select_symbol_or_group_placeholder')}
                 source={collectionSymbolSource}

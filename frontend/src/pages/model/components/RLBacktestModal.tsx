@@ -4,7 +4,7 @@ import type { UnifiedModelRow } from '@/api/modelApi';
 import { rlApi, type RLBacktestResult } from '@/api/rlApi';
 import { useTranslation } from 'react-i18next';
 import RLBacktestDetailDrawer from './RLBacktestDetailDrawer';
-import SymbolSelect from '@/components/SymbolSelect';
+import RawSymbolSelect from '@/components/RawSymbolSelect';
 
 interface RLBacktestModalProps {
   row: UnifiedModelRow | null; // 当前选中的模型文件行
@@ -77,7 +77,7 @@ export default function RLBacktestModal({ row, onClose }: RLBacktestModalProps) 
       >
         <Form.Item label={t('rlbt_label_symbol')} name="symbol" rules={[{ required: true }]}>
           {/* 与训练表单同一份标的池（compact 值形态 BTCUSDT） */}
-          <SymbolSelect valueFormat="compact" />
+          <RawSymbolSelect valueFormat="compact" />
         </Form.Item>
 
         <Form.Item label={t('rlbt_label_interval')} name="interval">
