@@ -18,9 +18,10 @@ import {
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import { researchApi, type ResearchCreateParams, type ResearchMode, type ResearchSession } from '@/api/research';
-import { exchangeApi } from '@/api';
-import SymbolSelect from '@/components/SymbolSelect';
-import { buildCryptoInstrumentId, instrumentIdVenue } from '@/utils/instrumentId';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { instrumentIdToRawSymbol, instrumentIdVenue, type InstrumentId } from '@/utils/instrumentId';
+import type { MarketSelection } from '@/market/types';
 import { useFactorDataGuard } from '../factor/useFactorDataGuard';
 
 interface Props {
@@ -34,7 +35,6 @@ interface Props {
   onCreated: (sessionId: number) => void;
 }
 
-const DEFAULT_SYMBOLS = ['BTCUSDT', 'ETHUSDT'];
 const INTERVALS = ['15m', '30m', '1h', '4h', '1d'];
 
 /** 与后端 research/consts 同口径的预算估算（仅提示，不拦截提交）。 */
@@ -49,10 +49,11 @@ interface FormValues {
   mode: ResearchMode;
   scenario: 'factor' | 'strategy' | 'model';
   name?: string;
-  symbols: string[];
-  exchange?: string;
+  asset_class?: MarketSelection['assetClass'];
+  venue?: string;
+  instrument_class?: MarketSelection['instrumentClass'];
+  instrument_ids: InstrumentId[];
   interval: string;
-  candle_type: 'spot' | 'future';
   window: [Dayjs, Dayjs];
   n_candidates?: number;
   loop_n?: number;
@@ -70,12 +71,13 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
   const [form] = Form.useForm<FormValues>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [exchangeOptions, setExchangeOptions] = useState<{ value: string; label: string }[]>([]);
   // 种子因子可清除：用本地 state 而不是直接绑 prop，用户能移除后再提交
   const [seed, setSeed] = useState<string | null>(null);
   const mode = Form.useWatch('mode', form) ?? 'deep';
   const scenario = Form.useWatch('scenario', form) ?? 'factor';
-  const watchedExchange = Form.useWatch('exchange', form);
+  const watchedAssetClass = Form.useWatch('asset_class', form) as FormValues['asset_class'] | undefined;
+  const watchedVenue = Form.useWatch('venue', form);
+  const watchedInstrumentClass = Form.useWatch('instrument_class', form) as FormValues['instrument_class'] | undefined;
   // 复制配置预填会触发模式变化；这一次不要用默认值把复制来的参数冲掉
   const skipModeResetFor = useRef<ResearchMode | null>(null);
   const watchedCandidates = Form.useWatch('n_candidates', form);
@@ -89,12 +91,6 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
   const overBudget = Boolean(
     (watchedMaxCalls && estCalls > watchedMaxCalls) || (watchedMaxTokens && estTokens > watchedMaxTokens),
   );
-
-  useEffect(() => {
-    exchangeApi.getSupportedExchanges()
-      .then((response) => setExchangeOptions((response.exchanges ?? []).map((value) => ({ value, label: value }))))
-      .catch(() => setExchangeOptions([]));
-  }, []);
 
   // 打开抽屉：有复制来源就按它的 config 预填，否则只预置入口模式；种子因子同步重置（复制来源优先）
   useEffect(() => {
@@ -117,12 +113,15 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
         mode: copyFrom.mode,
         scenario: (cfg.scenario as 'factor' | 'strategy' | 'model' | undefined) ?? 'factor',
         name: t('research_copy_name_prefix', { name: copyFrom.name }).slice(0, 64),
-        symbols: (cfg.symbols as string[] | undefined) ?? DEFAULT_SYMBOLS,
+        // 全部场景都提交完整 ID；旧会话缺 ID 时让用户重新选择标的，不猜。
+        instrument_ids: instrumentIds,
+        asset_class: instrumentIds.length > 0 ? 'crypto' : undefined,
         // 旧会话没有完整 ID 时不猜 venue，交易所留空由用户明确选择。
-        exchange: venues.length === 1 ? venues[0] : undefined,
+        venue: venues.length === 1 ? venues[0] : undefined,
+        instrument_class: instrumentIds.length > 0
+          ? (instrumentIds.some((id) => id.split('.')[0].endsWith('-PERP')) ? 'swap' : 'spot')
+          : undefined,
         interval: String(cfg.interval ?? '1h'),
-        candle_type: (cfg.candle_type as 'spot' | 'future' | undefined)
-          ?? (instrumentIds.some((id) => id.includes('-PERP.')) ? 'future' : 'spot'),
         window: [start, end],
         n_candidates: copyFrom.n_candidates,
         loop_n: copyFrom.loop_n,
@@ -165,21 +164,24 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
 
   const pendingRef = useRef<FormValues | null>(null);
 
+  // 用户改市场组合后旧完整 ID 可能跨 Venue/品种，不做静默改写。
+  const handleMarketSelectionChange = (_selection: Partial<MarketSelection>, reason: 'user' | 'catalog') => {
+    if (reason !== 'user') return;
+    form.setFieldValue('instrument_ids', []);
+  };
+
   /** 真正建会话：预检通过或下载完成后都以保存的表单值走这里（不再重跑预检，避免死循环） */
   const createSession = async (values: FormValues) => {
     setError(null);
     try {
-      const needsInstrumentIds = values.scenario !== 'factor';
-      let instrumentIds: string[] | undefined;
-      if (needsInstrumentIds) {
-        // 表单校验已保证 venue；这里不再猜测默认交易所。
-        const exchange = values.exchange as string;
-        instrumentIds = values.symbols.map((symbol) =>
-          buildCryptoInstrumentId(symbol, exchange, values.candle_type === 'future' ? 'swap' : 'spot'));
-        if (new Set(instrumentIds.map(instrumentIdVenue)).size !== 1) {
-          throw new Error(t('instrument_single_venue_backtest_required'));
-        }
+      const instrumentIds = values.instrument_ids ?? [];
+      if (instrumentIds.length === 0) throw new Error(t('research_symbols_required'));
+      if (new Set(instrumentIds.map(instrumentIdVenue)).size !== 1) {
+        throw new Error(t('instrument_single_venue_backtest_required'));
       }
+      // 研究后端仍以 raw symbol 取行情；完整 ID 只做身份与市场校验。
+      const symbols = [...new Set(instrumentIds.map(instrumentIdToRawSymbol))];
+      const candleType = values.instrument_class === 'swap' ? 'future' : 'spot';
       // 预算估算仅提示（见上方 Alert），不再拦截提交：真实单次消耗常低于估算
       const [start, end] = values.window;
       const isStrategy = values.scenario === 'strategy';
@@ -189,10 +191,10 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
         mode: values.mode,
         scenario: values.scenario || 'factor',
         name: values.name?.trim() || undefined,
-        symbols: values.symbols,
+        symbols,
         instrument_ids: instrumentIds,
         interval: values.interval,
-        candle_type: values.candle_type,
+        candle_type: candleType,
         start: start.format('YYYY-MM-DD'),
         end: end.format('YYYY-MM-DD'),
         n_candidates: values.n_candidates,
@@ -231,12 +233,11 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
     setError(null);
     try {
       const values = await form.validateFields();
-      // strategy/model 的预检使用完整 ID；factor 仍是 raw 行情标的，不能猜 venue。
-      const precheckSymbols = values.scenario === 'factor'
-        ? values.symbols
-        : values.symbols.map((symbol) => buildCryptoInstrumentId(
-          symbol, values.exchange, values.candle_type === 'future' ? 'swap' : 'spot'));
-      const ok = await ensureData(precheckSymbols, [values.interval], values.window, values.candle_type);
+      // 预检与下载仍走 raw symbol（行情边界）；完整 ID 已由表单校验保证同 venue。
+      const instrumentIds = values.instrument_ids ?? [];
+      const precheckSymbols = [...new Set(instrumentIds.map(instrumentIdToRawSymbol))];
+      const candleType = values.instrument_class === 'swap' ? 'future' : 'spot';
+      const ok = await ensureData(precheckSymbols, [values.interval], values.window, candleType);
       if (!ok) {
         pendingRef.current = values;
         return;
@@ -265,9 +266,9 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
         initialValues={{
           mode: 'deep',
           scenario: 'factor',
-          symbols: DEFAULT_SYMBOLS,
+          asset_class: 'crypto',
+          instrument_class: 'spot',
           interval: '1h',
-          candle_type: 'spot',
           window: [dayjs().subtract(180, 'day'), dayjs()],
         }}
       >
@@ -289,7 +290,7 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
             <Radio.Group
               optionType="button"
               buttonStyle="solid"
-              onChange={() => form.setFieldsValue({ symbols: [], exchange: undefined })}
+              onChange={() => form.setFieldsValue({ instrument_ids: [], venue: undefined })}
             >
               <Radio.Button value="factor">{t('research_scenario_factor_option')}</Radio.Button>
               <Radio.Button value="strategy">{t('research_scenario_strategy_option')}</Radio.Button>
@@ -310,49 +311,31 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
             <Input placeholder={t('research_name_placeholder')} maxLength={64} />
           </Form.Item>
 
-          {scenario !== 'factor' && (
-            <Form.Item
-              name="exchange"
-              label={t('instrument_venue')}
-              rules={[{ required: true, message: t('instrument_venue_required') }]}
-            >
-              <Select
-                loading={exchangeOptions.length === 0}
-                placeholder={t('instrument_venue_select_placeholder')}
-                options={exchangeOptions.map((option) => ({ ...option, value: option.value.toUpperCase() }))}
-                onChange={() => form.setFieldValue('symbols', [])}
-              />
-            </Form.Item>
-          )}
+          <MarketSelectionFields
+            feature="research"
+            onSelectionChange={handleMarketSelectionChange}
+          />
 
           <Form.Item
-            name="symbols"
+            name="instrument_ids"
             label={t('research_field_symbols')}
             rules={[{ required: true, message: t('research_symbols_required') }]}
           >
-            {/* 行情选择值仍是 raw；仅 strategy/model 在提交时生成同序完整 ID。 */}
-            <SymbolSelect
+            <InstrumentSelect
               mode="multiple"
-              valueFormat="compact"
-              disabled={scenario !== 'factor' && !watchedExchange}
-              placeholder={scenario !== 'factor' && !watchedExchange
-                ? t('instrument_venue_required')
-                : undefined}
-              query={scenario !== 'factor' && watchedExchange ? { exchange: watchedExchange.toLowerCase() } : undefined}
+              assetClass={watchedAssetClass ?? 'crypto'}
+              venue={watchedVenue}
+              instrumentClass={watchedInstrumentClass}
+              query={watchedVenue ? {
+                exchange: watchedVenue,
+                type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
+              } : undefined}
             />
           </Form.Item>
 
           <Space size="middle" style={{ display: 'flex' }}>
             <Form.Item name="interval" label={t('research_field_interval')} style={{ flex: 1 }}>
               <Select options={INTERVALS.map((i) => ({ value: i, label: i }))} />
-            </Form.Item>
-            <Form.Item name="candle_type" label={t('research_field_market')} style={{ flex: 1 }}>
-              <Select
-                options={[
-                  { value: 'spot', label: t('research_market_spot') },
-                  { value: 'future', label: t('research_market_future') },
-                ]}
-              />
             </Form.Item>
           </Space>
 
