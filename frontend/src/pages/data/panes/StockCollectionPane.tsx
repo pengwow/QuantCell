@@ -6,7 +6,8 @@ import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import { instrumentIdToRawSymbol } from '@/utils/instrumentId';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
 import type { FavoriteGroup } from '../dataTypes';
 
@@ -110,7 +111,8 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
     try {
       const values = await form.validateFields();
       const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
-      const symbols: string[] = values.instrumentIds ?? [];
+      // 采集接口仍收 raw 六位代码；完整 ID 只做表单身份。
+      const symbols: string[] = (values.instrumentIds ?? []).map(instrumentIdToRawSymbol);
       setSubmitting(true);
       const response = await dataApi.downloadData({
         asset_class: 'stock',
@@ -204,8 +206,10 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
               style={{ minWidth: 320, marginBottom: 0 }}
               rules={[{ required: true, message: t('backtest_instruments_required') }]}
             >
-              <SymbolSelect
+              <InstrumentSelect
                 mode="multiple"
+                assetClass="stock"
+                instrumentClass="equity"
                 source={{
                   dataPools: favoriteGroups.map((group) => ({
                     id: group.id,
@@ -215,7 +219,6 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
                   })),
                   directSymbols: [],
                 }}
-                instrumentMode={{ market: 'cn_a' }}
                 placeholder={t('cn_a_instruments_placeholder')}
                 style={{ minWidth: 320 }}
               />

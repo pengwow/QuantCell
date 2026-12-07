@@ -27,7 +27,9 @@ import type { EnsembleBacktestResult } from '@/api/ensembleApi';
 import { modelApi } from '@/api/modelApi';
 import type { UnifiedModelRow } from '@/api/modelApi';
 import DataTable from '@/components/ui/DataTable';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import type { MarketSelection } from '@/market/types';
 
 // 模型文件名 → stem:后端契约用 stem,解析为 MODELS_DIR/{stem}.zip
 const fileNameToStem = (name: string) => name.replace(/\.zip$/, '');
@@ -59,10 +61,13 @@ export default function EnsembleWorkbench() {
   const [btOpen, setBtOpen] = useState(false);
   const [btRecord, setBtRecord] = useState<EnsembleInfo | null>(null);
   const [btLoading, setBtLoading] = useState(false);
-  const [btExchange, setBtExchange] = useState<string>();
   const [btResult, setBtResult] = useState<EnsembleBacktestResult | null>(null);
   const [btForm] = Form.useForm();
-  const btMarketType = Form.useWatch('market_type', btForm) || 'spot';
+  const btAssetClass = Form.useWatch('asset_class', btForm) as MarketSelection['assetClass'] | undefined;
+  const btVenue = Form.useWatch('venue', btForm) as string | undefined;
+  const btInstrumentClass = Form.useWatch('instrument_class', btForm) as
+    | MarketSelection['instrumentClass']
+    | undefined;
 
   // K线周期选项:value 是后端契约,仅在 label 做 i18n
   const intervalOptions = [
@@ -168,22 +173,28 @@ export default function EnsembleWorkbench() {
   const openBacktest = (record: EnsembleInfo) => {
     setBtRecord(record);
     setBtResult(null);
-    setBtExchange(undefined);
-    btForm.setFieldsValue({ exchange: undefined, market_type: 'spot', interval: '1h', initial_capital: 100000 });
+    btForm.setFieldsValue({
+      asset_class: 'crypto',
+      venue: undefined,
+      instrument_class: 'spot',
+      instrument_id: undefined,
+      interval: '1h',
+      initial_capital: 100000,
+    });
     setBtOpen(true);
   };
 
   const handleBacktest = async (values: {
     instrument_id: string;
     interval: string;
-    market_type: string;
+    instrument_class: MarketSelection['instrumentClass'];
     initial_capital: number;
   }) => {
     if (!btRecord) return;
     setBtLoading(true);
     try {
-      const { instrument_id, interval, market_type, initial_capital } = values;
-      const candle_type = market_type === 'spot' ? 'spot' : 'future';
+      const { instrument_id, interval, instrument_class, initial_capital } = values;
+      const candle_type = instrument_class === 'swap' ? 'future' : 'spot';
       const result = await ensembleApi.backtestEnsemble(btRecord.id, {
         instrument_id,
         interval,
@@ -445,25 +456,22 @@ export default function EnsembleWorkbench() {
         ) : (
           <Form form={btForm} layout="vertical" onFinish={handleBacktest}>
             <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
-              <Form.Item name="exchange" label={t('instrument_venue')} rules={[{ required: true, message: t('instrument_venue_required') }]}>
-                <Input
-                  placeholder="BINANCE / OKX"
-                  onChange={(event) => setBtExchange(event.target.value || undefined)}
-                />
-              </Form.Item>
-              <Form.Item name="market_type" label={t('market_type')} initialValue="spot">
-                <Select
-                  options={[
-                    { value: 'spot', label: t('spot') },
-                    { value: 'futures', label: t('backtest_futures') },
-                  ]}
-                />
-              </Form.Item>
+              <MarketSelectionFields
+                feature="ensemble"
+                onSelectionChange={(_selection, reason) => {
+                  if (reason === 'user') btForm.setFieldValue('instrument_id', undefined);
+                }}
+              />
               <Form.Item name="instrument_id" label={t('ens_field_symbol')} rules={[{ required: true, message: t('ens_field_symbol_rule') }]}>
-                <SymbolSelect
-                  valueFormat="compact"
-                  instrumentMode={{ exchange: btExchange, marketType: btMarketType }}
+                <InstrumentSelect
+                  assetClass={btAssetClass ?? 'crypto'}
+                  venue={btVenue}
+                  instrumentClass={btInstrumentClass}
                   placeholder={t('ens_field_symbol_ph')}
+                  query={btVenue ? {
+                    exchange: btVenue,
+                    type: btInstrumentClass === 'swap' ? 'future' : 'spot',
+                  } : undefined}
                 />
               </Form.Item>
             </Space>
