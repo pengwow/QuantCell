@@ -27,6 +27,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 
 from config.capabilities import require_live_trading
+from markets.capabilities import ensure_supported
+from markets.catalog import MarketSelectionError
 from strategy.decision_recording import list_decisions_from_file, load_record_by_seq, worker_replay_path
 from utils.auth import authenticate_request, get_current_user
 from utils.logger import LogType, get_logger
@@ -53,6 +55,30 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
 logger = get_logger(__name__, LogType.APPLICATION)
+
+
+def _validate_worker_market(config: schemas.TradingConfig) -> None:
+    """市场能力校验；不支持的组合按 400 返回，而不是 500。"""
+    try:
+        ensure_supported("worker", config.asset_class, config.venue, config.instrument_class)
+    except MarketSelectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _validate_stored_worker_market(worker: Worker) -> None:
+    config = worker.get_trading_config_dict()
+    if config.get("migration_status") == "unresolved":
+        reason = str(config.get("migration_error") or "市场配置无法自动迁移")
+        raise HTTPException(status_code=400, detail=f"Worker 市场配置待迁移：{reason}")
+    try:
+        ensure_supported(
+            "worker",
+            config.get("asset_class"),
+            config.get("venue"),
+            config.get("instrument_class"),
+        )
+    except MarketSelectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _worker_owner_filter(current_user: dict) -> int | None:
@@ -188,6 +214,7 @@ async def create_worker(
     current_user: dict = Depends(get_current_user),
 ):
     """创建新的Worker节点 - 委托给 WorkerCoreService"""
+    _validate_worker_market(request.trading_config)
     # P2-02 实盘闸门：live_trading 能力关闭时拒绝创建 live/testnet 配置的 worker
     require_live_trading(request.trading_config.trading_mode)
     data = request.dict()
@@ -547,7 +574,7 @@ async def get_worker_state(
     - status: 当前状态 (starting/running/stopping/stopped/error)
     - previous_status: 前一状态
     - strategy_id: 策略ID
-    - exchange: 交易所
+    - asset_class / venue / instrument_class: 市场身份
     - instrument_ids: 统一标的 ID 列表
     - interval: K线周期（canonical 键，旧名 timeframe 已废弃）
     - pid: 进程ID
@@ -576,10 +603,11 @@ async def get_worker_state(
         result["name"] = worker.name
         result["strategy_id"] = worker.strategy_id
         trading_config = worker.get_trading_config_dict()
-        result["exchange"] = trading_config.get("exchange", "binance")
+        result["asset_class"] = trading_config.get("asset_class")
+        result["venue"] = trading_config.get("venue")
+        result["instrument_class"] = trading_config.get("instrument_class")
         result["instrument_ids"] = worker.get_instrument_ids()
         result["interval"] = worker.get_interval()
-        result["market_type"] = trading_config.get("market_type", "spot")
         result["trading_mode"] = trading_config.get("trading_mode", "paper")
 
         strategy_info = None
@@ -695,6 +723,8 @@ async def update_worker(
     current_user: dict = Depends(get_current_user),
 ):
     """更新Worker配置 - 委托给 WorkerCoreService"""
+    if request.trading_config is not None:
+        _validate_worker_market(request.trading_config)
     result = await worker_core_service.async_update_worker(worker_id, request.dict(exclude_unset=True))
     return schemas.ApiResponse(code=0, message="Worker更新成功", data=result)
 
@@ -830,6 +860,7 @@ async def start_worker(
     # worker 不存在时不抢答 404，交由 service 统一处理。paper 模式不受影响。
     worker_rec = crud.get_worker(db, worker_id)
     if worker_rec is not None:
+        _validate_stored_worker_market(worker_rec)
         require_live_trading(worker_rec.get_trading_config_dict().get("trading_mode", "paper"))
 
     state = await worker_state_manager.get_state(worker_id)
@@ -1867,8 +1898,8 @@ async def trigger_optimize(
     if not instrument_ids:
         raise HTTPException(status_code=409, detail="自选组 worker 需先展开为具体合约后才能优化")
     trading_config = worker.get_trading_config_dict()
-    market_type = str(trading_config.get("market_type") or "spot")
-    candle_type = "future" if market_type in {"futures", "future", "swap"} else "spot"
+    instrument_class = str(trading_config.get("instrument_class") or "spot")
+    candle_type = "future" if instrument_class == "swap" else "spot"
     config = WorkerLifecycleConfig(
         worker_id=worker_id,
         strategy_type=strategy_type,

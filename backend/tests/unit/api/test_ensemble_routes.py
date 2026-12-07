@@ -164,6 +164,28 @@ def test_ensemble_backtest_endpoint(monkeypatch):
     assert captured["initial_capital"] == 50000.0
 
 
+def test_ensemble_backtest_rejects_stock_market(monkeypatch):
+    """Ensemble 本阶段只支持加密；股票在能力矩阵里被拒绝。"""
+    client = _make_app()
+    resp = client.post(
+        "/api/v1/ensemble/abc123/backtest",
+        json={"instrument_id": "600519.XSHG", "candle_type": "spot"},
+    )
+    assert resp.status_code == 400
+    assert "仅支持加密" in resp.json()["detail"]
+
+
+def test_ensemble_backtest_rejects_candle_type_mismatch(monkeypatch):
+    """instrument_id 是永续但 candle_type=spot → 400，不交给行情层猜。"""
+    client = _make_app()
+    resp = client.post(
+        "/api/v1/ensemble/abc123/backtest",
+        json={"instrument_id": "BTCUSDT-PERP.BINANCE", "candle_type": "spot"},
+    )
+    assert resp.status_code == 400
+    assert "不一致" in resp.json()["detail"]
+
+
 def test_ensemble_backtest_not_found_400(monkeypatch):
     """集成不存在 → 服务层 ValueError → 路由 400。"""
     from services.rl_service import RLService

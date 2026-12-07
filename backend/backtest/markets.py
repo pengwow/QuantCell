@@ -1,35 +1,41 @@
-"""回测市场能力与资产类别推导（单一真相）。
+"""回测市场适配层。
 
-前端通过 `GET /api/v1/backtest/capabilities` 读取这里的常量渲染表单；
-schema / routes / engine 用 `resolve_selection()` 推导并校验
-`asset_class + venue + instrument_ids`。禁止在业务层再写
-`trading_mode=futures` 之类的资产类别分支。
+市场事实与功能能力矩阵已移到 ``backend/markets/``；本模块只保留回测特有的
+标的级校验（Venue 一致性、股票 main-board spec、pool 展开后的推导），并
+为旧调用方保留 ``get_capabilities`` / ``infer_asset_class`` 兼容入口。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
-AssetClass = Literal["crypto", "stock", "futures"]
-InstrumentClass = Literal["spot", "swap", "equity", "futures"]
+from markets.capabilities import ensure_supported, get_feature_markets
+from markets.catalog import (
+    CRYPTO_VENUES,
+    FUTURES_VENUES,
+    STOCK_VENUES,
+    AssetClass,
+    InstrumentClass,
+    MarketSelectionError,
+    asset_class_spec,
+    get_asset_catalog,
+    infer_asset_class,
+    instrument_class_spec,
+)
 
-CRYPTO_VENUES: tuple[str, ...] = ("BINANCE", "OKX")
-STOCK_VENUES: tuple[str, ...] = ("XSHG", "XSHE")
-FUTURES_VENUES: tuple[str, ...] = ("CFFEX", "SHFE", "DCE", "CZCE", "INE")
-
-CRYPTO_INTERVALS: tuple[str, ...] = ("1m", "5m", "15m", "30m", "1h", "4h", "1d")
-STOCK_INTERVALS: tuple[str, ...] = ("1d",)
-
-ASSET_CLASS_LABELS = {
-    "crypto": "加密",
-    "stock": "股票",
-    "futures": "期货",
-}
-
-
-class MarketSelectionError(ValueError):
-    """资产类别 / Venue / 标的组合不合法；路由层转 400。"""
+__all__ = [
+    "CRYPTO_VENUES",
+    "FUTURES_VENUES",
+    "STOCK_VENUES",
+    "AssetClass",
+    "InstrumentClass",
+    "MarketSelectionError",
+    "ResolvedSelection",
+    "get_capabilities",
+    "infer_asset_class",
+    "resolve_selection",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,84 +48,55 @@ class ResolvedSelection:
     settle: str | None = None
 
 
-def get_capabilities() -> dict[str, Any]:
-    """返回回测发起能力描述符；FU 明确 disabled，不伪造已接入。"""
-    return {
-        "asset_classes": [
-            {
-                "key": "crypto",
-                "label": ASSET_CLASS_LABELS["crypto"],
-                "status": "ready",
-                "venues": list(CRYPTO_VENUES),
-                "instrument_classes": [
-                    {
-                        "key": "spot",
-                        "intervals": list(CRYPTO_INTERVALS),
-                        "capital_modes": ["per_symbol", "shared"],
-                        "currency": "USDT",
-                        "supports_margin": False,
-                    },
-                    {
-                        "key": "swap",
-                        "intervals": list(CRYPTO_INTERVALS),
-                        "capital_modes": ["per_symbol", "shared"],
-                        "currency": "USDT",
-                        "supports_margin": True,
-                        "settle": "usd_margin",
-                    },
-                ],
-            },
-            {
-                "key": "stock",
-                "label": ASSET_CLASS_LABELS["stock"],
-                "status": "ready",
-                "venues": list(STOCK_VENUES),
-                "instrument_classes": [
-                    {
-                        "key": "equity",
-                        "intervals": list(STOCK_INTERVALS),
-                        "capital_modes": ["per_symbol"],
-                        "currency": "CNY",
-                        "supports_margin": False,
-                        "requires_active_spec": True,
-                    }
-                ],
-            },
-            {
-                "key": "futures",
-                "label": ASSET_CLASS_LABELS["futures"],
-                "status": "disabled",
-                "disabled_reason": "futures_backtest_not_ready",
-                "venues": list(FUTURES_VENUES),
-                "instrument_classes": [
-                    {
-                        "key": "futures",
-                        "intervals": ["1d"],
-                        "capital_modes": ["per_symbol"],
-                        "currency": "CNY",
-                        "supports_margin": True,
-                        "requires_daily_settlement": True,
-                    }
-                ],
-            },
-        ]
-    }
-
-
 def _is_crypto_swap(instrument_id: str) -> bool:
     return instrument_id.upper().rsplit(".", 1)[0].endswith("-PERP")
 
 
-def infer_asset_class(venue: str) -> AssetClass:
-    """按 Venue 推导资产类别；未知 Venue 明确拒绝，不默认 crypto。"""
-    normalized = str(venue or "").strip().upper()
-    if normalized in STOCK_VENUES:
-        return "stock"
-    if normalized in FUTURES_VENUES:
-        return "futures"
-    if normalized in CRYPTO_VENUES:
-        return "crypto"
-    raise MarketSelectionError(f"无法从 venue={venue!r} 推导资产类别")
+def get_capabilities() -> dict[str, Any]:
+    """回测专用旧描述符；由共享目录 + backtest 能力矩阵重建。"""
+    markets = {(item["asset_class"], item["instrument_class"]): item for item in get_feature_markets("backtest")}
+    asset_classes: list[dict[str, Any]] = []
+    for catalog_asset in get_asset_catalog():
+        asset_key = catalog_asset["key"]
+        ready = any(item["asset_class"] == asset_key and item["status"] == "ready" for item in markets.values())
+        disabled_reason = None
+        if not ready:
+            disabled_reason = next(
+                (
+                    item["disabled_reason"]
+                    for item in markets.values()
+                    if item["asset_class"] == asset_key and item.get("disabled_reason")
+                ),
+                None,
+            )
+        instrument_classes: list[dict[str, Any]] = []
+        for item in catalog_asset["instrument_classes"]:
+            market = markets.get((asset_key, item["key"]))
+            payload: dict[str, Any] = {
+                "key": item["key"],
+                "intervals": list(market.get("intervals", item["intervals"])) if market else list(item["intervals"]),
+                "capital_modes": list(market.get("capital_modes", ["per_symbol"])) if market else ["per_symbol"],
+                "currency": item["currency"],
+                "supports_margin": item["supports_margin"],
+            }
+            if item.get("settle"):
+                payload["settle"] = item["settle"]
+            if item.get("requires_active_spec"):
+                payload["requires_active_spec"] = True
+            if item.get("requires_daily_settlement"):
+                payload["requires_daily_settlement"] = True
+            instrument_classes.append(payload)
+        entry: dict[str, Any] = {
+            "key": asset_key,
+            "label": catalog_asset["label"],
+            "status": "ready" if ready else "disabled",
+            "venues": [venue["key"] for venue in catalog_asset["venues"]],
+            "instrument_classes": instrument_classes,
+        }
+        if disabled_reason:
+            entry["disabled_reason"] = disabled_reason
+        asset_classes.append(entry)
+    return {"asset_classes": asset_classes}
 
 
 def resolve_selection(
@@ -129,36 +106,47 @@ def resolve_selection(
 ) -> ResolvedSelection:
     """校验并推导资产类别/合约类别/币种；不查行情是否存在。
 
-    - 只做静态市场边界校验；股票 active 规格由 route 层再查 DB。
-    - 同一批标的必须同 Venue、同合约类别。
+    - 共享矩阵负责“这个功能能不能用这个市场”；
+    - 本函数负责同一批标的必须同 Venue、同合约类别；
+    - 股票 main-board / 代码段由 ``cn_a_share_spec`` 统一校验。
     """
     from instrument_ids import InstrumentId
 
     asset = str(asset_class or "").strip().lower()
+    spec = asset_class_spec(asset)
     normalized_venue = str(venue or "").strip().upper()
-    if asset not in {"crypto", "stock", "futures"}:
-        raise MarketSelectionError(f"不支持的资产类别: {asset_class!r}，可选 crypto/stock/futures")
     if not normalized_venue:
-        raise MarketSelectionError("venue 不能为空")
-    if asset == "futures":
-        raise MarketSelectionError("期货回测尚未接入：缺期货 K 线与每日盯市，暂不能发起回测")
-
-    venues = CRYPTO_VENUES if asset == "crypto" else STOCK_VENUES
+        raise MarketSelectionError("unknown_venue", "venue 不能为空")
+    venues = {item.key for item in spec.venues}
     if normalized_venue not in venues:
-        raise MarketSelectionError(f"{asset} 不支持 venue={normalized_venue}，可选 {', '.join(venues)}")
+        raise MarketSelectionError(
+            "unknown_venue",
+            f"{asset} 不支持 venue={normalized_venue}，可选 {', '.join(sorted(venues))}",
+        )
     if not instrument_ids:
-        raise MarketSelectionError("instrument_ids 不能为空")
+        raise MarketSelectionError("instrument_ids_required", "instrument_ids 不能为空")
 
     parsed = [InstrumentId(value) for value in instrument_ids]
     wrong_venue = [str(item) for item in parsed if item.venue != normalized_venue]
     if wrong_venue:
-        raise MarketSelectionError(f"标的 {wrong_venue} 的 venue 与请求 venue={normalized_venue} 不一致")
+        raise MarketSelectionError(
+            "venue_mismatch",
+            f"标的 {wrong_venue} 的 venue 与请求 venue={normalized_venue} 不一致",
+        )
+
+    if asset == "futures":
+        ensure_supported("backtest", "futures", normalized_venue, "futures")
+        raise AssertionError("unreachable: futures backtest must stay disabled")
 
     if asset == "crypto":
         classes = {"swap" if _is_crypto_swap(str(item)) else "spot" for item in parsed}
         if len(classes) != 1:
-            raise MarketSelectionError("同一批加密标的不允许混合现货与永续，请分两次回测")
+            raise MarketSelectionError(
+                "mixed_instrument_class",
+                "同一批加密标的不允许混合现货与永续，请分两次回测",
+            )
         instrument_class = classes.pop()
+        ensure_supported("backtest", "crypto", normalized_venue, instrument_class)
         return ResolvedSelection(
             asset_class="crypto",
             venue=normalized_venue,
@@ -171,15 +159,17 @@ def resolve_selection(
     # stock：main board / venue / 代码段由 cn_a_share_spec 统一校验
     from market.cn_a.share import cn_a_share_spec
 
+    ensure_supported("backtest", "stock", normalized_venue, "equity")
     for item in parsed:
         try:
             cn_a_share_spec(str(item))
         except ValueError as exc:
-            raise MarketSelectionError(str(exc)) from exc
+            raise MarketSelectionError("invalid_stock_spec", str(exc)) from exc
+    equity = instrument_class_spec("stock", "equity")
     return ResolvedSelection(
         asset_class="stock",
         venue=normalized_venue,
         instrument_class="equity",
         instrument_ids=tuple(str(item) for item in parsed),
-        currency="CNY",
+        currency=equity.currency,
     )

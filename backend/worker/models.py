@@ -85,15 +85,16 @@ class Worker(Base):
 
     # 交易配置 (JSON格式，支持复杂配置)
     # {
-    #   "exchange": "binance",
+    #   "asset_class": "crypto",
+    #   "venue": "BINANCE",
+    #   "instrument_class": "swap",
     #   "instruments_config": {
-    #     "type": "symbols",  # "symbols" | "pool"
-    #     "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
+    #     "type": "instruments",  # "instruments" | "pool"
+    #     "instrument_ids": ["BTCUSDT-PERP.BINANCE"],
     #     "pool_id": null,
     #     "pool_name": null
     #   },
     #   "interval": "1h",
-    #   "market_type": "spot",
     #   "trading_mode": "paper"
     # }
     trading_config = Column(Text, default="{}")
@@ -275,10 +276,11 @@ class Worker(Base):
             "strategy_id": self.strategy_id,
             "strategy_info": strategy_info,
             "trading_config": trading_config,
-            "exchange": trading_config.get("exchange", "binance"),
+            "asset_class": trading_config.get("asset_class"),
+            "venue": trading_config.get("venue"),
+            "instrument_class": trading_config.get("instrument_class"),
             "instrument_ids": instruments_config.get("instrument_ids", []),
             "interval": self.get_interval(),
-            "market_type": trading_config.get("market_type", "spot"),
             "trading_mode": trading_config.get("trading_mode", "paper"),
             "pid": self.pid,
             "owner_id": self.owner_id,

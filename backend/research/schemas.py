@@ -52,7 +52,7 @@ class ResearchCreateReq(BaseModel):
     symbols: list[str] = Field(..., min_length=1, max_length=consts.MAX_SYMBOLS)
     instrument_ids: list[str] | None = Field(
         default=None,
-        description="与 symbols 同序的完整 SYMBOL.VENUE；strategy 场景必填",
+        description="与 symbols 同序的完整 instrument_id；strategy 场景必填，factor/model 用于身份与能力校验",
     )
     interval: str = Field(default="1h", min_length=1, description="K线周期，如 15m/1h/4h/1d")
     candle_type: Literal["spot", "future"] = "spot"
@@ -110,10 +110,10 @@ class ResearchCreateReq(BaseModel):
         return [str(InstrumentId(item)) for item in value]
 
     @model_validator(mode="after")
-    def _validate_strategy_instrument_map(self) -> ResearchCreateReq:
-        if self.scenario == "strategy":
-            if not self.instrument_ids:
-                raise ValueError("strategy 场景必须提供与 symbols 同序的 instrument_ids（含显式 venue）")
+    def _validate_instrument_map(self) -> ResearchCreateReq:
+        if self.scenario == "strategy" and not self.instrument_ids:
+            raise ValueError("strategy 场景必须提供与 symbols 同序的 instrument_ids（含显式 venue）")
+        if self.instrument_ids:
             validate_instrument_map(self.symbols, self.instrument_ids, self.candle_type)
         return self
 

@@ -1,0 +1,117 @@
+"""功能能力矩阵测试。"""
+
+import pytest
+
+from markets.capabilities import (
+    FEATURE_MATRIX,
+    FEATURES,
+    ensure_supported,
+    get_feature_markets,
+)
+from markets.catalog import ASSET_CLASSES, MarketSelectionError
+
+
+def _expected_market_count() -> int:
+    return sum(len(spec.venues) * len(spec.instrument_classes) for spec in ASSET_CLASSES)
+
+
+@pytest.mark.parametrize("feature", FEATURES)
+def test_matrix_is_complete_cartesian_product(feature):
+    entries = get_feature_markets(feature)
+    assert len(entries) == _expected_market_count()
+    keys = {(item["asset_class"], item["venue"], item["instrument_class"]) for item in entries}
+    assert len(keys) == len(entries)
+
+
+def test_ready_combo_counts():
+    for feature, expected in (
+        ("backtest", 6),
+        ("worker", 1),
+        ("research", 4),
+        ("ensemble", 4),
+    ):
+        ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
+        assert len(ready) == expected, feature
+
+
+def test_disabled_entries_have_reason():
+    for feature in FEATURES:
+        for item in get_feature_markets(feature):
+            if item["status"] == "disabled":
+                assert item.get("disabled_reason"), (feature, item)
+
+
+def test_backtest_ready_metadata():
+    entries = {
+        (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("backtest")
+    }
+    crypto = entries[("crypto", "BINANCE", "spot")]
+    assert crypto["capital_modes"] == ["per_symbol", "shared"]
+    assert crypto["intervals"][-1] == "1d"
+    stock = entries[("stock", "XSHG", "equity")]
+    assert stock["capital_modes"] == ["per_symbol"]
+    assert stock["intervals"] == ["1d"]
+
+
+def test_worker_only_binance_swap_is_ready():
+    ready = {
+        (item["asset_class"], item["venue"], item["instrument_class"])
+        for item in get_feature_markets("worker")
+        if item["status"] == "ready"
+    }
+    assert ready == {("crypto", "BINANCE", "swap")}
+
+
+def test_worker_spot_reason_is_specific():
+    entries = {
+        (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("worker")
+    }
+    assert entries[("crypto", "BINANCE", "spot")]["disabled_reason"] == "worker_spot_execution_not_ready"
+    assert entries[("crypto", "OKX", "swap")]["disabled_reason"] == "worker_venue_not_supported"
+    assert entries[("stock", "XSHG", "equity")]["disabled_reason"] == "worker_asset_class_not_supported"
+
+
+def test_ensure_supported_accepts_ready():
+    ensure_supported("backtest", "crypto", "binance", "swap")
+    ensure_supported("research", "crypto", "okx", "spot")
+    ensure_supported("ensemble", "crypto", "BINANCE", "swap")
+    ensure_supported("worker", "crypto", "binance", "swap")
+
+
+@pytest.mark.parametrize(
+    ("feature", "asset_class", "venue", "instrument_class", "code"),
+    [
+        ("backtest", "futures", "CFFEX", "futures", "futures_backtest_not_ready"),
+        ("worker", "crypto", "OKX", "swap", "worker_venue_not_supported"),
+        ("worker", "crypto", "BINANCE", "spot", "worker_spot_execution_not_ready"),
+        ("worker", "stock", "XSHG", "equity", "worker_asset_class_not_supported"),
+        ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
+        ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
+    ],
+)
+def test_ensure_supported_rejects_disabled(feature, asset_class, venue, instrument_class, code):
+    with pytest.raises(MarketSelectionError) as exc:
+        ensure_supported(feature, asset_class, venue, instrument_class)
+    assert exc.value.code == code
+
+
+def test_ensure_supported_rejects_unknown_feature():
+    with pytest.raises(MarketSelectionError) as exc:
+        ensure_supported("unknown", "crypto", "BINANCE", "spot")
+    assert exc.value.code == "unknown_feature"
+
+
+def test_ensure_supported_rejects_unknown_venue():
+    with pytest.raises(MarketSelectionError) as exc:
+        ensure_supported("backtest", "crypto", "SIM", "spot")
+    assert exc.value.code == "unknown_venue"
+
+
+def test_all_features_cover_the_same_market_keys():
+    backtest = {
+        (item["asset_class"], item["venue"], item["instrument_class"]) for item in FEATURE_MATRIX["backtest"].values()
+    }
+    worker = {
+        (item["asset_class"], item["venue"], item["instrument_class"]) for item in FEATURE_MATRIX["worker"].values()
+    }
+    assert backtest == worker

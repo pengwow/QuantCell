@@ -117,7 +117,14 @@ def test_capabilities_endpoint_envelope(monkeypatch):
 
 
 def _fake_worker(mode: str):
-    return SimpleNamespace(get_trading_config_dict=lambda: {"trading_mode": mode})
+    return SimpleNamespace(
+        get_trading_config_dict=lambda: {
+            "asset_class": "crypto",
+            "venue": "BINANCE",
+            "instrument_class": "swap",
+            "trading_mode": mode,
+        }
+    )
 
 
 def _live_enabled(monkeypatch, enabled: bool):
@@ -130,7 +137,12 @@ def capability_off(monkeypatch):
 
 
 async def test_create_live_worker_403_when_disabled(capability_off):
-    request = WorkerCreate(name="t", trading_config=TradingConfig(trading_mode="live"))
+    request = WorkerCreate(
+        name="t",
+        trading_config=TradingConfig(
+            asset_class="crypto", venue="BINANCE", instrument_class="swap", trading_mode="live"
+        ),
+    )
     with pytest.raises(HTTPException) as ei:
         await worker_routes.create_worker(request, db=None, current_user={"user_id": "1"})
     assert ei.value.status_code == 403
@@ -145,7 +157,12 @@ async def test_create_paper_worker_reaches_service_when_disabled(capability_off,
         return {"id": 1}
 
     monkeypatch.setattr(worker_routes.worker_core_service, "async_create_worker", _create)
-    request = WorkerCreate(name="t", trading_config=TradingConfig(trading_mode="paper"))
+    request = WorkerCreate(
+        name="t",
+        trading_config=TradingConfig(
+            asset_class="crypto", venue="BINANCE", instrument_class="swap", trading_mode="paper"
+        ),
+    )
     result = await worker_routes.create_worker(request, db=None, current_user={"user_id": "1"})
     assert result.code == 0
     assert calls  # create 被真实调用

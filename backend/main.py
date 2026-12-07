@@ -60,6 +60,7 @@ from indicators.routes import router as indicators_router
 from jobs.routes import router as jobs_router  # 作业池队列观测（M3）
 from market.cn_a.routes import router as cn_a_market_router  # A 股市场数据（日线下载）
 from market.crypto.routes import router as marketdata_router
+from markets.routes import router as markets_router
 from plugins.routes import router as plugins_router
 from realtime.routes import realtime_router
 from research.routes import research_ws_endpoint
@@ -134,6 +135,7 @@ app.include_router(cn_a_market_router)  # A 股市场数据（AKShare 日线下�
 app.include_router(strategy_router)
 app.include_router(preview_router, prefix="/api/v1")  # /api/v1/strategies/preview 价格计划预览（spec §3.3）
 app.include_router(backtest_router)
+app.include_router(markets_router)  # 共享市场目录 + 四功能能力矩阵
 app.include_router(jobs_router)  # GET /api/v1/jobs/queue 进程池队列观测
 app.include_router(realtime_router)
 app.include_router(websocket_router)

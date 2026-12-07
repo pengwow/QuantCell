@@ -33,7 +33,10 @@ def worker_row(db):
             name=f"param-ov-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
             trading_config=schemas.TradingConfig(
-                instruments_config=schemas.InstrumentsConfig(instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+                asset_class="crypto",
+                venue="BINANCE",
+                instrument_class="spot",
+                instruments_config=schemas.InstrumentsConfig(instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"]),
             ),
         ),
     )
@@ -57,7 +60,9 @@ def test_update_worker_does_not_wipe_strategy_params(db, worker_row):
     from worker import schemas
 
     worker_crud.update_worker(
-        db, int(worker_row.id), schemas.WorkerUpdate(name="renamed", config={"initial_capital": 20000})
+        db,
+        int(worker_row.id),
+        schemas.WorkerUpdate(name=f"renamed-{uuid.uuid4().hex[:8]}", config={"initial_capital": 20000}),
     )
     from worker.models import Worker
 

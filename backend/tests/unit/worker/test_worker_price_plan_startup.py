@@ -192,7 +192,13 @@ class _StubWorkerRow:
         self._instrument_ids = list(instrument_ids)
 
     def get_trading_config_dict(self):
-        return {"interval": "1h", "market_type": "spot", "trading_mode": "paper"}
+        return {
+            "asset_class": "crypto",
+            "venue": "BINANCE",
+            "instrument_class": "swap",
+            "interval": "1h",
+            "trading_mode": "paper",
+        }
 
     def get_instrument_ids(self):
         return list(self._instrument_ids)
@@ -240,13 +246,15 @@ def _run_start_to_plan(manager, monkeypatch, worker, ref_price=None):
         asyncio.run(manager._do_start_strategy(worker.id, worker, ref_price=ref_price))
 
 
-def test_startup_reads_exchange_from_trading_config(manager, monkeypatch):
-    """ORM 没有 exchange 列；配置为 okx 时不能被默认 binance 掩盖。"""
+def test_startup_reads_venue_from_trading_config(manager, monkeypatch):
+    """ORM 没有 exchange 列；配置 venue=OKX 与 worker.exchange 不一致时必须拒绝。"""
     worker = _StubWorkerRow()
+    worker.exchange = "binance"
     worker.get_trading_config_dict = lambda: {
-        "exchange": "okx",
+        "asset_class": "crypto",
+        "venue": "okx",
+        "instrument_class": "swap",
         "interval": "1h",
-        "market_type": "swap",
         "trading_mode": "paper",
     }
     monkeypatch.setattr(
@@ -260,7 +268,7 @@ def test_startup_reads_exchange_from_trading_config(manager, monkeypatch):
 def test_startup_no_refs_fixed_with_spot(manager, svc, saved, spot, monkeypatch):
     """无 ref_prices 启动（重启恢复 / restart / 批量）：条目 fixed 且 ref=现价、plan 非空"""
     _run_start_to_plan(manager, monkeypatch, _StubWorkerRow())
-    assert spot.calls == [("BTCUSDT", "spot", "binance")]
+    assert spot.calls == [("BTCUSDT", "futures", "binance")]
     _, plans = saved[0]
     entry = plans["BTCUSDT.BINANCE"]
     assert entry["state"] == "fixed"
@@ -295,8 +303,8 @@ def test_startup_scalar_ref_reanchors_rest(manager, svc, saved, spot, monkeypatc
     assert plans["ETHUSDT.BINANCE"]["ref_price"] == 666.5
 
 
-def test_anchor_normalizes_market_type_aliases(manager, spot):
-    """market_type 别名归一（trading_config 的 future / RL 的 swap → ticker 端点的 futures）"""
+def test_anchor_normalizes_price_plan_aliases(manager, spot):
+    """价格计划边界别名归一（future/swap → ticker 端点的 futures）"""
     ref = {"BTCUSDT.BINANCE": None}
     asyncio.run(manager._anchor_missing_refs_with_spot(1, "grid", ref, "binance", "future"))
     assert spot.calls == [("BTCUSDT", "futures", "binance")]
@@ -338,7 +346,12 @@ class _DetailWorkerRow:
     strategy = _DetailStrategyRow()
 
     def get_trading_config_dict(self):
-        return {"exchange": "binance", "market_type": "spot", "trading_mode": "paper"}
+        return {
+            "asset_class": "crypto",
+            "venue": "BINANCE",
+            "instrument_class": "swap",
+            "trading_mode": "paper",
+        }
 
     def get_instrument_ids(self):
         return ["BTCUSDT.BINANCE"]

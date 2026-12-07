@@ -17,6 +17,10 @@ from common.schemas import ApiResponse
 from factor import job_lease
 from factor.engine import FactorExpressionError
 from factor.job_manager import job_manager
+from instrument_ids import InstrumentId
+from markets.capabilities import ensure_supported
+from markets.catalog import MarketSelectionError, infer_asset_class
+from markets.selection import instrument_class_for
 from research import consts, replay, service
 from research import ws as research_ws
 from research.job import make_runner, research_job_manager
@@ -33,6 +37,22 @@ from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
+
+
+def _validate_research_market(payload: ResearchCreateReq) -> None:
+    """有 instrument_ids 时校验单一 Venue + research 能力；旧请求无 ID 则跳过。"""
+    if not payload.instrument_ids:
+        return
+    try:
+        venues = {InstrumentId(item).venue for item in payload.instrument_ids}
+        if len(venues) != 1:
+            raise MarketSelectionError("venue_mismatch", "研究一次只能使用一个 Venue")
+        venue = venues.pop()
+        asset = infer_asset_class(venue)
+        ensure_supported("research", asset, venue, instrument_class_for(asset, payload.candle_type))
+    except (MarketSelectionError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
 
 # 前缀收口到 router 声明（main.py 不再传 include 层 prefix），最终路径为 /api/v1/research/*
 router = APIRouter(prefix="/api/v1/research", tags=["research"])
@@ -161,6 +181,7 @@ def create_session(
                 "message": f"{payload.scenario} 场景暂不支持 quick 模式，请使用 deep 模式",
             },
         )
+    _validate_research_market(payload)
     llm_cfg = _resolve_llm(payload.model_id)
     if llm_cfg is None:
         # 409 而非 400：请求参数本身合法，缺的是"可用模型"这一系统前置条件，

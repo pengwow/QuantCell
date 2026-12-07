@@ -54,7 +54,10 @@ def worker_row(db):
             name=f"price-plan-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
             trading_config=schemas.TradingConfig(
-                instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC, ETH])
+                asset_class="crypto",
+                venue="BINANCE",
+                instrument_class="spot",
+                instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC, ETH]),
             ),
         ),
     )
@@ -153,7 +156,12 @@ def test_missing_worker_or_never_fixed(db):
         schemas.WorkerCreate(
             name=f"price-plan-fresh-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
-            trading_config=schemas.TradingConfig(instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC])),
+            trading_config=schemas.TradingConfig(
+                asset_class="crypto",
+                venue="BINANCE",
+                instrument_class="spot",
+                instruments_config=schemas.InstrumentsConfig(instrument_ids=[BTC]),
+            ),
         ),
     )
     assert crud.get_worker_price_plan(str(fresh.id)) == (None, [])
