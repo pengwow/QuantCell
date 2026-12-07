@@ -494,34 +494,36 @@ class DataService:
             "feature_info": feature_info,
         }
 
-    def create_download_task(self, request: DownloadCryptoRequest) -> dict[str, Any]:
-        """创建加密货币数据下载任务
+    def create_download_task(self, request: DownloadCryptoRequest, items: list) -> dict[str, Any]:
+        """创建加密货币数据下载任务。
 
         Args:
-            request: 下载加密货币数据请求
+            request: 下载请求（只含 instrument_ids 身份与通用参数）
+            items: 已解析的标的（Venue/raw/类别），由路由层统一校验
 
         Returns:
             Dict[str, Any]: 包含任务ID的数据
         """
         logger.info(f"收到加密货币数据下载请求，参数: {request.model_dump()}")
 
-        # 创建下载任务（使用固定下载目录，忽略 request.save_dir）
-        # data_type/market 是新统一入口的核心参数，必须落库：
-        # 任务列表/详情卡的类型与市场标签都从 params 读取
+        # symbols 只作任务列表的范围展示（raw 更短）；身份以 instrument_ids 为准，
+        # 后续按 Venue 分组、进度行、明细唯一键都读 instrument_ids
         task_id = task_manager.create_task(
             task_type="download_crypto",
-            exchange=request.exchange,
+            instrument_ids=[item.instrument_id for item in items],
+            symbols=[item.raw_symbol for item in items],
+            venues=sorted({item.venue for item in items}),
+            # 任务表的市场 chip：spot/future（衍生再叠加 settle 的 um/cm）
+            markets=sorted({item.candle_type for item in items}),
             start=request.start,
             end=request.end,
-            interval=request.interval,  # 使用所有时间周期
+            interval=request.interval,
             max_workers=request.max_workers,
-            candle_type=request.candle_type,
-            symbols=request.symbols,
-            save_dir=request.save_dir,
             data_type=request.data_type,
-            market=request.market,
+            settle=request.settle,
+            mode=request.mode,
             # 统一入口的类别标签：任务列表按类别过滤靠它，别只靠 data_type 猜
-            asset_class=request.asset_class,
+            asset_class=items[0].asset_class,
         )
 
         logger.info(f"创建下载任务成功，任务ID: {task_id}")
@@ -929,13 +931,12 @@ class DataService:
                 "total": 0,
             }
 
-    def async_download_crypto(self, task_id: str, request: DownloadCryptoRequest):
+    def async_download_crypto(self, task_id: str, request: DownloadCryptoRequest, items: list):
         """异步下载加密货币数据
 
         根据 data_type 路由到不同的采集路径：
-        - K 线类（kline/markPriceKlines/indexPriceKlines/premiumIndexKlines）：
-          沿用原有 GetData 多周期遍历逻辑
-        - 归档/衍生类：通过 DataCollector.collect() 统一入口
+        - K 线类：按 (Venue, spot/future) 分组，每组一个 GetData 遍历时间周期；
+        - 归档/衍生类：通过 DataCollector.collect() 统一入口（仍是无 Venue 的旧布局）。
         """
         try:
             from ..schemas.data import _KLINE_TYPES
@@ -945,12 +946,10 @@ class DataService:
             # 开始任务
             task_manager.start_task(task_id)
 
-            # K 线类：沿用原有逻辑（遍历时间周期）
             if request.data_type in _KLINE_TYPES:
-                self._async_download_kline(task_id, request)
+                self._async_download_kline(task_id, request, items)
             else:
-                # 归档/衍生类：使用 DataCollector 统一入口
-                self._async_download_other(task_id, request)
+                self._async_download_other(task_id, request, items)
 
             # 更新任务状态为已完成
             task_manager.complete_task(task_id)
@@ -961,19 +960,28 @@ class DataService:
             # 更新任务状态为失败
             task_manager.fail_task(task_id, error_message=str(e))
 
-    def _async_download_kline(self, task_id: str, request: DownloadCryptoRequest):
-        """K线类异步下载：interval 之间并行，每个 interval 内 symbol 由 threading 并行"""
-        total_intervals = len(request.interval)
-        total_symbols = len(request.symbols)
-        total_tasks = total_intervals * total_symbols
+    @staticmethod
+    def _group_by_venue(items: list) -> dict[tuple[str, str], list]:
+        """(Venue, candle_type) → 标的；两种口径不同的组不能共用一个下载器。"""
+        groups: dict[tuple[str, str], list] = {}
+        for item in items:
+            groups.setdefault((item.venue, item.candle_type), []).append(item)
+        return groups
 
-        # 启动哨兵（所有周期共用一行；并发后无法再按周期轮换哨兵行）
+    def _async_download_kline(self, task_id: str, request: DownloadCryptoRequest, items: list):
+        """K线类异步下载：区间之间并行；同区间内按 Venue 分组，组内 symbol 由 threading 并行。"""
+        total_intervals = len(request.interval)
+        total_instruments = len(items)
+        total_tasks = total_intervals * total_instruments
+        groups = self._group_by_venue(items)
+
+        # 启动哨兵（所有组共用一行；并发后无法再按周期轮换哨兵行）
         task_manager.update_progress(
             task_id=task_id,
             current="启动",
             completed=0,
             total=total_tasks,
-            status=f"正在下载 {', '.join(request.interval)} × {', '.join(request.symbols)}...",
+            status=f"正在下载 {', '.join(request.interval)} × {total_instruments} 个标的（{len(groups)} 个市场）...",
             interval="all",
             detail=False,
         )
@@ -981,13 +989,17 @@ class DataService:
         # 参数穿透修复：此前写死 1，前端 max_workers 被静默忽略；
         # schema 已限 1-8，此处兜底夹紧，防直接构造 request 的路径越界
         max_workers = max(1, min(int(request.max_workers or 1), 8))
-        logger.info(f"任务 {task_id} 开始: {total_intervals} 个周期 × {total_symbols} 个货币对，并发度 {max_workers}")
+        logger.info(
+            f"任务 {task_id} 开始: {total_intervals} 个周期 × {total_instruments} 个标的 × "
+            f"{len(groups)} 个市场，并发度 {max_workers}"
+        )
 
-        async def run_interval(interval: str):
+        async def run_group(interval: str, venue: str, candle_type: str, group: list):
+            ids_by_raw = {item.raw_symbol: item.instrument_id for item in group}
             get_data = GetData(
-                symbols=",".join(request.symbols),
-                exchange=request.exchange,
-                candle_type=request.candle_type,
+                symbols=",".join(item.raw_symbol for item in group),
+                exchange=venue,
+                candle_type=candle_type,
                 start=request.start,
                 end=request.end,
                 interval=interval,
@@ -995,14 +1007,17 @@ class DataService:
                 mode=request.mode,
             )
 
-            # 每周期独立计数器：同一周期内多 symbol 线程并发回调，递增必须持锁
+            # 每组独立计数器：组内多 symbol 线程并发回调，递增必须持锁
             symbol_completed = 0
             counter_lock = threading.Lock()
+            group_size = len(group)
 
             def download_progress_callback(symbol, current, total_count, failed_count, status="downloading"):
                 nonlocal symbol_completed
                 try:
                     symbol_progress_pct = (current / total_count * 100) if total_count > 0 else 0
+                    # 下载器只认 raw；进度行用回完整 ID，前端/明细才能区分同 raw 的不同 Venue
+                    instrument_id = ids_by_raw.get(symbol, symbol)
 
                     if status in ["completed", "failed"] and symbol_progress_pct >= 99.9:
                         with counter_lock:
@@ -1010,18 +1025,18 @@ class DataService:
 
                     task_manager.update_progress(
                         task_id=task_id,
-                        current=symbol,
+                        current=instrument_id,
                         completed=symbol_progress_pct,
                         total=100,
-                        # min 封顶防越界: 终态回调晚于计数递增时, +1 可能超出 total_symbols, 出现 "[3/2]" 之类
-                        status=f"[{min(symbol_completed + 1, total_symbols)}/{total_symbols}] {symbol} {interval}: {status}",
+                        # min 封顶防越界: 终态回调晚于计数递增时, +1 可能超出组大小, 出现 "[3/2]" 之类
+                        status=f"[{min(symbol_completed + 1, group_size)}/{group_size}] {instrument_id} {interval}: {status}",
                         symbol_progress=round(symbol_progress_pct, 1),
                         interval=interval,
                     )
                 except Exception as e:
                     logger.warning(f"推送下载进度失败: {e}")
 
-            # run() 同步阻塞(内部自建事件循环)，丢线程池；每周期互不共享可变状态
+            # run() 同步阻塞(内部自建事件循环)，丢线程池；每组互不共享可变状态
             await asyncio.to_thread(get_data.run, progress_callback=download_progress_callback)
 
             task_manager.update_progress(
@@ -1029,15 +1044,21 @@ class DataService:
                 current=f"{interval}",
                 completed=100,
                 total=100,
-                status=f"{interval} 数据下载完成",
+                status=f"{venue} {interval} 数据下载完成",
                 symbol_progress=100.0,
                 interval=interval,
                 detail=False,
             )
-            logger.info(f"时间周期 {interval} 数据下载完成")
+            logger.info(f"{venue} 时间周期 {interval} 数据下载完成")
 
         async def _run_all():
-            await asyncio.gather(*(run_interval(i) for i in request.interval))
+            await asyncio.gather(
+                *(
+                    run_group(interval, venue, candle_type, group)
+                    for interval in request.interval
+                    for (venue, candle_type), group in groups.items()
+                )
+            )
 
         asyncio.run(_run_all())
 
@@ -1053,17 +1074,22 @@ class DataService:
             detail=False,
         )
 
-    def _async_download_other(self, task_id: str, request: DownloadCryptoRequest):
-        """归档/衍生类异步下载：per-symbol 并发执行"""
+    def _async_download_other(self, task_id: str, request: DownloadCryptoRequest, items: list):
+        """归档/衍生类异步下载：per-symbol 并发执行（单 Venue，旧布局）。"""
         # 函数内 import：便于测试 monkeypatch data_collector.DataCollector 生效
         from ..services.data_collector import DataCollector
 
-        logger.info(f"使用 DataCollector 下载 {request.data_type} 数据，市场: {request.market}")
+        # 衍生数据的市场段：现货 spot；合约优先取请求里的 settle 提示，缺省 um
+        market = items[0].deriv_market
+        if market != "spot" and request.settle:
+            market = request.settle
+        logger.info(f"使用 DataCollector 下载 {request.data_type} 数据，市场: {market}")
 
-        total_symbols = len(request.symbols)
+        total_symbols = len(items)
         stats = {"completed": 0, "failed_symbols": []}
 
-        def collect_one(symbol: str) -> tuple[str, str | None]:
+        def collect_one(item) -> tuple[str, str | None]:
+            symbol = item.instrument_id
             # 线程内读到 stats 旧值仅影响"正在下载"行的显示，无正确性问题。
             # 子任务行坐标是 per-symbol 的(0/1)，不是任务级累计值
             task_manager.update_progress(
@@ -1072,7 +1098,7 @@ class DataService:
                 completed=0,
                 total=1,
                 failed=0,
-                status=f"正在下载 {request.data_type} ({request.market}) {symbol}...",
+                status=f"正在下载 {request.data_type} ({market}) {symbol}...",
                 interval="",
                 symbol_progress=0.0,
             )
@@ -1080,8 +1106,8 @@ class DataService:
                 collector = DataCollector()
                 collector.collect(
                     data_type=request.data_type,
-                    market=request.market,
-                    symbols=[symbol],
+                    market=market,
+                    symbols=[item.raw_symbol],
                     intervals=request.interval or None,
                     start=request.start,
                     end=request.end,
@@ -1094,7 +1120,7 @@ class DataService:
                 return symbol, str(e)
 
         async def _run_all():
-            return await asyncio.gather(*(asyncio.to_thread(collect_one, s) for s in request.symbols))
+            return await asyncio.gather(*(asyncio.to_thread(collect_one, item) for item in items))
 
         # gather 保序：stats 写在主线程独占段（gather 返回后），无需加锁
         for symbol, error in asyncio.run(_run_all()):

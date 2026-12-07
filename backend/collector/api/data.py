@@ -338,16 +338,52 @@ def get_symbol_features(symbol: str, db: Session = Depends(get_db)):
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _resolve_collection_request(db, request: DownloadCryptoRequest) -> list:
+    """解析 instrument_ids 并做数据类型相容性校验；失败统一 422 + 稳定错误码。"""
+    from ..services.instrument_resolver import (
+        CollectionInstrumentError,
+        resolve_collection_instruments,
+        validate_collection_data_type,
+    )
+
+    try:
+        items = resolve_collection_instruments(db, request.instrument_ids)
+        validate_collection_data_type(request.data_type, items)
+    except CollectionInstrumentError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return items
+
+
+def _start_crypto_download(request: DownloadCryptoRequest, items: list, background_tasks: BackgroundTasks):
+    data_service = DataService()
+    result = data_service.create_download_task(request, items)
+    if not result["success"]:
+        return ApiResponse(code=1, message=result["message"], data={})
+    background_tasks.add_task(data_service.async_download_crypto, result["task_id"], request, items)
+    return ApiResponse(
+        code=0,
+        message=result["message"],
+        data={
+            "task_id": result["task_id"],
+            "message": "下载任务已创建，可通过 /api/data/task/{task_id} 查询进度",
+        },
+    )
+
+
 @router.post("/download", response_model=ApiResponse)
-def download_data(request: DownloadCryptoRequest, background_tasks: BackgroundTasks):
-    """统一采集入口：按 `asset_class` 路由。
+def download_data(
+    request: DownloadCryptoRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """统一采集入口：按标的目录反解 `asset_class` 后路由。
 
     - crypto：与 `/download/crypto` 完全同一条路径（任务落 `tasks.params.asset_class`）；
-    - stock / futures：适配器未接，返回 501 `adapter_not_ready`，**不建假任务**。
-
-    保留旧端点 `/download/crypto` 供存量调用方，新调用方走这里。
+    - stock：走股票适配器（日线 + 必带 start/end），任务收完整 instrument_id；
+    - futures：能力矩阵未放行，返回 422 `futures_collection_not_ready`，**不建假任务**。
     """
-    if request.asset_class == "stock":
+    items = _resolve_collection_request(db, request)
+    if items[0].asset_class == "stock":
         from collector.services.stock_collection import (
             StockAdapterNotReady,
             create_stock_collection_task,
@@ -363,61 +399,45 @@ def download_data(request: DownloadCryptoRequest, background_tasks: BackgroundTa
         if not request.start or not request.end:
             raise HTTPException(status_code=400, detail="股票日线采集必须提供 start / end（YYYY-MM-DD）")
 
+        instrument_ids = [item.instrument_id for item in items]
         task_id = create_stock_collection_task(
-            symbols=request.symbols,
+            symbols=instrument_ids,
             start=request.start,
             end=request.end,
         )
-        background_tasks.add_task(
-            run_stock_daily_collection, task_id, request.symbols, request.start, request.end
-        )
+        background_tasks.add_task(run_stock_daily_collection, task_id, instrument_ids, request.start, request.end)
         return ApiResponse(
             code=0,
             message="股票日线采集任务已创建",
             data={"task_id": task_id, "asset_class": "stock"},
         )
 
-    if request.asset_class != "crypto":
-        raise HTTPException(
-            status_code=501,
-            detail=f"adapter_not_ready: {request.asset_class}",
-        )
-    return download_crypto(request, background_tasks)
+    return _start_crypto_download(request, items, background_tasks)
 
 
 @router.post("/download/crypto", response_model=ApiResponse)
-def download_crypto(request: DownloadCryptoRequest, background_tasks: BackgroundTasks):
-    """下载加密货币数据（异步）
+def download_crypto(
+    request: DownloadCryptoRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    """下载加密货币数据（异步）。
 
-    Args:
-        request: 下载加密货币数据请求
-        background_tasks: FastAPI后台任务对象
-
-    Returns:
-        ApiResponse: 包含任务ID的响应，用于查询下载进度
+    只收 `instrument_ids`；`exchange` / `symbols` / `market` 等旧字段会被
+    `extra="forbid"` 直接 422。
     """
+    items = _resolve_collection_request(db, request)
+    if items[0].asset_class != "crypto":
+        raise HTTPException(
+            status_code=400,
+            detail=f"asset_class_mismatch: /download/crypto 只收 crypto 标的，收到 {items[0].asset_class}",
+        )
     try:
-        data_service = DataService()
-        result = data_service.create_download_task(request)
-
-        if result["success"]:
-            # 将下载任务添加到后台任务
-            background_tasks.add_task(data_service.async_download_crypto, result["task_id"], request)
-
-            return ApiResponse(
-                code=0,
-                message=result["message"],
-                data={
-                    "task_id": result["task_id"],
-                    "message": "下载任务已创建，可通过 /api/data/task/{task_id} 查询进度",
-                },
-            )
-        else:
-            return ApiResponse(code=1, message=result["message"], data={})
+        return _start_crypto_download(request, items, background_tasks)
     except Exception as e:
         logger.error(f"创建加密货币数据下载任务失败: {e}")
         logger.exception(e)
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from e
 
 
 @router.get("/task/{task_id}", response_model=ApiResponse)

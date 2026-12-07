@@ -3564,7 +3564,6 @@
   "dm_wm_storage_show": "展开明细",
   "dm_wm_storage_hide": "收起明细",
   "dm_batch_collect_title": "批量数据采集（支持全数据类型）",
-  "dm_msg_auto_switch_um": "该数据类型仅支持合约市场，已自动切换为 U本位（UM）",
   "dm_form_datatype": "数据类型",
   "dm_msg_select_datatype": "请选择数据类型",
   "dm_group_kline": "K 线数据",
@@ -4262,10 +4261,8 @@
   "dm_new_task_title": "新建采集任务",
   "dm_kinds_ready_plan": "已接入 / 接入中 {{ready}} 类 · 规划 {{plan}} 类",
   "dm_tasks_card_hint": "{{asset}} · 最新在前 · 点行或「子任务」展开",
-  "dm_form_asset_readonly": "资产类别",
   "dm_collect_footnote": "逐标的入队；区间 / 周期 / 并发按本卡参数下发，任务在下方「采集任务」里跟踪。",
   "dm_col_progress": "进度",
-  "dm_venue_okx_planned": "OKX 接入前只支持 Binance；不摆假的可选项。",
   "dm_scope_crypto": "本屏口径：标的 = Binance 现货目录；本地数据 = 归档覆盖 + 新鲜度（≤7 天）；缺口细节走「数据质量」。",
   "dm_scope_stock": "本屏口径：标的 = stock_instruments 目录；K 线 / 复权 / 公司行动 / 财务快照仍在规划，页面不显示行情价。",
   "dm_scope_futures": "本屏口径：合约 = futures_instruments 目录；K 线 / 换月 / 持仓量 / 基差仍在规划，页面不显示行情价。",
@@ -4356,5 +4353,6 @@
   "market_reason_ensemble_asset_class_not_ready": "该资产类别暂不支持组合回测",
   "instrument_select_placeholder": "选择标的",
   "worker_market_migration_unresolved": "该 Worker 的市场配置需重新选择",
-  "market_reason_futures_collection_not_ready": "期货采集尚未接入"
+  "market_reason_futures_collection_not_ready": "期货采集尚未接入",
+  "dm_msg_stock_use_stock_pane": "股票采集请切到「股票」资产类别后再操作"
 }

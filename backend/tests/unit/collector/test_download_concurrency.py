@@ -190,6 +190,22 @@ class TestCollectDataThreading:
         assert sorted(errors) == ["S0", "S2"]  # 失败符号完整回收
 
 
+def _crypto_items(*specs):
+    """(instrument_id, venue, raw, class) → CollectionInstrument 列表（不走 DB）。"""
+    from collector.services.instrument_resolver import CollectionInstrument
+
+    return [
+        CollectionInstrument(
+            instrument_id=instrument_id,
+            asset_class="crypto",
+            instrument_class=instrument_class,
+            venue=venue,
+            raw_symbol=raw,
+        )
+        for instrument_id, venue, raw, instrument_class in specs
+    ]
+
+
 def test_kline_intervals_parallel_and_param_passthrough(monkeypatch):
     """多 interval 并行 + max_workers 穿透到 GetData（此前写死 1 被无视）"""
     import collector.services.data_service as ds
@@ -228,13 +244,17 @@ def test_kline_intervals_parallel_and_param_passthrough(monkeypatch):
     FakeGetData.peak = 0
 
     req = DownloadCryptoRequest(
-        symbols=["BTCUSDT", "ETHUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         interval=["1h", "4h"],
         start="2024-01-01",
         end="2024-01-02",
         max_workers=4,
     )
-    ds.DataService()._async_download_kline("t1", req)
+    items = _crypto_items(
+        ("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"),
+        ("ETHUSDT.BINANCE", "BINANCE", "ETHUSDT", "spot"),
+    )
+    ds.DataService()._async_download_kline("t1", req, items)
 
     assert len(FakeGetData.instances) == 2
     assert FakeGetData.peak >= 2  # 两个 interval 并行
@@ -261,12 +281,13 @@ def test_kline_single_interval_still_works(monkeypatch):
     monkeypatch.setattr(ds, "task_manager", FakeTaskManager())
 
     req = DownloadCryptoRequest(
-        symbols=["BTCUSDT"],
+        instrument_ids=["BTCUSDT.BINANCE"],
         interval=["1h"],
         start="2024-01-01",
         end="2024-01-02",
     )
-    ds.DataService()._async_download_kline("t2", req)  # 不抛异常即过
+    items = _crypto_items(("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"))
+    ds.DataService()._async_download_kline("t2", req, items)  # 不抛异常即过
 
 
 def test_archive_symbols_parallel_and_failures_isolated(monkeypatch):
@@ -305,31 +326,40 @@ def test_archive_symbols_parallel_and_failures_isolated(monkeypatch):
 
     # 部分失败：其余 symbol 仍要完成
     req = DownloadCryptoRequest(
-        symbols=["OK1", "FAILSYM", "OK2"],
+        instrument_ids=["OK1.BINANCE", "FAILSYM.BINANCE", "OK2.BINANCE"],
         interval=[],
         start="2024-01-01",
         end="2024-01-02",
         data_type="aggTrades",
     )
-    ds.DataService()._async_download_other("t3", req)
+    items = _crypto_items(
+        ("OK1.BINANCE", "BINANCE", "OK1", "spot"),
+        ("FAILSYM.BINANCE", "BINANCE", "FAILSYM", "spot"),
+        ("OK2.BINANCE", "BINANCE", "OK2", "spot"),
+    )
+    ds.DataService()._async_download_other("t3", req, items)
 
     assert FakeDataCollector.peak >= 2  # 并行发生
     final = [u for u in fake_tm.updates if u["current"] == "完成"]
     assert final and "失败: FAILSYM" in final[-1]["status"]
-    assert any(u["current"] == "OK1" and "下载完成" in u["status"] for u in fake_tm.updates)
+    assert any(u["current"] == "OK1.BINANCE" and "下载完成" in u["status"] for u in fake_tm.updates)
 
     # 子任务行必须是 per-symbol 坐标(1/1)，不能把任务级累计值写进 symbol 明细行，
     # 否则前端聚合出"状态已完成但总进度 66.7%"的假象（历史上真实踩坑）
-    ok1_row = next(u for u in fake_tm.updates if u["current"] == "OK1" and "下载完成" in u["status"])
+    ok1_row = next(u for u in fake_tm.updates if u["current"] == "OK1.BINANCE" and "下载完成" in u["status"])
     assert (ok1_row["completed"], ok1_row["total"]) == (1, 1)
 
     # 全部失败：抛 RuntimeError 交给外层 fail_task
     req_all_fail = DownloadCryptoRequest(
-        symbols=["FAILSYM", "FAILSYM2"],
+        instrument_ids=["FAILSYM.BINANCE", "FAILSYM2.BINANCE"],
         interval=[],
         start="2024-01-01",
         end="2024-01-02",
         data_type="aggTrades",
     )
+    fail_items = _crypto_items(
+        ("FAILSYM.BINANCE", "BINANCE", "FAILSYM", "spot"),
+        ("FAILSYM2.BINANCE", "BINANCE", "FAILSYM2", "spot"),
+    )
     with pytest.raises(RuntimeError):
-        ds.DataService()._async_download_other("t4", req_all_fail)
+        ds.DataService()._async_download_other("t4", req_all_fail, fail_items)

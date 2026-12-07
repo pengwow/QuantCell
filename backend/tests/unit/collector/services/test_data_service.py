@@ -315,33 +315,37 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.model_dump.return_value = {}
-        req.exchange = "binance"
         req.start = None
         req.end = None
         req.interval = ["1h"]
         req.max_workers = 1
-        req.candle_type = "spot"
-        req.symbols = ["BTCUSDT"]
-        req.save_dir = None
+        req.data_type = "kline"
+        req.settle = None
+        req.mode = "inc"
+        items = _items(
+            ("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"),
+            ("BTCUSDT.OKX", "OKX", "BTCUSDT", "spot"),
+        )
         with patch("collector.services.data_service.task_manager") as mock_tm:
             mock_tm.create_task.return_value = "task-1"
-            result = svc.create_download_task(req)
+            result = svc.create_download_task(req, items)
 
         assert result["success"] is True
         assert result["task_id"] == "task-1"
         mock_tm.create_task.assert_called_once_with(
             task_type="download_crypto",
-            exchange="binance",
+            instrument_ids=["BTCUSDT.BINANCE", "BTCUSDT.OKX"],
+            symbols=["BTCUSDT", "BTCUSDT"],
+            venues=["BINANCE", "OKX"],
+            markets=["spot"],
             start=None,
             end=None,
             interval=["1h"],
             max_workers=1,
-            candle_type="spot",
-            symbols=["BTCUSDT"],
-            save_dir=None,
-            data_type=req.data_type,
-            market=req.market,
-            asset_class=req.asset_class,
+            data_type="kline",
+            settle=None,
+            mode="inc",
+            asset_class="crypto",
         )
 
     def test_get_task_status_found(self):
@@ -533,14 +537,15 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "kline"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"))
         with (
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_kline") as mock_inner,
         ):
-            svc.async_download_crypto("task-1", req)
+            svc.async_download_crypto("task-1", req, items)
 
         mock_tm.start_task.assert_called_once_with("task-1")
-        mock_inner.assert_called_once_with("task-1", req)
+        mock_inner.assert_called_once_with("task-1", req, items)
         mock_tm.complete_task.assert_called_once_with("task-1")
         mock_tm.fail_task.assert_not_called()
 
@@ -549,13 +554,14 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "fundingRate"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT-PERP.BINANCE", "BINANCE", "BTCUSDT", "swap"))
         with (
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_other") as mock_inner,
         ):
-            svc.async_download_crypto("task-2", req)
+            svc.async_download_crypto("task-2", req, items)
 
-        mock_inner.assert_called_once_with("task-2", req)
+        mock_inner.assert_called_once_with("task-2", req, items)
         mock_tm.complete_task.assert_called_once_with("task-2")
 
     def test_async_download_crypto_failure_marks_failed(self):
@@ -563,6 +569,7 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "kline"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"))
 
         def boom(*_args):
             raise RuntimeError("broken")
@@ -571,7 +578,7 @@ class TestDataService:
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_kline", side_effect=boom),
         ):
-            svc.async_download_crypto("task-3", req)
+            svc.async_download_crypto("task-3", req, items)
 
         mock_tm.fail_task.assert_called_once_with("task-3", error_message="broken")
         mock_tm.complete_task.assert_not_called()
@@ -582,22 +589,25 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.interval = ["1h", "1d"]
-        req.symbols = ["BTCUSDT", "ETHUSDT"]
-        req.exchange = "binance"
-        req.candle_type = "spot"
         req.start = None
         req.end = None
         req.mode = "inc"
+        req.max_workers = 2
+        items = _items(
+            ("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"),
+            ("ETHUSDT.BINANCE", "BINANCE", "ETHUSDT", "spot"),
+        )
 
         with (
             patch("collector.services.data_service.GetData") as mock_get,
             patch("collector.services.data_service.task_manager") as mock_tm,
         ):
-            svc._async_download_kline("t", req)
+            svc._async_download_kline("t", req, items)
 
-        assert mock_get.call_count == 2  # 每个 interval 一次
+        assert mock_get.call_count == 2  # 单 Venue × 2 个 interval
         first_kwargs = mock_get.call_args_list[0].kwargs
         assert first_kwargs["symbols"] == "BTCUSDT,ETHUSDT"
+        assert first_kwargs["exchange"] == "BINANCE"
         mock_tm.update_progress.assert_called()
         # 结束时的"全部下载完成"
         assert any(c.kwargs.get("status") == "全部下载完成" for c in mock_tm.update_progress.call_args_list)
@@ -606,22 +616,38 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.data_type = "fundingRate"
-        req.market = "um"
-        req.symbols = ["BTCUSDT"]
+        req.settle = None
         req.interval = ["1h"]
         req.start = None
         req.end = None
+        items = _items(("BTCUSDT-PERP.OKX", "OKX", "BTC-USDT-SWAP", "swap"))
         with (
             patch("collector.services.data_collector.DataCollector") as mock_collector,
             patch("collector.services.data_service.task_manager"),
         ):
-            svc._async_download_other("t", req)
+            svc._async_download_other("t", req, items)
 
         mock_collector.return_value.collect.assert_called_once()
         kwargs = mock_collector.return_value.collect.call_args.kwargs
         assert kwargs["data_type"] == "fundingRate"
         assert kwargs["market"] == "um"
-        assert kwargs["symbols"] == ["BTCUSDT"]
+        assert kwargs["symbols"] == ["BTC-USDT-SWAP"]
+
+
+def _items(*specs) -> list:
+    """(instrument_id, venue, raw, class) → CollectionInstrument 列表。"""
+    from collector.services.instrument_resolver import CollectionInstrument
+
+    return [
+        CollectionInstrument(
+            instrument_id=instrument_id,
+            asset_class="crypto",
+            instrument_class=instrument_class,
+            venue=venue,
+            raw_symbol=raw,
+        )
+        for instrument_id, venue, raw, instrument_class in specs
+    ]
 
 
 # =================== CryptoInstrumentService ===================
