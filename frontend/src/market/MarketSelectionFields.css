@@ -1,0 +1,71 @@
+/* 资产类别卡片：与回测现有视觉一致；禁用档整卡灰且不可点 */
+.qc-market-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.qc-market-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.qc-market-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-height: 58px;
+  padding: 10px 12px;
+  border: 1px solid var(--qc-border);
+  border-radius: 8px;
+  background: var(--qc-surface-raised);
+  color: var(--qc-text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.qc-market-card:hover:not(:disabled) {
+  border-color: var(--qc-primary);
+}
+
+.qc-market-card.is-selected {
+  border-color: var(--qc-primary);
+  background: color-mix(in srgb, var(--qc-primary) 8%, var(--qc-surface-raised));
+}
+
+.qc-market-card.is-disabled,
+.qc-market-card:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  background: var(--qc-surface-muted);
+}
+
+.qc-market-card-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--qc-text);
+}
+
+.qc-market-card-meta {
+  font-size: 11px;
+  color: var(--qc-text-quaternary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.qc-market-error {
+  margin: -8px 0 12px;
+  font-size: 12px;
+  color: var(--qc-error, #e05a4e);
+}
+
+.qc-market-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  color: var(--qc-text-quaternary);
+}

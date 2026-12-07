@@ -1,0 +1,162 @@
+import type {
+  AssetClass,
+  AssetClassOption,
+  InstrumentClass,
+  MarketCapability,
+  MarketCatalog,
+  MarketFeature,
+  MarketOption,
+  MarketSelection,
+} from './types';
+
+export interface AssetClassChoice extends AssetClassOption {
+  disabled: boolean;
+  reason?: string;
+}
+
+export function getFeatureMarkets(catalog: MarketCatalog, feature: MarketFeature): MarketCapability[] {
+  return catalog.features[feature]?.markets ?? [];
+}
+
+export function findAssetClass(
+  catalog: MarketCatalog | undefined,
+  assetClass: AssetClass | undefined,
+): AssetClassOption | undefined {
+  if (!catalog) return undefined;
+  return catalog.asset_classes.find((item) => item.key === assetClass);
+}
+
+export function getMarketEntry(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  selection: Partial<MarketSelection>,
+): MarketCapability | undefined {
+  if (!selection.assetClass || !selection.venue || !selection.instrumentClass) return undefined;
+  return getFeatureMarkets(catalog, feature).find(
+    (item) =>
+      item.asset_class === selection.assetClass &&
+      item.venue === selection.venue &&
+      item.instrument_class === selection.instrumentClass,
+  );
+}
+
+export function isSelectionReady(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  selection: Partial<MarketSelection>,
+): boolean {
+  return getMarketEntry(catalog, feature, selection)?.status === 'ready';
+}
+
+export function getSelectionDisabledReason(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  selection: Partial<MarketSelection>,
+): string | undefined {
+  return getMarketEntry(catalog, feature, selection)?.disabled_reason;
+}
+
+export function getAssetClassChoices(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+): AssetClassChoice[] {
+  const markets = getFeatureMarkets(catalog, feature);
+  return catalog.asset_classes.map((asset) => {
+    const entries = markets.filter((item) => item.asset_class === asset.key);
+    const ready = entries.find((item) => item.status === 'ready');
+    return {
+      ...asset,
+      disabled: !ready,
+      reason: ready ? undefined : entries.find((item) => item.disabled_reason)?.disabled_reason,
+    };
+  });
+}
+
+export function getVenueOptions(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  assetClass: AssetClass | undefined,
+  venueFilter?: (venue: string) => boolean,
+): MarketOption[] {
+  const asset = findAssetClass(catalog, assetClass);
+  if (!asset) return [];
+  const markets = getFeatureMarkets(catalog, feature);
+  return asset.venues
+    .filter((venue) => !venueFilter || venueFilter(venue.key))
+    .map((venue) => {
+      const entries = markets.filter(
+        (item) => item.asset_class === asset.key && item.venue === venue.key,
+      );
+      const ready = entries.some((item) => item.status === 'ready');
+      return {
+        key: venue.key,
+        label: venue.label,
+        disabled: !ready,
+        reason: ready ? undefined : entries.find((item) => item.disabled_reason)?.disabled_reason,
+      };
+    });
+}
+
+export function getInstrumentClassOptions(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  assetClass: AssetClass | undefined,
+  venue: string | undefined,
+): MarketOption[] {
+  const asset = findAssetClass(catalog, assetClass);
+  if (!asset || !venue || !asset.venues.some((item) => item.key === venue)) return [];
+  const markets = getFeatureMarkets(catalog, feature);
+  return asset.instrument_classes.map((item) => {
+    const entry = markets.find(
+      (market) =>
+        market.asset_class === asset.key &&
+        market.venue === venue &&
+        market.instrument_class === item.key,
+    );
+    return {
+      key: item.key,
+      label: item.label,
+      disabled: entry?.status !== 'ready',
+      reason: entry?.disabled_reason,
+    };
+  });
+}
+
+export function getSoleReadyVenue(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  assetClass: AssetClass | undefined,
+  venueFilter?: (venue: string) => boolean,
+): string | undefined {
+  const venues = getVenueOptions(catalog, feature, assetClass, venueFilter).filter((item) => !item.disabled);
+  return venues.length === 1 ? venues[0].key : undefined;
+}
+
+export function getSoleReadyInstrumentClass(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  assetClass: AssetClass | undefined,
+  venue: string | undefined,
+): InstrumentClass | undefined {
+  const classes = getInstrumentClassOptions(catalog, feature, assetClass, venue).filter((item) => !item.disabled);
+  return classes.length === 1 ? (classes[0].key as InstrumentClass) : undefined;
+}
+
+export function defaultSelectionFor(
+  catalog: MarketCatalog,
+  feature: MarketFeature,
+  assetClass: AssetClass,
+): MarketSelection | null {
+  const ready = getFeatureMarkets(catalog, feature).filter(
+    (item) => item.asset_class === assetClass && item.status === 'ready',
+  );
+  if (!ready.length) return null;
+  const venues = new Set(ready.map((item) => item.venue));
+  const classes = new Set(ready.map((item) => item.instrument_class));
+  if (venues.size !== 1 || classes.size !== 1) return null;
+  return {
+    assetClass,
+    venue: [...venues][0],
+    instrumentClass: [...classes][0],
+  };
+}
