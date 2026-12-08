@@ -13,7 +13,7 @@ import { useNavigate } from 'react-router-dom';
 import dayjs, { type Dayjs } from 'dayjs';
 import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
-import { isInstrumentId } from '@/utils/instrumentId';
+import { buildCryptoInstrumentId, isInstrumentId } from '@/utils/instrumentId';
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -157,14 +157,21 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
     cancelRef.current = { aborted: false };
 
     try {
-      const res: any = await dataApi.downloadCryptoData({
-        symbols,
+      // 采集入口只收完整 instrument_ids：完整 ID 直接透传，历史 raw 入口按
+      // 因子既有的 Binance + candle_type 口径显式拼身份（不再让后端猜 Venue）
+      const needsMapping = symbols.some((symbol) => !isInstrumentId(symbol));
+      const instrumentIds = needsMapping
+        ? symbols.map((raw) =>
+            buildCryptoInstrumentId(raw, 'binance', candleRef.current === 'future' ? 'swap' : 'spot'),
+          )
+        : symbols;
+      const res: any = await dataApi.downloadData({
+        instrument_ids: instrumentIds,
         interval: intervals,
         start,
         end,
-        candle_type: candleRef.current,
+        data_type: 'kline',
         mode: 'inc',
-        exchange: 'binance',
       });
       const taskId = res?.task_id || res?.data?.task_id;
       if (!taskId) throw new Error(t('factor_download_task_no_id'));

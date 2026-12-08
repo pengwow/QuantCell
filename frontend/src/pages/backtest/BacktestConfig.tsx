@@ -960,7 +960,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     const missingInstrumentIds = [...new Set(precheckMissing.map(m => m.instrument_id))];
     const missingIntervals = [...new Set(precheckMissing.map(m => m.interval))];
     const missingSymbols = [...new Set(missingInstrumentIds.map(instrumentIdToRawSymbol))];
-    const missingVenues = [...new Set(missingInstrumentIds.map(instrumentIdVenue))];
     const cfg = pendingData.backtest_config;
 
     if (cfg.asset_class === 'stock') {
@@ -994,10 +993,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       return;
     }
 
-    if (missingVenues.length !== 1) {
-      message.error(t('instrument_single_venue_download_required'));
-      return;
-    }
     setPrecheckDownloading(true);
     setPrecheckDownloadProgress(0);
     setPrecheckDownloadMsg(t('backtest_download_creating_task'));
@@ -1006,17 +1001,14 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
     try {
       // 1. 创建下载任务
-      const downloadRes: any = await dataApi.downloadCryptoData({
-        symbols: missingSymbols,
+      // 采集入口只收完整 instrument_ids：Venue/市场/raw 由后端按标的目录反解
+      const downloadRes: any = await dataApi.downloadData({
+        instrument_ids: missingInstrumentIds,
         interval: missingIntervals,
         start: cfg.start_time,
         end: cfg.end_time,
-        exchange: missingVenues[0].toLowerCase(),
-        candle_type: (cfg.instrument_ids ?? []).some(
-          (id: string) => instrumentClassForInstrumentId(id) === 'swap',
-        )
-          ? 'future'
-          : 'spot',
+        data_type: 'kline',
+        mode: 'inc',
       });
       const taskId = downloadRes?.task_id || downloadRes?.data?.task_id;
       if (!taskId) {
