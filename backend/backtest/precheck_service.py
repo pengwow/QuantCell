@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from instrument_ids import InstrumentId, to_raw_symbol
+from instrument_ids import InstrumentId, crypto_identity
 from utils.db_session import get_db_session  # stock 分支经 profile 参数复用本模块 patch 点
 
 
@@ -90,25 +90,59 @@ class PrecheckService:
         if bool(instrument_ids) == bool(raw_symbols):
             raise ValueError("instrument_ids 与 raw_symbols 必须且只能提供一个")
 
-        if instrument_ids:
-            try:
-                id_list = [str(InstrumentId(s)) for s in instrument_ids]
-                symbols_to_check = [to_raw_symbol(value) for value in id_list]
-            except ValueError as exc:
-                raise ValueError(f"instrument_ids 非法: {exc}") from exc
-        else:
-            # raw_symbols 仅用于因子/研究等尚未形成统一身份的行情预检，不做 venue 猜测。
-            symbols_to_check = list(raw_symbols or [])
-
-        if len(set(symbols_to_check)) != len(symbols_to_check):
-            raise ValueError("预检列表包含同 raw symbol 的重复标的")
-
-        if not symbols_to_check or not intervals:
+        if not intervals:
             return {"all_available": True, "missing": [], "available": []}
 
         provider = BacktestDataProvider()
+        if instrument_ids:
+            return self._check_instrument_ids(provider, instrument_ids, intervals)
+        # raw_symbols 仅用于因子/研究等尚未形成统一身份的行情预检，不做 venue 猜测。
+        symbols_to_check = list(dict.fromkeys(raw_symbols or []))
+        if not symbols_to_check:
+            return {"all_available": True, "missing": [], "available": []}
         return provider.check_data_availability(
             symbols=symbols_to_check,
             timeframes=intervals,
             candle_type=candle_type,
         )
+
+    @staticmethod
+    def _check_instrument_ids(
+        provider: BacktestDataProvider,
+        instrument_ids: list[str],
+        intervals: list[str],
+    ) -> dict[str, Any]:
+        """按完整 ID 逐个预检：每个 ID 用**自己的** Venue 与 spot/future 定位文件。
+
+        不能先把 ID 拍平成 raw 再批量查：同一 raw 在 BINANCE / OKX 下是两份不同
+        的文件，拍平后会互相覆盖（或触发「同 raw 重复」而整批 400）。因此这里按 ID
+        去重、按 ID 分别查盘，缺数据项额外带上 `instrument_id` / `venue`，调用方
+        不必再按 raw 反查。
+        """
+        missing: list[dict[str, Any]] = []
+        available: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for value in instrument_ids:
+            try:
+                instrument_id = str(InstrumentId(value))
+                compact, venue, instrument_class = crypto_identity(instrument_id)
+            except ValueError as exc:
+                raise ValueError(f"instrument_ids 非法: {value!r} ({exc})") from exc
+            if instrument_id in seen:
+                continue
+            seen.add(instrument_id)
+            result = provider.check_data_availability(
+                symbols=[compact],
+                timeframes=intervals,
+                candle_type="spot" if instrument_class == "spot" else "future",
+                venue=venue,
+            )
+            for item in result["missing"]:
+                missing.append({**item, "instrument_id": instrument_id, "venue": venue})
+            for item in result["available"]:
+                available.append({**item, "instrument_id": instrument_id, "venue": venue})
+        return {
+            "all_available": len(missing) == 0,
+            "missing": missing,
+            "available": available,
+        }

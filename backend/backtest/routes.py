@@ -377,7 +377,9 @@ def precheck_data(
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
     asset_class: str | None = Query(None, description="crypto / stock；传 instrument_ids 时必填"),
     venue: str | None = Query(None, description="BINANCE / XSHG 等；与 asset_class 配套"),
-    candle_type: str | None = Query(None, deprecated=True, description="仅 raw_symbols 研究路径保留；新回测请传 asset_class+venue"),
+    candle_type: str | None = Query(
+        None, deprecated=True, description="仅 raw_symbols 研究路径保留；新回测请传 asset_class+venue"
+    ),
     start_date: str | None = Query(None, description="A 股预检请求开始日（ISO 日期/时间）"),
     end_date: str | None = Query(None, description="A 股预检请求结束日（ISO 日期/时间）"),
 ) -> ApiResponse:
@@ -394,17 +396,24 @@ def precheck_data(
 
         effective_candle_type = candle_type or "spot"
         if id_list:
-            if not asset_class or not venue:
-                raise HTTPException(status_code=400, detail="传 instrument_ids 时必须同时提供 asset_class 与 venue")
+            # asset_class 必填；venue 可选 —— 给了就要求整批同 Venue（表单路径），
+            # 没给就按每个 ID 自己的 Venue + 合约类别逐个预检（同一 raw 跨 Venue 也能各查各的）。
+            if not asset_class:
+                raise HTTPException(status_code=400, detail="传 instrument_ids 时必须提供 asset_class")
             from .markets import MarketSelectionError, resolve_selection
 
             try:
-                selection = resolve_selection(asset_class, venue, id_list)
+                if venue:
+                    selection = resolve_selection(asset_class, venue, id_list)
+                    effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
+                        selection.instrument_class
+                    ]
+                elif asset_class == "stock":
+                    raise MarketSelectionError(
+                        "venue_required", "A 股预检必须提供 venue（如 XSHG），无法从 ID 批量推导市场"
+                    )
             except MarketSelectionError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
-                selection.instrument_class
-            ]
 
         try:
             result = PrecheckService().precheck(

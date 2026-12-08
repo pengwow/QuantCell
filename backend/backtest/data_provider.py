@@ -259,6 +259,7 @@ class BacktestDataProvider:
         symbols: list[str],
         timeframes: list[str],
         candle_type: str = "spot",
+        venue: str | None = None,
     ) -> dict[str, Any]:
         """预检：检查给定品种×周期的 Parquet 文件是否存在，不读取文件内容。
 
@@ -268,6 +269,7 @@ class BacktestDataProvider:
             symbols: 交易对列表（如 ["ETH/USDT", "LTC/USDT"]）
             timeframes: 周期列表（如 ["15m", "1h"]）
             candle_type: 市场类型 (spot/future)
+            venue: 显式交易所目录；None = 跨 Venue 查找（同名代码多命中按缺失上报）
 
         Returns:
             {
@@ -284,7 +286,7 @@ class BacktestDataProvider:
         for symbol in symbols:
             for timeframe in timeframes:
                 try:
-                    parquet_path = _find_parquet_file(symbol, timeframe, candle_type)
+                    parquet_path = _find_parquet_file(symbol, timeframe, candle_type, venue)
                     if parquet_path.exists():
                         available.append({"symbol": symbol, "interval": timeframe})
                     else:
