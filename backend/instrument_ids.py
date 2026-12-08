@@ -79,6 +79,17 @@ def to_raw_symbol(instrument_id: str | InstrumentId) -> str:
     return parsed.symbol
 
 
+def crypto_identity(instrument_id: str | InstrumentId) -> tuple[str, str, Literal["spot", "swap"]]:
+    """加密 instrument_id → (compact raw, venue, spot|swap)。
+
+    ``-PERP`` 后缀是加密永续的身份约定（见 ``crypto_instrument_id``），
+    反向解析不需要查目录；调用方要拿交易所原生代码请查标的目录。
+    """
+    parsed = InstrumentId(instrument_id)
+    instrument_class: Literal["spot", "swap"] = "swap" if parsed.symbol.endswith("-PERP") else "spot"
+    return to_raw_symbol(parsed), parsed.venue, instrument_class
+
+
 def validate_instrument_ids_for_trading_mode(instrument_ids: list[str] | tuple[str, ...], trading_mode: str) -> None:
     """回测/运行模式必须与每个 ID 的市场/合约类别一致。
 

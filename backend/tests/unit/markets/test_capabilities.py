@@ -30,6 +30,7 @@ def test_ready_combo_counts():
         ("research", 4),
         ("ensemble", 4),
         ("collection", 6),
+        ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
         assert len(ready) == expected, feature
@@ -79,6 +80,7 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("worker", "crypto", "binance", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
     ensure_supported("collection", "stock", "XSHG", "equity")
+    ensure_supported("alert", "crypto", "okx", "swap")
 
 
 @pytest.mark.parametrize(
@@ -91,6 +93,8 @@ def test_ensure_supported_accepts_ready():
         ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
         ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
         ("collection", "futures", "CFFEX", "futures", "futures_collection_not_ready"),
+        ("alert", "stock", "XSHG", "equity", "alert_asset_class_not_supported"),
+        ("alert", "futures", "CFFEX", "futures", "alert_asset_class_not_supported"),
     ],
 )
 def test_ensure_supported_rejects_disabled(feature, asset_class, venue, instrument_class, code):
