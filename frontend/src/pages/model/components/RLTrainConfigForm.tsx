@@ -1,12 +1,21 @@
 import { Form, Select, InputNumber, Button, Space, Switch } from 'antd';
 import { ExperimentOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
-import RawSymbolSelect from '@/components/RawSymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { buildCryptoInstrumentId } from '@/utils/instrumentId';
+import { SYSTEM_CONFIG } from '@/pages/data/dataConfig';
+import type { AssetClass, InstrumentClass } from '@/market/types';
 
 const { Option } = Select;
 
 export interface RLTrainConfig {
-  symbol: string;
+  /** 完整标的身份 SYMBOL.VENUE；raw symbol 由后端派生 */
+  instrument_id: string;
+  /** 仅表单态：驱动标的候选与校验，不提交 */
+  asset_class?: AssetClass;
+  venue?: string;
+  instrument_class?: InstrumentClass;
   interval: string;
   algorithm: string;
   timesteps: number;
@@ -34,6 +43,10 @@ export default function RLTrainConfigForm({
 }: RLTrainConfigFormProps) {
   const [form] = Form.useForm<RLTrainConfig>();
   const { t } = useTranslation();
+  // 市场三元组：决定标的候选；改市场即清空已选标的，避免旧身份残留
+  const assetClass = (Form.useWatch('asset_class', form) as AssetClass | undefined) ?? 'crypto';
+  const venue = Form.useWatch('venue', form) as string | undefined;
+  const instrumentClass = Form.useWatch('instrument_class', form) as InstrumentClass | undefined;
 
   return (
     <Form
@@ -41,7 +54,11 @@ export default function RLTrainConfigForm({
       layout="vertical"
       initialValues={{
         algorithm: 'ppo',
-        symbol: 'BTCUSDT',
+        // 与改造前「默认 BTCUSDT」等价：系统交易所 + 现货拼完整身份，用户可改
+        asset_class: 'crypto',
+        venue: SYSTEM_CONFIG.exchange.toUpperCase(),
+        instrument_class: 'spot',
+        instrument_id: buildCryptoInstrumentId('BTCUSDT', SYSTEM_CONFIG.exchange, 'spot'),
         interval: '1h',
         timesteps: 10000,
         reward: 'pnl',
@@ -62,9 +79,31 @@ export default function RLTrainConfigForm({
         </Select>
       </Form.Item>
 
-      <Form.Item label={t('rlcf_label_symbol')} name="symbol" rules={[{ required: true }]}>
-        {/* 与回测/Worker 同一份标的池（compact 值形态沿用模型中心既有口径 BTCUSDT） */}
-        <RawSymbolSelect valueFormat="compact" />
+      {/* 市场三元组独占一行：训练标的的 Venue/合约类别必须显式给出，不做默认猜测 */}
+      <div style={{ marginBottom: 4 }}>
+        <MarketSelectionFields
+          feature="research"
+          layout="row"
+          onSelectionChange={(_selection, reason) => {
+            if (reason === 'user') form.setFieldValue('instrument_id', undefined);
+          }}
+        />
+      </div>
+
+      <Form.Item
+        label={t('rlcf_label_symbol')}
+        name="instrument_id"
+        rules={[{ required: true }]}
+      >
+        {/* 统一身份下拉：值是完整 SYMBOL.VENUE，后端据此定位数据与模型身份 */}
+        <InstrumentSelect
+          assetClass={assetClass}
+          venue={venue}
+          instrumentClass={instrumentClass}
+          query={
+            venue ? { exchange: venue, type: instrumentClass === 'swap' ? 'future' : 'spot' } : undefined
+          }
+        />
       </Form.Item>
 
       <Form.Item label={t('rlcf_label_interval')} name="interval">
