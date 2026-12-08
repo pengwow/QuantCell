@@ -405,7 +405,7 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
 
     monkeypatch.setattr(report_service, "BacktestService", lambda: backtest_service)
     report = report_service.render_backtest_report(task_id, CN_ID)
-    assert "A 股数据与费用" in report
+    assert "数据与费用" in report  # 标题已泛化为市场中性（cn_a/us 共用）
     assert "cn_a_main_board.v1" in report
     assert "仅卖出" in report
     assert "不代表已完整处理公司行为" in report
