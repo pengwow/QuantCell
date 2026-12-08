@@ -20,24 +20,33 @@ import type { EChartsOption } from 'echarts';
 import type { TableProps } from 'antd';
 import EChart from '@/components/EChart';
 import DataTable, { QcEmpty } from '@/components/ui/DataTable';
-import RawSymbolSelect from '@/components/RawSymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { getMarketEntry } from '@/market/selection';
+import { useMarketCatalog } from '@/market/useMarketCatalog';
+import type { AssetClass, InstrumentClass } from '@/market/types';
+import { buildCryptoInstrumentId } from '@/utils/instrumentId';
 import {
   factorApi,
   type FactorCompareParams,
   type FactorCompareResult,
   type FactorCompareRow,
   type FactorDetail,
-  type InstrumentInfo,
 } from '@/api/factor';
 import { useFactorJob } from '@/hooks/useFactorJob';
 import { useQuantColors } from '@/utils/colors';
+import { SYSTEM_CONFIG } from '@/pages/data/dataConfig';
 import { parseMissingDataMsg, useFactorDataGuard } from './useFactorDataGuard';
 
 const { RangePicker } = DatePicker;
 
 interface FormValues {
   factor_names: string[];
+  /** 完整 instrument_id 列表（SYMBOL.VENUE） */
   instruments: string[];
+  asset_class?: AssetClass;
+  venue?: string;
+  instrument_class?: InstrumentClass;
   interval: string;
   range?: [Dayjs, Dayjs] | null;
   method: 'spearman' | 'pearson';
@@ -86,11 +95,15 @@ const FactorCompare: React.FC = () => {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<FormValues>();
   const [factors, setFactors] = useState<FactorDetail[]>([]);
-  const [instruments, setInstruments] = useState<InstrumentInfo[]>([]);
   const [result, setResult] = useState<FactorCompareResult | null>(null);
   const { run: runJob, status: jobStatus, loading: jobLoading } =
     useFactorJob<FactorCompareResult>();
-  const selected: string[] = Form.useWatch('instruments', form) ?? [];
+  // 市场三元组决定标的候选与 candle_type；改市场即作废旧标的，避免旧身份残留
+  const assetClass = Form.useWatch('asset_class', form) as AssetClass | undefined;
+  const venue = Form.useWatch('venue', form) as string | undefined;
+  const instrumentClass = Form.useWatch('instrument_class', form) as InstrumentClass | undefined;
+  const candleType: 'spot' | 'future' = instrumentClass === 'swap' ? 'future' : 'spot';
+  const { catalog } = useMarketCatalog();
   const [searchParams, setSearchParams] = useSearchParams();
   // 缺数据守卫：下载完成后用保存的参数直接续跑（不重跑预检，避免死循环）
   const pendingParamsRef = useRef<FactorCompareParams | null>(null);
@@ -100,6 +113,7 @@ const FactorCompare: React.FC = () => {
       const p = pendingParamsRef.current;
       if (p) void doRunRef.current(p);
     },
+    market: assetClass && venue ? { assetClass, venue } : undefined,
   });
 
   useEffect(() => {
@@ -107,15 +121,14 @@ const FactorCompare: React.FC = () => {
       .listDetail()
       .then((r) => setFactors(r.factors.filter((f) => f.supported)))
       .catch(() => undefined);
-    factorApi
-      .instruments('spot')
-      .then((r) => setInstruments(r.symbols))
-      .catch(() => undefined);
   }, []);
 
   // 工作台/其他页联动预选：?factors=A,B&syms=...&interval=...（只预填，不自动执行）
+  const prefilledRef = useRef(false);
   useEffect(() => {
-    if (!factors.length || !instruments.length) return;
+    if (!factors.length || prefilledRef.current) return;
+    // syms 是 raw 口径，等市场三元组就绪后按当前 Venue/类别显式拼完整 ID
+    if (!venue || !instrumentClass) return;
     const names = (searchParams.get('factors') ?? '')
       .split(',')
       .map((s) => s.trim())
@@ -126,8 +139,20 @@ const FactorCompare: React.FC = () => {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean)
-      .filter((s) => instruments.some((i) => i.symbol === s));
+      .map((raw) => {
+        try {
+          return buildCryptoInstrumentId(
+            raw,
+            venue,
+            instrumentClass === 'swap' ? 'swap' : 'spot',
+          );
+        } catch {
+          return null;
+        }
+      })
+      .filter((id): id is string => Boolean(id));
     const interval = searchParams.get('interval') ?? undefined;
+    prefilledRef.current = true;
     form.setFieldsValue({
       factor_names: names,
       instruments: syms,
@@ -138,16 +163,18 @@ const FactorCompare: React.FC = () => {
     next.set('tab', 'compare');
     setSearchParams(next, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [factors, instruments]);
+  }, [factors, venue, instrumentClass]);
 
-  // 周期下拉取所选品种共有周期的交集；没有共同周期时退回 1h
+  // 周期选项取市场目录里该三元组的 intervals（不再按本地逐品种交集猜，缺数据交给守卫）
   const intervalOptions = useMemo(() => {
-    const picked = instruments.filter((i) => selected.includes(i.symbol));
-    if (!picked.length) return ['1h'].map((v) => ({ value: v, label: v }));
-    const sets = picked.map((i) => new Set(i.intervals));
-    const common = [...sets[0]].filter((x) => sets.every((s) => s.has(x)));
-    return (common.length ? common : ['1h']).map((v) => ({ value: v, label: v }));
-  }, [instruments, selected]);
+    const entry = getMarketEntry(catalog ?? undefined, 'research', {
+      assetClass,
+      venue,
+      instrumentClass,
+    });
+    const intervals = entry?.intervals?.length ? entry.intervals : ['1h'];
+    return intervals.map((v) => ({ value: v, label: v }));
+  }, [catalog, assetClass, venue, instrumentClass]);
 
   const doRun = async (params: FactorCompareParams) => {
     try {
@@ -164,6 +191,7 @@ const FactorCompare: React.FC = () => {
               form.getFieldValue('instruments') ?? [],
               [form.getFieldValue('interval') ?? miss.interval],
               form.getFieldValue('range'),
+              candleType,
             );
             return;
           }
@@ -194,7 +222,7 @@ const FactorCompare: React.FC = () => {
       factor_names: v.factor_names,
       instruments: v.instruments,
       interval: v.interval,
-      candle_type: 'spot',
+      candle_type: candleType,
       start_time: s ? dayjs(s).format('YYYY-MM-DD HH:mm:ss') : null,
       end_time: e ? dayjs(e).format('YYYY-MM-DD HH:mm:ss') : null,
       method: v.method,
@@ -207,7 +235,7 @@ const FactorCompare: React.FC = () => {
     };
     pendingParamsRef.current = params;
     // 缺本地数据先弹窗下载；返回 false 表示已弹窗，下载完成后自动续跑
-    const ok = await ensureData(v.instruments, [v.interval], v.range ?? null);
+    const ok = await ensureData(v.instruments, [v.interval], v.range ?? null, candleType);
     if (!ok) return;
     await doRun(params);
   };
@@ -390,6 +418,10 @@ const FactorCompare: React.FC = () => {
           layout="inline"
           style={{ rowGap: 16 }}
           initialValues={{
+            // 市场三元组给系统默认交易所 + 现货：与改造前的「Binance 现货」口径一致
+            asset_class: 'crypto',
+            venue: SYSTEM_CONFIG.exchange.toUpperCase(),
+            instrument_class: 'spot',
             method: 'spearman',
             n_groups: 5,
             window: 20,
@@ -398,6 +430,16 @@ const FactorCompare: React.FC = () => {
             costBps: 0,
           }}
         >
+          {/* 市场三元组用 row 排布独占一行；改交易所/类别会作废已选标的 */}
+          <div style={{ flexBasis: '100%', marginBottom: 4 }}>
+            <MarketSelectionFields
+              feature="research"
+              layout="row"
+              onSelectionChange={(_selection, reason) => {
+                if (reason === 'user') form.setFieldValue('instruments', undefined);
+              }}
+            />
+          </div>
           <Form.Item
             name="factor_names"
             label={t('factor_wb_form_factor') || '因子'}
@@ -434,14 +476,19 @@ const FactorCompare: React.FC = () => {
               },
             ]}
           >
-            {/* 全站公共标的下拉（自选组 + 交易所标的，选中自选组当场展开成组内标的）。
-                factor 引擎的标的口径是 compact（BTCUSDT），故 valueFormat="compact"；
-                页面自拉 /factor/instruments（含 intervals）继续驱动周期交集与 ?syms= 预校验 */}
-            <RawSymbolSelect
+            {/* 统一标的身份下拉：value 是完整 SYMBOL.VENUE，raw 只在数据边界出现 */}
+            <InstrumentSelect
               mode="multiple"
-              valueFormat="compact"
+              assetClass={assetClass ?? 'crypto'}
+              venue={venue}
+              instrumentClass={instrumentClass}
               style={{ minWidth: 220 }}
               placeholder={t('factor_wb_form_instruments_ph') || '选择标的'}
+              query={
+                venue
+                  ? { exchange: venue, type: instrumentClass === 'swap' ? 'future' : 'spot' }
+                  : undefined
+              }
             />
           </Form.Item>
           <Form.Item name="interval" label={t('factor_wb_form_interval') || '周期'}>

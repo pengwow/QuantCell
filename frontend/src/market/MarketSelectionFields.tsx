@@ -31,6 +31,8 @@ export interface MarketSelectionFieldsProps {
   fieldNames?: FieldNames;
   assetClassVariant?: 'select' | 'cards';
   showInstrumentClass?: 'auto' | boolean;
+  /** 字段排布：stack = 逐行占满（默认）；row = 挤成一行，给 inline 表单用。 */
+  layout?: 'stack' | 'row';
   venueFilter?: (venue: string) => boolean;
   disabled?: boolean;
   /** 关掉目录到达后的资产类别兜底（Worker unresolved 迁移要求用户显式重选）。 */
@@ -89,6 +91,7 @@ export default function MarketSelectionFields({
   fieldNames,
   assetClassVariant = 'select',
   showInstrumentClass = 'auto',
+  layout = 'stack',
   venueFilter,
   disabled,
   autoFill = true,
@@ -317,7 +320,7 @@ export default function MarketSelectionFields({
   }
 
   return (
-    <div className="qc-market-fields">
+    <div className={`qc-market-fields${layout === 'row' ? ' is-row' : ''}`}>
       <Form.Item
         name={assetField}
         label={t('market_asset_class')}

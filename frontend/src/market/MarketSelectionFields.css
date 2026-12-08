@@ -5,6 +5,20 @@
   gap: 0;
 }
 
+/* row：inline 表单里把三个字段挤成一行；宽度不够时按 160px 弹性折行 */
+.qc-market-fields.is-row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0 12px;
+}
+
+.qc-market-fields.is-row > .ant-form-item {
+  flex: 1 1 150px;
+  min-width: 150px;
+  margin-bottom: 0;
+}
+
 .qc-market-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
