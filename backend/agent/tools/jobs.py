@@ -199,9 +199,11 @@ class SubmitRlTrainTool(AsyncJobTool):
     parameters = {
         "type": "object",
         "properties": {
-            "symbol": {"type": "string", "description": "训练目标交易对，如 BTCUSDT"},
+            "instrument_id": {
+                "type": "string",
+                "description": "训练标的完整身份 SYMBOL.VENUE，如 BTCUSDT-PERP.BINANCE / BTCUSDT.OKX",
+            },
             "interval": {"type": "string", "description": "K线周期，如 1h", "default": "1h"},
-            "candle_type": {"type": "string", "description": "行情类型：spot 现货 / future 合约", "default": "spot"},
             "start": {"type": "string", "description": "训练数据开始时间（可选），如 2023-01-01"},
             "end": {"type": "string", "description": "训练数据结束时间（可选），如 2023-12-31"},
             "algorithm": {"type": "string", "description": "训练算法，如 ppo", "default": "ppo"},
@@ -210,14 +212,13 @@ class SubmitRlTrainTool(AsyncJobTool):
             "walk_forward": {"type": "boolean", "description": "是否做 walk-forward OOS 验证", "default": True},
             "wf_splits": {"type": "integer", "description": "walk-forward 折数", "default": 5},
         },
-        "required": ["symbol"],
+        "required": ["instrument_id"],
     }
 
     def submit(
         self,
-        symbol: str,
+        instrument_id: str,
         interval: str = "1h",
-        candle_type: str = "spot",
         start: str | None = None,
         end: str | None = None,
         algorithm: str = "ppo",
@@ -235,9 +236,8 @@ class SubmitRlTrainTool(AsyncJobTool):
             # 复用 REST /rl/train/async 同款请求模型与映射，参数默认值口径一致
             config = _to_train_config(
                 TrainRequest(
-                    symbol=symbol,
+                    instrument_id=instrument_id,
                     interval=interval,
-                    candle_type=candle_type,
                     start=start,
                     end=end,
                     algorithm=algorithm,
