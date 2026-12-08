@@ -97,6 +97,17 @@ const catalog: MarketCatalog = {
         market('stock', 'XSHE', 'equity'),
       ],
     },
+    alert: {
+      label: 'alert',
+      markets: [
+        market('crypto', 'BINANCE', 'spot'),
+        market('crypto', 'BINANCE', 'swap'),
+        market('crypto', 'OKX', 'spot'),
+        market('crypto', 'OKX', 'swap'),
+        market('stock', 'XSHG', 'equity', 'disabled', 'alert_asset_class_not_supported'),
+        market('futures', 'CME', 'futures', 'disabled', 'alert_asset_class_not_supported'),
+      ],
+    },
   },
 };
 
