@@ -75,8 +75,12 @@ export function buildInstrumentIdForMarket(
   const raw = String(rawSymbol ?? '').trim();
   if (!raw) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', rawSymbol);
   if (assetClass === 'stock') {
+    const v = String(venue ?? '').trim().toUpperCase();
+    if (US_VENUES.includes(v as 'XNYS' | 'XNAS')) {
+      return buildUsInstrumentId(raw, v);
+    }
     const id = buildCnAInstrumentId(raw);
-    if (venue && instrumentIdVenue(id) !== venue.toUpperCase()) {
+    if (venue && instrumentIdVenue(id) !== v) {
       throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
     }
     return id;
@@ -128,6 +132,34 @@ export function isCnAInstrumentId(value: string | null | undefined): boolean {
   } catch {
     return false;
   }
+}
+
+const US_VENUES = ['XNYS', 'XNAS'] as const;
+// ticker：1-5 位大写字母，允许 .B/-B 份额类后缀（BRK.B、BF.B），与后端 market/us/share.py 同边界
+const US_TICKER_RE = /^[A-Z]{1,5}([.-][A-Z]{1,2})?$/;
+
+/** 美股：venue 必须显式（ticker 无法推导交易所），不猜测。 */
+export function buildUsInstrumentId(rawSymbol: string, venue: string | undefined | null): InstrumentId {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  const v = String(venue ?? '').trim().toUpperCase();
+  if (!US_VENUES.includes(v as 'XNYS' | 'XNAS')) {
+    throw new InstrumentIdError('VENUE_REQUIRED', raw);
+  }
+  const suffix = raw.includes('.') ? raw.slice(raw.lastIndexOf('.') + 1) : '';
+  if (US_VENUES.includes(suffix as 'XNYS' | 'XNAS')) {
+    // 已是完整 ID：规范化并校验 venue 一致
+    const normalized = normalizeInstrumentId(raw);
+    if (instrumentIdVenue(normalized) !== v) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    return normalized;
+  }
+  // 份额类 ticker（BRK.B）内部含点但后缀不是 venue，走 ticker 校验后追加显式 venue
+  if (!US_TICKER_RE.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+  return `${raw}.${v}`;
+}
+
+export function isUsInstrumentId(value: string | null | undefined): boolean {
+  if (!value || !isInstrumentId(value)) return false;
+  return US_VENUES.includes(instrumentIdVenue(value) as 'XNYS' | 'XNAS');
 }
 
 /**

@@ -377,7 +377,9 @@ def precheck_data(
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
     asset_class: str | None = Query(None, description="crypto / stock；传 instrument_ids 时必填"),
     venue: str | None = Query(None, description="BINANCE / XSHG 等；与 asset_class 配套"),
-    candle_type: str | None = Query(None, deprecated=True, description="仅 raw_symbols 研究路径保留；新回测请传 asset_class+venue"),
+    candle_type: str | None = Query(
+        None, deprecated=True, description="仅 raw_symbols 研究路径保留；新回测请传 asset_class+venue"
+    ),
     start_date: str | None = Query(None, description="A 股预检请求开始日（ISO 日期/时间）"),
     end_date: str | None = Query(None, description="A 股预检请求结束日（ISO 日期/时间）"),
 ) -> ApiResponse:
@@ -394,17 +396,24 @@ def precheck_data(
 
         effective_candle_type = candle_type or "spot"
         if id_list:
-            if not asset_class or not venue:
-                raise HTTPException(status_code=400, detail="传 instrument_ids 时必须同时提供 asset_class 与 venue")
+            # asset_class 必填；venue 可选 —— 给了就要求整批同 Venue（表单路径），
+            # 没给就按每个 ID 自己的 Venue + 合约类别逐个预检（同一 raw 跨 Venue 也能各查各的）。
+            if not asset_class:
+                raise HTTPException(status_code=400, detail="传 instrument_ids 时必须提供 asset_class")
             from .markets import MarketSelectionError, resolve_selection
 
             try:
-                selection = resolve_selection(asset_class, venue, id_list)
+                if venue:
+                    selection = resolve_selection(asset_class, venue, id_list)
+                    effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
+                        selection.instrument_class
+                    ]
+                elif asset_class == "stock":
+                    raise MarketSelectionError(
+                        "venue_required", "A 股预检必须提供 venue（如 XSHG），无法从 ID 批量推导市场"
+                    )
             except MarketSelectionError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
-            effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
-                selection.instrument_class
-            ]
 
         try:
             result = PrecheckService().precheck(
@@ -1013,8 +1022,8 @@ def get_backtest_detail(
             equity_curve: list = []
             positions: list = []
             factors: dict = {}
-            # A 股来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
-            cn_a_metadata = None
+            # 证券来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
+            market_metadata = None
             fee_model = None
             currency = None
             skipped_instrument_ids: dict = {}
@@ -1055,10 +1064,11 @@ def get_backtest_detail(
                     equity_curve = view["equity_curve"]
                     positions = view["positions"]
                     factors = {}
-                    cn_a_metadata = {
-                        entry_id: entry["cn_a_metadata"]
+                    # 历史结果兼容：旧落库结果键名是 cn_a_metadata，归一到 market_metadata。
+                    market_metadata = {
+                        entry_id: (entry.get("market_metadata") or entry.get("cn_a_metadata"))
                         for entry_id, entry in entries.items()
-                        if isinstance(entry, dict) and entry.get("cn_a_metadata")
+                        if isinstance(entry, dict) and (entry.get("market_metadata") or entry.get("cn_a_metadata"))
                     } or None
                     currency = currency or view.get("currency")
                     liquidation_events = view.get("liquidation_events") or []
@@ -1087,7 +1097,13 @@ def get_backtest_detail(
                     equity_curve = entry.get("equity_curve") or []
                     positions = entry.get("positions") or []
                     factors = entry.get("factors") or {}
-                    cn_a_metadata = entry.get("cn_a_metadata") or results.get("cn_a_metadata")
+                    # 历史结果兼容：旧落库结果键名是 cn_a_metadata，归一到 market_metadata。
+                    market_metadata = (
+                        entry.get("market_metadata")
+                        or entry.get("cn_a_metadata")
+                        or results.get("market_metadata")
+                        or results.get("cn_a_metadata")
+                    )
                     currency = entry.get("currency") or currency
                     # 强平事件随品种条目走；旧结果无该键时保持空列表
                     liquidation_events = entry.get("liquidation_events") or []
@@ -1111,9 +1127,9 @@ def get_backtest_detail(
                 "unclosed_fills": unclosed_fills,
                 "positions": positions,
                 "factors": factors,
-                # A 股可解释性元数据：单品种为 dict，组合视图为 {ID: metadata}；
+                # 证券可解释性元数据：单品种为 dict，组合视图为 {ID: metadata}；
                 # 旧结果无这些键时为 null，不影响加密详情。
-                "cn_a_metadata": cn_a_metadata,
+                "market_metadata": market_metadata,
                 "fee_model": fee_model,
                 "currency": currency,
                 # 保证金模拟结果（逐档强平审计视图 + 穿仓损失），前端据此渲染强平卡片

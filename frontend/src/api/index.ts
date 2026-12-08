@@ -763,8 +763,17 @@ export const backtestApi = {
       end_date: params.end_date,
     }) as Promise<{
       all_available: boolean;
-      /** 数据层返回 raw symbol；调用方必须用本次完整 ID 列表精确反查后再展示/下载。 */
-      missing: Array<{ symbol: string; venue?: string; interval: string; expected_path: string }>;
+      /**
+       * 数据层返回 raw symbol；ID 分支另带 `instrument_id` / `venue`（每个 ID 按自己的
+       * Venue 查盘），调用方优先用它，无需再按 raw 反查。
+       */
+      missing: Array<{
+        symbol: string;
+        instrument_id?: string;
+        venue?: string;
+        interval: string;
+        expected_path: string;
+      }>;
       available: Array<{ symbol: string; interval: string }>;
     }>,
 
@@ -781,6 +790,22 @@ export const backtestApi = {
     adjust: string;
     currency: string;
   }> => apiRequest.post('/market/cn-a/daily-klines/download', params),
+
+  /** 美股日线独立下载入口（完整 ID + YYYY-MM-DD，sina qfq），不复用 A 股/加密采集通道。 */
+  downloadUsDaily: (params: {
+    instrument_id: string;
+    start_date: string;
+    end_date: string;
+  }): Promise<{
+    instrument_id: string;
+    venue: string;
+    raw_symbol: string;
+    rows_fetched: number;
+    rows_added: number;
+    source: string;
+    adjust: string;
+    currency: string;
+  }> => apiRequest.post('/market/us/daily-klines/download', params),
 
   runBacktest: <T>(data: T, signal?: AbortSignal): Promise<{
     status: string;

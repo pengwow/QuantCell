@@ -64,11 +64,12 @@ import {
   pickDirectSymbols,
   type MarginSpecRow,
 } from './marginSpecs';
-import { cnAFormPayload, cryptoFormPayload, validateCnAForm } from './cnAConfig';
+import { cryptoFormPayload, equityFormPayload, isUsVenue, validateEquityForm } from './equityConfig';
 import { formatCashGrouped, formatFeePercent } from './bcFormat';
 import type { Dayjs } from 'dayjs';
 import {
   buildCnAInstrumentId,
+  buildUsInstrumentId,
   findInstrumentIdByRawSymbol,
   instrumentIdToRawSymbol,
   instrumentIdVenue,
@@ -125,6 +126,7 @@ interface BacktestFormValues {
   commissionRate?: number;
   stampDutyRate?: number;
   transferFeeRate?: number;
+  regulatoryFeeRate?: number;
   initialCash?: number;
   params?: Record<string, unknown>;
   capitalMode?: 'per_symbol' | 'shared';
@@ -151,7 +153,9 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const watchedAssetClass = Form.useWatch('assetClass', form) as AssetClass | undefined;
   const watchedVenue = Form.useWatch('venue', form) as string | undefined;
   const watchedInstrumentClass = Form.useWatch('instrumentClass', form) as InstrumentClass | undefined;
-  const isCnA = watchedAssetClass === 'stock';
+  const isStock = watchedAssetClass === 'stock';
+  // 美股 venue 必须显式（ticker 无法推导交易所）；cn_a 仍按代码段推导
+  const isUsStock = isStock && isUsVenue(watchedVenue);
   const isCrypto = watchedAssetClass === 'crypto';
   // 行渲染只依赖已注册的 symbols：若反过来依赖 margin_specs 的 watch 值，
   // 字段又要先渲染才注册，两者互锁会导致整个区块永远不渲染
@@ -256,7 +260,10 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const stockPoolSymbols = stockPools.map((pool) => {
     const symbols = (pool.symbols ?? []).filter((raw) => {
       try {
-        return instrumentIdVenue(buildCnAInstrumentId(raw)) === watchedVenue;
+        const id = isUsVenue(watchedVenue)
+          ? buildUsInstrumentId(raw, watchedVenue)
+          : buildCnAInstrumentId(raw);
+        return instrumentIdVenue(id) === watchedVenue;
       } catch {
         return false;
       }
@@ -398,6 +405,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       if (config.commissionRate !== undefined) form.setFieldsValue({ commissionRate: config.commissionRate });
       if (config.stampDutyRate !== undefined) form.setFieldsValue({ stampDutyRate: config.stampDutyRate });
       if (config.transferFeeRate !== undefined) form.setFieldsValue({ transferFeeRate: config.transferFeeRate });
+      if (config.regulatoryFeeRate !== undefined) form.setFieldsValue({ regulatoryFeeRate: config.regulatoryFeeRate });
       if (config.capitalMode !== undefined) form.setFieldsValue({ capitalMode: config.capitalMode });
       if (config.startTime && config.endTime) {
         form.setFieldsValue({ timeRange: [dayjs(config.startTime), dayjs(config.endTime)] });
@@ -424,6 +432,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         commissionRate: values.commissionRate,
         stampDutyRate: values.stampDutyRate,
         transferFeeRate: values.transferFeeRate,
+        regulatoryFeeRate: values.regulatoryFeeRate,
         initialCash: values.initialCash,
         capitalMode: values.capitalMode,
         startTime: values.timeRange?.[0]?.format('YYYY-MM-DD HH:mm:ss'),
@@ -476,10 +485,10 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     }).catch(() => setStockPools([]));
   }, []);
 
-  // 直接选股：按 venue 分页拉主板 active 标的，传 raw 六位代码给 RawSymbolSelect，
-  // 由它统一映射为 SYMBOL.XSHG/XSHE；不做 venue 猜测。
+  // 直接选股：按 venue 分页拉 active 标的（cn_a 限主板），传 raw 代码给选择器，
+  // 由它统一映射为完整 ID；美股 ticker 无法推导 venue，目录为空时走自由输入。
   useEffect(() => {
-    if (!isCnA || !watchedVenue) {
+    if (!isStock || !watchedVenue) {
       setStockSymbols([]);
       setStockSymbolsLoading(false);
       return undefined;
@@ -496,7 +505,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             asset_class: 'stock',
             venue: watchedVenue,
             status: 'active',
-            board: '主板',
+            board: isUsVenue(watchedVenue) ? undefined : '主板',
             limit: pageSize,
             offset,
           });
@@ -516,7 +525,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     return () => {
       cancelled = true;
     };
-  }, [isCnA, watchedVenue]);
+  }, [isStock, watchedVenue]);
 
   // 处理从策略管理页面传递过来的策略信息
   useEffect(() => {
@@ -938,7 +947,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           transferFeeRate: 0.00001,
         });
       } else {
-        form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0 });
+        form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0, regulatoryFeeRate: 0 });
       }
     } else if (classChanged || venueChanged) {
       // 切换 venue/class 后旧完整 ID 可能指向另一交易所或另一品种，不做静默改写。
@@ -965,27 +974,30 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     if (cfg.asset_class === 'stock') {
       const startDate = String(cfg.start_time ?? '').slice(0, 10);
       const endDate = String(cfg.end_time ?? '').slice(0, 10);
+      // 美股走独立同步下载入口（sina qfq），不复用 A 股 AKShare 通道
+      const us = isUsVenue(cfg.venue);
       setPrecheckDownloading(true);
-      setPrecheckDownloadMsg(t('cn_a_downloading'));
+      setPrecheckDownloadMsg(t(us ? 'us_downloading' : 'cn_a_downloading'));
       try {
         let completed = 0;
         for (const instrumentId of missingInstrumentIds) {
-          await backtestApi.downloadCnADaily({
-            instrument_id: instrumentId,
-            start_date: startDate,
-            end_date: endDate,
-          });
+          const params = { instrument_id: instrumentId, start_date: startDate, end_date: endDate };
+          if (us) {
+            await backtestApi.downloadUsDaily(params);
+          } else {
+            await backtestApi.downloadCnADaily(params);
+          }
           completed += 1;
           setPrecheckDownloadProgress(Math.round((completed / missingInstrumentIds.length) * 100));
         }
         setPrecheckVisible(false);
         setProgressVisible(true);
-        message.success(t('cn_a_download_done'));
+        message.success(t(us ? 'us_download_done' : 'cn_a_download_done'));
         // 重新走 execute，而不是复用预检的“缺失列表”：最终完整性/公司行为由后端门禁判定。
         await executeBacktest(pendingData);
       } catch (error) {
         const detail = error instanceof Error ? error.message : t('backtest_unknown_error');
-        setPrecheckDownloadMsg(t('cn_a_download_failed', { message: detail }));
+        setPrecheckDownloadMsg(t(us ? 'us_download_failed' : 'cn_a_download_failed', { message: detail }));
         message.error(detail);
       } finally {
         setPrecheckDownloading(false);
@@ -1156,15 +1168,15 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         setLoading(false);
         return;
       }
-      if (isCnA) {
-        const cnError = validateCnAForm({
+      if (isStock) {
+        const equityError = validateEquityForm({
           instrumentIds,
           interval: values.interval,
           capitalMode: values.capitalMode || 'per_symbol',
           venue: values.venue,
         });
-        if (cnError) {
-          message.error(t(cnError));
+        if (equityError) {
+          message.error(t(equityError));
           setLoading(false);
           return;
         }
@@ -1213,8 +1225,8 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           commission: values.commission,
           initial_cash: values.initialCash,
           factor_names: values.factorNames && values.factorNames.length > 0 ? values.factorNames : null,
-          capital_mode: isCnA ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
-          ...(isCnA ? cnAFormPayload(values) : cryptoFormPayload()),
+          capital_mode: isStock ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
+          ...(isStock ? equityFormPayload(values, values.venue) : cryptoFormPayload()),
           // 只有加密永续允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
           margin_specs:
             isCrypto && values.instrumentClass === 'swap'
@@ -1230,7 +1242,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           asset_class: values.assetClass,
           venue: values.venue,
           intervals: [values.interval || '15m'],
-          ...(isCnA
+          ...(isStock
             ? {
                 start_date: startTime.format('YYYY-MM-DD'),
                 end_date: endTime.format('YYYY-MM-DD'),
@@ -1242,9 +1254,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           setProgressVisible(false);
           // 有缺失品种：弹窗提示，等待用户确认下载
           pendingBacktestDataRef.current = backtestData;
-          // 预检响应仍是 raw symbol；在本次提交的完整 ID 中按反解值精确匹配。
+          // 预检 ID 分支直接回传完整身份；老响应只有 raw 时在本次提交的 ID 中精确反查。
           setPrecheckMissing(precheck.missing.map((item) => ({
-            instrument_id: findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ?? item.symbol,
+            instrument_id: (item.instrument_id ??
+              findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ??
+              item.symbol) as InstrumentId,
             interval: item.interval,
             expected_path: item.expected_path,
           })));
@@ -1327,15 +1341,20 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     <PageContainer
       title={t('backtest_config')}
       onBack={handleBack}
-      subtitle={isCnA
-        ? t('cn_a_subtitle', {
+      subtitle={isUsStock
+        ? t('us_subtitle', {
             cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-            fee: formatFeePercent(watchedCommissionRate ?? 0.00025),
+            fee: formatFeePercent(watchedCommissionRate ?? 0),
           })
-        : t('bc_subtitle', {
-            cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-            fee: formatFeePercent(watchedCommission ?? 0.001),
-          })}
+        : isStock
+          ? t('cn_a_subtitle', {
+              cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+              fee: formatFeePercent(watchedCommissionRate ?? 0.00025),
+            })
+          : t('bc_subtitle', {
+              cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+              fee: formatFeePercent(watchedCommission ?? 0.001),
+            })}
       actions={
         <>
           <Button
@@ -1460,31 +1479,34 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 rules={[{ required: true, message: t('backtest_instruments_required') }]}
               >
                 <InstrumentSelect
-                  mode="multiple"
+                  // 美股目录无 ticker 清单，tags 模式允许自由输入 ticker + 显式 venue 构造
+                  mode={isUsStock ? 'tags' : 'multiple'}
                   assetClass={watchedAssetClass ?? 'crypto'}
                   venue={watchedVenue}
                   instrumentClass={watchedInstrumentClass}
                   placeholder={
-                    isCnA
-                      ? stockSymbols.length > 0
-                        ? t('cn_a_instruments_placeholder')
-                        : t('backtest_stock_symbols_empty')
-                      : t('backtest_instruments_placeholder')
+                    isUsStock
+                      ? t('us_instruments_placeholder')
+                      : isStock
+                        ? stockSymbols.length > 0
+                          ? t('cn_a_instruments_placeholder')
+                          : t('backtest_stock_symbols_empty')
+                        : t('backtest_instruments_placeholder')
                   }
                   style={{ width: '100%' }}
-                  // A 股直接选主板股票 + stock 自选组；不展示加密交易对。
-                  source={isCnA ? { dataPools: stockPoolsForVenue, directSymbols: stockSymbols } : undefined}
-                  query={!isCnA && watchedVenue ? {
+                  // 股票直接选标的 + stock 自选组；不展示加密交易对。
+                  source={isStock ? { dataPools: stockPoolsForVenue, directSymbols: stockSymbols } : undefined}
+                  query={!isStock && watchedVenue ? {
                     type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
                     exchange: watchedVenue,
                   } : undefined}
                   maxTagCount={3}
                   maxTagPlaceholder={(omittedValues) => t('backtest_max_tags_more', { num: omittedValues.length })}
-                  notFoundContent={isCnA && stockSymbolsLoading ? <Spin size="small" /> : undefined}
+                  notFoundContent={isStock && stockSymbolsLoading ? <Spin size="small" /> : undefined}
                 />
               </Form.Item>
 
-              {isCnA && watchedVenue && ignoredStockPoolCount > 0 && (
+              {isStock && watchedVenue && ignoredStockPoolCount > 0 && (
                 <div className="bc-est-bars" style={{ marginTop: -4 }}>
                   {t('cn_a_pool_ignored', { count: ignoredStockPoolCount })}
                 </div>
@@ -1529,12 +1551,12 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             {/* 卡 2 · 成本与账户 */}
             <Card title={t('backtest_cost_account')} className="qc-card bc-card">
               <div className="bc-m2col">
-                {isCnA ? (
+                {isStock ? (
                   <Form.Item
                     name="commissionRate"
-                    label={t('cn_a_commission_rate')}
-                    extra={t('cn_a_commission_extra')}
-                    rules={[{ required: true, message: t('cn_a_commission_required') }]}
+                    label={t(isUsStock ? 'us_commission_rate' : 'cn_a_commission_rate')}
+                    extra={t(isUsStock ? 'us_commission_extra' : 'cn_a_commission_extra')}
+                    rules={[{ required: true, message: t(isUsStock ? 'us_commission_required' : 'cn_a_commission_required') }]}
                   >
                     <InputNumber min={0} max={1} step={0.00001} style={{ width: '100%' }} />
                   </Form.Item>
@@ -1556,7 +1578,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
                 <Form.Item
                   name="initialCash"
-                  label={isCnA ? t('cn_a_initial_cash_cny') : t('backtest_initial_cash')}
+                  label={isUsStock ? t('us_initial_cash_usd') : isStock ? t('cn_a_initial_cash_cny') : t('backtest_initial_cash')}
                   rules={[{ required: true, message: t('backtest_initial_cash_placeholder') }]}
                 >
                   <InputNumber
@@ -1569,7 +1591,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 </Form.Item>
               </div>
 
-              {isCnA && (
+              {isStock && !isUsStock && (
                 <div className="bc-m2col">
                   <Form.Item name="stampDutyRate" label={t('cn_a_stamp_duty')} extra={t('cn_a_stamp_duty_extra')}>
                     <InputNumber min={0} max={1} step={0.00001} style={{ width: '100%' }} />
@@ -1580,19 +1602,29 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 </div>
               )}
 
+              {isUsStock && (
+                <div className="bc-m2col">
+                  <Form.Item name="regulatoryFeeRate" label={t('us_regulatory_fee')} extra={t('us_regulatory_fee_extra')} initialValue={0}>
+                    <InputNumber min={0} max={1} step={0.000001} style={{ width: '100%' }} />
+                  </Form.Item>
+                </div>
+              )}
+
               <Form.Item
                 name="capitalMode"
                 label={t('backtest_capital_mode')}
                 initialValue="per_symbol"
                 extra={
-                  isCnA
-                    ? t('cn_a_capital_mode_hint')
-                    : isMultiSymbol
-                      ? t('backtest_capital_mode_multi_hint')
-                      : t('backtest_capital_mode_single_hint')
+                  isUsStock
+                    ? t('us_capital_mode_hint')
+                    : isStock
+                      ? t('cn_a_capital_mode_hint')
+                      : isMultiSymbol
+                        ? t('backtest_capital_mode_multi_hint')
+                        : t('backtest_capital_mode_single_hint')
                 }
               >
-                {/* A 股只允许每标的独立 CNY 现金池；shared 不提供，避免提交非法组合。 */}
+                {/* 股票只允许每标的独立现金池（cn_a CNY / us USD）；shared 不提供，避免提交非法组合。 */}
                 <Segmented
                   disabled={!isMultiSymbol || allowedCapitalModes.length < 2}
                   options={capitalOptions}

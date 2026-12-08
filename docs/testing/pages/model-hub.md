@@ -24,7 +24,7 @@
 | M5 | 在模型总表搜索框输入一个不存在的关键字 | 数据区立即变「暂无数据」+ 说明文案的图标块空态（`.qc-empty`，非 antd 灰图），计数变「显示 0-0 / 共 0」；network **不出现**新的 `/api/v1/models/unified`（纯前端过滤）。清空关键字后数据恢复 | L2 |
 | M6 | 点某行「详情」（表格内为图标按钮，用 tooltip「详情」定位） | 抽屉标题含该文件名；`GET /api/v1/models/{model_id}/detail` 返回 200。「未注册」/「文件缺失」行不发该请求（抽屉内容为空），属正常 | L2 |
 | M7 | 训练工作台：清空「训练步数」后点「开始训练」 | **不发出** `POST /api/v1/rl/train`；表单出现必填校验红字（形如 `'训练步数'是必选字段`）；「Walk-Forward 验证」「超参数优化 (HPO)」两个开关为禁用态（点不动） | L2 |
-| M8 | 训练工作台：保持默认（PPO / BTCUSDT / 1h / 10000 步 / 奖励 pnl），点「开始训练」 | 发出 `POST /api/v1/rl/train/async` 返回 202 + `task_id`；按钮文案变「训练中...」并出现进度卡；随后 Network 每 ~2s 出现 `GET /api/v1/rl/train/{task_id}` 轮询快照。点「取消」发出 `POST /api/v1/rl/train/{task_id}/cancel`，后在阶段边缘（秒级）转为「已取消」提示并停止轮询；**不落模型文件**（模型总表刷新不出现新 zip） | L2（按需：烧算力/时长，默认跳过） |
+| M8 | 训练工作台：保持默认（PPO / 加密·BINANCE·现货 / BTCUSDT.BINANCE / 1h / 10000 步 / 奖励 pnl），点「开始训练」 | 发出 `POST /api/v1/rl/train/async` 返回 202 + `task_id`；按钮文案变「训练中...」并出现进度卡；随后 Network 每 ~2s 出现 `GET /api/v1/rl/train/{task_id}` 轮询快照。点「取消」发出 `POST /api/v1/rl/train/{task_id}/cancel`，后在阶段边缘（秒级）转为「已取消」提示并停止轮询；**不落模型文件**（模型总表刷新不出现新 zip） | L2（按需：烧算力/时长，默认跳过） |
 | M9 | 模型集成页签：点「选择模型」 | 弹窗「选择模型」渲染候选模型表（列「模型名称 / 算法 / 大小」），**文件缺失条目不出现**；搜索框占位「搜索模型名称」 | L2 |
 | M10 | 选中 ≥1 个模型后点「创建集成（N）」 | `POST /api/v1/ensemble/create` 返回 200，提示「集成 xxx 创建成功」，集成列表刷新出该行；若额外提示「跳过 N 个模型」仍是合法结果（成员加载失败不算失败） | L2（按需：写操作） |
 | M11 | 集成行点冒烟预测图标（图标无文本，用 tooltip「零观测冒烟预测」定位） | `POST /api/v1/ensemble/{id}/predict` 返回 200，弹窗「冒烟预测 — {id}」显示聚合动作 BUY/HOLD 与成员 ratio 表 | L2（按需：外部依赖可加载的模型文件） |
@@ -41,12 +41,13 @@
 | M21 | 在展开面板内点「打开完整详情」 | 右侧 Drawer 打开（与操作列「详情」图标钮同一逻辑）：已注册行标题含文件名且 `GET /api/v1/models/{id}/detail` 200；未注册/文件缺失行落到「文件信息」分支不发该请求；Drawer 内一切照旧 | L2 |
 | M22 | 键盘：行获焦点后按 Enter / Space，再按 Esc | Enter/Space 切换该行展开态（仍单行互斥），Esc 收起当前展开行；点操作列图标按钮（详情/晋升/删除）不会误触发行展开 | L2 |
 | M23 | 系统设置把默认展示类型改为**卡片**后回「模型总表」，点第一张卡；再切回列表点同一模型的表格行 | 卡片与列表是同一块详情面板（`ExpandableCardGrid` + 同一个 `renderExpanded`）：两种视图面板 `innerText`（空白归一后）逐字相同；卡片面板插在**该卡所在视觉行之后**、宽 = 网格宽（跨全宽），同行卡数不变（1440px 视口 lg=6 → 每行 4 张）；被点卡带 `qc-card-selected`；再点同卡收起；卡内删除/操作按钮不触发展开；筛选/翻页/切条数/Esc 收起；初次进入无面板 | L2 |
-| M24 | 训练工作台「新建训练」表单的「标的」下拉 | 不再是写死三项：选项来自 `GET /api/v1/data-pools/collection/symbols`（与回测/Worker 同源），单项展示为紧凑写法（`BTCUSDT`）；单选也**按自选组分组列出组内标的**（组标题带组色圆点 + 「N 标的 · 自选组」，组内 symbol 可直接选；同一 symbol 不会在组内与平铺段重复出现，组本身不可选、值始终是裸 symbol）；搜索可按 symbol 过滤；选中值提交到 `POST /rl/train/async` 的 `symbol` 仍是紧凑形态（Network 请求体核对），后端 `expand_symbol` 透传 | L2 |
-| M25 | 模型总表选中一行 → 「回测选中模型」弹窗的「标的」 | 标的展示可沿用紧凑写法，但提交 `POST /api/v1/rl/backtest` 的字段为完整 `instrument_id`（如 `BTCUSDT.BINANCE`）；旧 `symbol` 请求不再接受；任务文件与结果键也使用完整 ID，行情加载仍可使用 raw symbol；换模型重开弹窗下拉仍可正常取数（模块级缓存不串模型）。前端须与后端同批切换 | L2 |
-| M26 | 「模型集成」页签新建组合的「标的」 | 原纯文本输入改为同一份标的源下拉（紧凑写法 + 可搜索）；不再允许手输无来源的自由字符串；提交字段仍为 `symbol` 单值 | L2 |
+| M24 | 训练工作台「新建训练」表单的标的区 | 分两段：上面市场三元组（资产类型 / 交易所 / 合约类型，`MarketSelectionFields feature="research"` 的 row 变体，只加密 × BINANCE/OKX × 现货/永续可选），下面「标的」为统一身份 `InstrumentSelect`（值为完整 `SYMBOL.VENUE`，如 `BTCUSDT-PERP.BINANCE`）；默认 `crypto / BINANCE / 现货 / BTCUSDT.BINANCE`（沿用改造前的 BTCUSDT 默认，用户可改）；改交易所或合约类型会清空已选标的；选中值提交到 `POST /rl/train/async` 的 **`instrument_id`**（Network 请求体核对：**没有** `symbol`/`candle_type`，这两个字段现在会被 `extra=forbid` 打成 422，后端按 ID 派生 raw 与 spot/future） | L2 |
+| M25 | 模型总表选中一行 → 「回测选中模型」弹窗的标的区 | 与训练表单同款：市场三元组 + `InstrumentSelect`（完整 ID，默认 `BTCUSDT.BINANCE`），改市场即清空标的；提交 `POST /api/v1/rl/backtest` 的 `instrument_id`（完整 ID）+ `candle_type`（由合约类别派生：swap→future）；旧 `symbol` 请求 422；任务文件与结果键用完整 ID，行情加载仍走 raw symbol；换模型重开弹窗下拉仍可正常取数（模块级缓存不串模型） | L2 |
+| M26 | 「模型集成」页签：新建组合 → 选中组合点「回测」 | 新建组合只提交 `model_paths`（`POST /api/v1/ensemble`），**不含标的口径**（该页已无 raw `symbol` 手输入口）；组合回测弹窗走市场三元组（`feature="ensemble"`，加密 × BINANCE/OKX × 现货/永续）+ `InstrumentSelect`，提交 `POST /api/v1/ensemble/{id}/backtest` 的 `instrument_id`（完整 ID）与 `candle_type`（由合约类别派生，swap→future，后端校验与 `-PERP` 一致），改市场即清空已选标的 | L2 |
 | M27 | 点某行「下载」图标钮 | 发出 `GET /api/v1/models/{model_id}/download`，请求头带 `Authorization`（axios 发起，非浏览器直跳），响应 200 + zip blob，浏览器触发保存 `{model_id}.zip`；接口报错时弹 toast「下载失败：…」（不出现 `[object Object]`） | L2 |
 
 ## 历史雷区
+- **RL 训练/回测的标的身份已迁到 `instrument_id`**（2026-12-08，阶段 5）：`POST /rl/train`、`/rl/train/async`、`/rl/walk-forward`、`/rl/backtest` 都只收完整 ID，`symbol`/`candle_type` 由后端按 `-PERP` 后缀派生（请求里出现旧字段直接 422）。训练时身份写进模型旁车 meta（`instrument_id` + 派生 `symbol`/`interval`/`candle_type`），`deploy-spec` 缺省就用 meta 里的身份——**旧模型 meta 没有该键时留空由前端补，不要为兼容去猜 BINANCE**。agent 工具 `submit_rl_train` 的入参也同步改成 `instrument_id`。
 - **卡片曾只「选中」不「展开」**：卡片整卡点击只置 `selectedKey`（视觉仅描边），详情只能去列表态或点详情图标——与 demo/其余 6 页「点卡就地展开」不一致。现已改为点卡 = 选中 + 切换 `expandedKey`，面板走 `ExpandableCardGrid` 落位到本视觉行之后。**改动这里要回归**：点非首卡时面板仍落在本行末尾（别用「插在被点卡正后方」的写法，否则同行卡会被挤走）。
 - **训练进度源已修复（2026-12-04）**：曾只走同步 `POST /rl/train`（无进度推送，进度条恒 0）。现走 async 任务快照轮询（M8/M15），进度/阶段/耗时均为真实口径。回归点：done 终态快照带 `result`（model_id + metrics），结果卡不展示假 0
 - **「取消」已修复（2026-12-04）**：曾只 abort 浏览器侧 fetch、后端训练线程继续跑并落模型。现调 `POST /rl/train/{task_id}/cancel`（后端 cancel_event + 阶段边界协作检查，终态 cancelled/error 均不落模型文件）。回归点：取消后模型总表**不得**出现新 zip

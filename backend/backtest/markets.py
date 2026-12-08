@@ -52,6 +52,35 @@ def _is_crypto_swap(instrument_id: str) -> bool:
     return instrument_id.upper().rsplit(".", 1)[0].endswith("-PERP")
 
 
+def _stock_instrument_classes() -> list[dict[str, Any]]:
+    """股票按市场拆成 cn_a / us 两个 equity entry（venue/币种不同）。
+
+    共享 catalog 只声明单一 equity 事实；回测描述符按已注册 MarketProfile 展开
+     per-market entry，供前端按市场渲染。venue 顺序沿用 STOCK_VENUES。
+    """
+    # 函数内 import：触发两市场 profile 注册，避免模块加载时拉起 market 重依赖。
+    from market.base import MARKET_PROFILES
+    from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+    from market.us.profile import US_PROFILE  # 触发注册
+
+    entries: list[dict[str, Any]] = []
+    for market_key in ("cn_a", "us"):
+        profile = MARKET_PROFILES[market_key]
+        entries.append(
+            {
+                "key": "equity",
+                "market": market_key,
+                "venues": [venue for venue in STOCK_VENUES if venue in profile.venues],
+                "intervals": list(profile.allowed_intervals),
+                "capital_modes": ["per_symbol"],
+                "currency": profile.currency,
+                "supports_margin": False,
+                "requires_active_spec": True,
+            }
+        )
+    return entries
+
+
 def get_capabilities() -> dict[str, Any]:
     """回测专用旧描述符；由共享目录 + backtest 能力矩阵重建。"""
     markets = {(item["asset_class"], item["instrument_class"]): item for item in get_feature_markets("backtest")}
@@ -86,6 +115,8 @@ def get_capabilities() -> dict[str, Any]:
             if item.get("requires_daily_settlement"):
                 payload["requires_daily_settlement"] = True
             instrument_classes.append(payload)
+        if asset_key == "stock":
+            instrument_classes = _stock_instrument_classes()
         entry: dict[str, Any] = {
             "key": asset_key,
             "label": catalog_asset["label"],
@@ -162,6 +193,7 @@ def resolve_selection(
     # stock：venue → profile（cn_a / 未来 us）；注册用函数内 import 避免冷启动重依赖。
     from market.base import profile_for_venue
     from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+    from market.us.profile import US_PROFILE  # 触发注册
 
     try:
         profile = profile_for_venue(normalized_venue)

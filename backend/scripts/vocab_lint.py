@@ -112,6 +112,7 @@ TERM_RULES: dict[str, dict] = {
             r"rate_limit\(",  # 限流窗口参数（秒），freq 无关
             r'Column\("period"',  # 历史 alembic 迁移文件（历史 DDL 记录不可改）
             r'"period"\s*:\s*\d',  # 指标参数 JSON 回看窗口根数（rsi.period=14 同 taBuiltins 例外）
+            r"stock_us_hist_sina\(",  # AKShare 美股日线原生 period 参数（adapter 边界，不可改源 API）
         ],
         "file_allow": (
             "backend/backtest/baseline.py",  # report.period：报表覆盖日期区间

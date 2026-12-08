@@ -19,7 +19,8 @@ from axon_quant.rl import run_kernel_backtest
 
 from backtest.hpo_runner import HPORunner
 from backtest.walk_forward import WalkForwardService
-from instrument_ids import InstrumentId, to_raw_symbol, validate_instrument_ids_for_trading_mode
+from instrument_ids import InstrumentId, crypto_identity, to_raw_symbol, validate_instrument_ids_for_trading_mode
+from markets.catalog import infer_asset_class
 from services.ensemble_aggregator import make_ensemble_predict_fn
 from services.rl_task_runner import NullReporter, ScaledReporter, learn_in_chunks
 from services.slippage import SlippageCurve
@@ -546,9 +547,13 @@ class RLTrainConfig:
 
     algorithm: str = "ppo"
     data: pd.DataFrame | None = None
+    #: 统一标的身份（SYMBOL.VENUE）；给了它就不需要再传 symbol/candle_type，
+    #: 两者由 __post_init__ 按 ID 派生并校验，避免「ID 说 OKX、symbol 取 Binance」的自相矛盾。
+    instrument_id: str = ""
     symbol: str = ""
     interval: str = "1h"
-    candle_type: str = "spot"
+    #: 空串 = 未指定：有 instrument_id 时按 ID 的合约类别派生，否则落回 spot（历史默认）
+    candle_type: str = ""
     start: str | None = None
     end: str | None = None
     features: list[str] = field(default_factory=lambda: ["close"])
@@ -574,6 +579,10 @@ class RLTrainConfig:
     data_type: str = "kline"
 
     def __post_init__(self) -> None:
+        if self.instrument_id:
+            self._resolve_instrument_identity()
+        elif not self.candle_type:
+            self.candle_type = "spot"
         if self.obs_mode not in OBS_MODES:
             msg = f"未知 obs_mode: {self.obs_mode}（可选: {list(OBS_MODES)}）"
             raise ValueError(msg)
@@ -603,6 +612,32 @@ class RLTrainConfig:
             self.reward_terms = weights
         if self.cost_profile is not None and not isinstance(self.cost_profile, CostProfile):
             self.cost_profile = CostProfile.from_mapping(self.cost_profile)
+
+    def _resolve_instrument_identity(self) -> None:
+        """完整 ID → (raw symbol, candle_type)；身份冲突直接拒绝，不做静默改写。
+
+        spot/future 由 ``-PERP`` 后缀决定（与 factor/采集同一显式边界）。历史入口
+        （CLI / lifecycle / walk_forward）只传 raw symbol 时走原路径，不受影响。
+        """
+        parsed = str(InstrumentId(self.instrument_id))
+        compact, venue, instrument_class = crypto_identity(parsed)
+        asset_class = infer_asset_class(venue)
+        if asset_class != "crypto":
+            msg = f"RL 训练当前只支持加密标的，收到 {parsed}（asset_class={asset_class}）"
+            raise ValueError(msg)
+        expected_candle = "spot" if instrument_class == "spot" else "future"
+        if self.symbol and self.symbol.strip().upper() != compact.upper():
+            msg = f"symbol={self.symbol!r} 与 instrument_id={parsed} 不是同一标的"
+            raise ValueError(msg)
+        if self.candle_type and self.candle_type not in {"spot", "future"}:
+            msg = f"candle_type 必须为 spot/future，收到 {self.candle_type!r}"
+            raise ValueError(msg)
+        if self.candle_type and self.candle_type != expected_candle:
+            msg = f"candle_type={self.candle_type!r} 与 instrument_id={parsed} 的合约类别不一致（应为 {expected_candle}）"
+            raise ValueError(msg)
+        self.instrument_id = parsed
+        self.symbol = compact
+        self.candle_type = expected_candle
 
     def effective_reward_terms(self) -> dict[str, float]:
         """实际生效的 term 权重（缺省 = 现行 pnl 单 term）。"""
@@ -1216,6 +1251,11 @@ class RLService:
             json.dumps(
                 {
                     "model_id": model_id,
+                    # 训练身份：instrument_id 是唯一标识，symbol 是派生 raw（旧读侧兼容）
+                    "instrument_id": config.instrument_id or None,
+                    "symbol": config.symbol or None,
+                    "interval": config.interval,
+                    "candle_type": config.candle_type,
                     "spec_version": KERNEL_SPEC_VERSION,
                     "window_size": KERNEL_WINDOW_SIZE,
                     "features": KERNEL_FEATURES,
@@ -1359,7 +1399,8 @@ class RLService:
 
         Args:
             model_path: 训练产物 .zip 路径（任务快照的 `model_path`）。
-            symbol: 部署 worker 的交易对（训练产物不记录标的，缺省留空由前端填）。
+            instrument_id: 部署 worker 的标的；缺省取模型 meta 里训练时记录的
+                ``instrument_id``（旧模型 meta 没有该键时留空，由前端补）。
 
         Returns:
             `{"strategy": {id,name,strategy_type,parameters}, "worker": {...}}`。
@@ -1425,7 +1466,8 @@ class RLService:
             strategy_id = row.id
             strategy_name = row.name
 
-        instrument_id_norm = str(instrument_id or "").strip().upper()
+        # 前端没填就用训练时记录的身份；旧 meta 没有该键 → 留空（前端必填）
+        instrument_id_norm = str(instrument_id or meta.get("instrument_id") or "").strip().upper()
         if instrument_id_norm:
             from instrument_ids import InstrumentId
 

@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCnAInstrumentId,
   buildCryptoInstrumentId,
+  buildInstrumentIdForMarket,
+  buildUsInstrumentId,
   InstrumentIdError,
   instrumentIdToRawSymbol,
   instrumentIdVenue,
   isCnAInstrumentId,
   isSameInstrument,
+  isUsInstrumentId,
 } from './instrumentId';
 
 describe('instrumentId', () => {
@@ -47,6 +50,26 @@ describe('instrumentId', () => {
     expect(() => buildCnAInstrumentId('688001')).toThrow(InstrumentIdError);
     expect(() => buildCnAInstrumentId('300001')).toThrow(InstrumentIdError);
     expect(() => buildCnAInstrumentId('600000.XSHE')).toThrow(InstrumentIdError);
+  });
+
+  it('美股显式 venue，不推导', () => {
+    expect(buildUsInstrumentId('AAPL', 'XNAS')).toBe('AAPL.XNAS');
+    expect(buildUsInstrumentId('BRK.B', 'XNYS')).toBe('BRK.B.XNYS');
+    expect(buildUsInstrumentId('BRK.B.XNYS', 'XNYS')).toBe('BRK.B.XNYS');
+    expect(() => buildUsInstrumentId('AAPL', undefined)).toThrow(InstrumentIdError);
+    expect(() => buildUsInstrumentId('AAPL', 'XSHG')).toThrow(InstrumentIdError);
+    expect(() => buildUsInstrumentId('AAPL.XNAS', 'XNYS')).toThrow(InstrumentIdError);
+    expect(() => buildUsInstrumentId('TOOLONGTICKER', 'XNAS')).toThrow(InstrumentIdError);
+    expect(isUsInstrumentId('AAPL.XNAS')).toBe(true);
+    expect(isUsInstrumentId('BRK.B.XNYS')).toBe(true);
+    expect(isUsInstrumentId('600000.XSHG')).toBe(false);
+  });
+
+  it('stock 按 venue 分派 cn_a/us', () => {
+    expect(buildInstrumentIdForMarket('AAPL', 'stock', 'XNAS', 'equity')).toBe('AAPL.XNAS');
+    expect(buildInstrumentIdForMarket('600000', 'stock', 'XSHG', 'equity')).toBe('600000.XSHG');
+    expect(buildInstrumentIdForMarket('600000', 'stock', undefined, 'equity')).toBe('600000.XSHG');
+    expect(() => buildInstrumentIdForMarket('AAPL', 'stock', undefined, 'equity')).toThrow(InstrumentIdError);
   });
 
   it('完整身份精确比较，不使用包含匹配', () => {

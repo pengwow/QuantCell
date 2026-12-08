@@ -188,6 +188,13 @@ class BacktestConfig(BaseSchema):
         description="A 股过户费率（买卖双向；由调用方按历史区间显式配置）",
         json_schema_extra={"example": 0.00001},
     )
+    regulatory_fee_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="美股监管费率（仅卖出收取，SEC/TAF 等；由调用方按历史区间显式配置，不硬编码）",
+        json_schema_extra={"example": 0.00002},
+    )
     margin_specs: list[InstrumentMarginSpec] = Field(
         default_factory=list,
         description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在加密永续下允许非空）",
@@ -241,6 +248,7 @@ class BacktestConfig(BaseSchema):
             # 在模块加载时拉起 market 的 pandas/akshare 重依赖。
             from market.base import profile_for_venue
             from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+            from market.us.profile import US_PROFILE  # 触发注册
 
             profile = profile_for_venue(self.venue)
             profile.validate_request_dates(self.start_time, self.end_time)

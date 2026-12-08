@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Flex, Form, Table } from 'antd';
+import { Alert, App, Button, Card, DatePicker, Flex, Form, Segmented, Select, Table } from 'antd';
 import type { TableProps } from 'antd';
 import { CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
+import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import InstrumentSelect from '@/components/InstrumentSelect';
@@ -30,16 +31,21 @@ function statusLabelKey(status: string) {
 }
 
 /**
- * 股票「数据采集」页签：A 股日线，走统一采集入口 `POST /data/download`（asset_class=stock）。
- *
- * - 提交后拿到 task_id，轮询 `GET /data/task/{id}` 展示逐标的进度（后端 download_stock）；
- * - 下方是 download_stock 的任务历史（只读，删除沿用采集页签的通用入口，暂不在这里做）；
- * - 只有日线 + raw 复权：分钟线 / 复权因子 / 公司行动未接，页脚如实说明。
+ * 股票「数据采集」页签：
+ * - A 股日线走统一采集入口 `POST /data/download`（asset_class=stock），提交后拿到
+ *   task_id，轮询 `GET /data/task/{id}` 展示逐标的进度（后端 download_stock）；
+ * - 美股日线走独立同步入口 `POST /market/us/daily-klines/download`（sina qfq），
+ *   ticker 无法推导 venue，必须显式选择 XNYS/XNAS；
+ * - 下方是 download_stock 的任务历史（只读，美股同步下载不产生任务）；
+ * - 只有日线：分钟线 / 复权因子 / 公司行动未接，页脚如实说明。
  */
 export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups: FavoriteGroup[] }) {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const [form] = Form.useForm();
+  const watchedMarket = Form.useWatch('market', form) as 'cn_a' | 'us' | undefined;
+  const watchedUsVenue = Form.useWatch('usVenue', form) as string | undefined;
+  const isUs = watchedMarket === 'us';
   const [submitting, setSubmitting] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
   const [currentTask, setCurrentTask] = useState<Task | null>(null);
@@ -113,6 +119,22 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
       // 采集入口只收完整 ID；raw 由后端按标的目录反解
       const instrumentIds: string[] = values.instrumentIds ?? [];
       setSubmitting(true);
+      // 美股：独立同步下载（qfq），逐标的调用并汇总行数；不建统一采集任务
+      if (values.market === 'us') {
+        let fetched = 0;
+        let added = 0;
+        for (const instrumentId of instrumentIds) {
+          const result = await backtestApi.downloadUsDaily({
+            instrument_id: instrumentId,
+            start_date: range[0].format('YYYY-MM-DD'),
+            end_date: range[1].format('YYYY-MM-DD'),
+          });
+          fetched += result.rows_fetched;
+          added += result.rows_added;
+        }
+        message.success(t('us_data_download_success', { fetched, added }));
+        return;
+      }
       const response = await dataApi.downloadData({
         instrument_ids: instrumentIds,
         data_type: 'kline',
@@ -192,12 +214,39 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
       <Card
         className="qc-card"
-        title={t('cn_a_data_entry_title')}
-        extra={<span className="qc-card-sub qc-mono">{t('dm_stock_collect_scope')}</span>}
+        title={t(isUs ? 'us_data_entry_title' : 'cn_a_data_entry_title')}
+        extra={<span className="qc-card-sub qc-mono">{t(isUs ? 'us_stock_collect_scope' : 'dm_stock_collect_scope')}</span>}
       >
-        <Alert type="info" showIcon style={{ marginBottom: 12 }} title={t('cn_a_data_entry_hint')} />
-        <Form form={form} layout="vertical">
+        <Alert type="info" showIcon style={{ marginBottom: 12 }} title={t(isUs ? 'us_data_entry_hint' : 'cn_a_data_entry_hint')} />
+        <Form form={form} layout="vertical" initialValues={{ market: 'cn_a' }}>
           <Flex gap="middle" wrap align="flex-start">
+            <Form.Item name="market" label={t('dm_market_label')} style={{ marginBottom: 0 }}>
+              <Segmented
+                options={[
+                  { value: 'cn_a', label: t('dm_market_cn_a') },
+                  { value: 'us', label: t('dm_market_us') },
+                ]}
+                // 切换市场清空已选标的：cn_a 六位代码与美股 ticker 身份不互通
+                onChange={() => form.setFieldsValue({ instrumentIds: [] })}
+              />
+            </Form.Item>
+            {isUs && (
+              <Form.Item
+                name="usVenue"
+                label={t('dm_col_venue')}
+                style={{ marginBottom: 0 }}
+                rules={[{ required: true, message: t('us_venue_required') }]}
+              >
+                <Select
+                  style={{ width: 160 }}
+                  placeholder={t('us_venue_placeholder')}
+                  options={[
+                    { value: 'XNYS', label: t('dm_venue_xnys') },
+                    { value: 'XNAS', label: t('dm_venue_xnas') },
+                  ]}
+                />
+              </Form.Item>
+            )}
             <Form.Item
               name="instrumentIds"
               label={t('backtest_instruments')}
@@ -205,19 +254,22 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
               rules={[{ required: true, message: t('backtest_instruments_required') }]}
             >
               <InstrumentSelect
-                mode="multiple"
+                mode={isUs ? 'tags' : 'multiple'}
                 assetClass="stock"
                 instrumentClass="equity"
-                source={{
-                  dataPools: favoriteGroups.map((group) => ({
-                    id: group.id,
-                    name: group.name,
-                    color: group.color,
-                    symbols: group.symbolIds ?? [],
-                  })),
-                  directSymbols: [],
-                }}
-                placeholder={t('cn_a_instruments_placeholder')}
+                venue={isUs ? watchedUsVenue : undefined}
+                source={isUs
+                  ? { dataPools: [], directSymbols: [] }
+                  : {
+                      dataPools: favoriteGroups.map((group) => ({
+                        id: group.id,
+                        name: group.name,
+                        color: group.color,
+                        symbols: group.symbolIds ?? [],
+                      })),
+                      directSymbols: [],
+                    }}
+                placeholder={t(isUs ? 'us_instruments_placeholder' : 'cn_a_instruments_placeholder')}
                 style={{ minWidth: 320 }}
               />
             </Form.Item>
@@ -238,7 +290,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
           </Flex>
         </Form>
         <div className="qc-footnote">
-          <span>{t('dm_stock_collect_footnote')}</span>
+          <span>{t(isUs ? 'us_stock_collect_footnote' : 'dm_stock_collect_footnote')}</span>
         </div>
       </Card>
 

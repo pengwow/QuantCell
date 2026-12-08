@@ -24,6 +24,8 @@ type RangeVal = [Dayjs, Dayjs] | null | undefined;
 interface MissingItem {
   symbol: string;
   interval: string;
+  /** 后端 ID 分支直接回传的完整身份（含 Venue），优先于按 raw 反查 */
+  instrument_id?: string;
 }
 
 interface SymbolProgress {
@@ -123,6 +125,7 @@ export function useFactorDataGuard(
         show(pre.missing.map((item) => ({
           symbol: item.symbol,
           interval: item.interval,
+          instrument_id: item.instrument_id,
         })), range, candleType, symbols);
         return false;
       } catch (e) {
@@ -156,6 +159,7 @@ export function useFactorDataGuard(
           items = pre.missing.map((item) => ({
             symbol: item.symbol,
             interval: item.interval,
+            instrument_id: item.instrument_id,
           }));
         }
       } catch {
@@ -183,19 +187,22 @@ export function useFactorDataGuard(
     cancelRef.current = { aborted: false };
 
     try {
-      // 采集入口只收完整 instrument_ids。预检缺数据清单按 raw 返回，先按本次 ID 列表
-      // 精确反查（保住 OKX 等非 Binance 的 Venue）；历史 raw 入口才退回显式 Binance 映射
+      // 采集入口只收完整 instrument_ids。优先用预检直接回传的 ID（含 Venue）；
+      // 老响应只有 raw 时才按本次 ID 列表精确反查，最后才退回显式 Binance 映射
+      const explicitIds = [...new Set(missing.map((item) => item.instrument_id).filter(Boolean))] as string[];
       const requestedIds = requestedIdsRef.current;
       const missingRaws = new Set(missing.map((item) => item.symbol));
       const matchedIds = requestedIds.filter((id) => missingRaws.has(instrumentIdToRawSymbol(id)));
       const useRequested = requestedIds.length > 0 && requestedIds.every(isInstrumentId);
-      const instrumentIds = useRequested
-        ? matchedIds.length > 0
-          ? matchedIds
-          : requestedIds
-        : [...missingRaws].map((raw) =>
-            buildCryptoInstrumentId(raw, 'binance', candleRef.current === 'future' ? 'swap' : 'spot'),
-          );
+      const instrumentIds = explicitIds.length
+        ? explicitIds
+        : useRequested
+          ? matchedIds.length > 0
+            ? matchedIds
+            : requestedIds
+          : [...missingRaws].map((raw) =>
+              buildCryptoInstrumentId(raw, 'binance', candleRef.current === 'future' ? 'swap' : 'spot'),
+            );
       const res: any = await dataApi.downloadData({
         instrument_ids: instrumentIds,
         interval: intervals,
@@ -289,8 +296,12 @@ export function useFactorDataGuard(
         <div style={{ maxHeight: 240, overflowY: 'auto', border: '1px solid var(--tw-color-border-secondary)', borderRadius: 6, padding: 12 }}>
           <Space wrap size={[8, 8]}>
             {missing.map((m, i) => (
-              <Tag key={`${m.symbol}-${m.interval}-${i}`} color="orange" style={{ fontFamily: 'monospace' }}>
-                {m.symbol} · {m.interval}
+              <Tag
+                key={`${m.instrument_id ?? m.symbol}-${m.interval}-${i}`}
+                color="orange"
+                style={{ fontFamily: 'monospace' }}
+              >
+                {m.instrument_id ?? m.symbol} · {m.interval}
               </Tag>
             ))}
           </Space>

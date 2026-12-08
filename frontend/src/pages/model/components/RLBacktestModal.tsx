@@ -4,7 +4,11 @@ import type { UnifiedModelRow } from '@/api/modelApi';
 import { rlApi, type RLBacktestResult } from '@/api/rlApi';
 import { useTranslation } from 'react-i18next';
 import RLBacktestDetailDrawer from './RLBacktestDetailDrawer';
-import RawSymbolSelect from '@/components/RawSymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { buildCryptoInstrumentId } from '@/utils/instrumentId';
+import { SYSTEM_CONFIG } from '@/pages/data/dataConfig';
+import type { AssetClass, InstrumentClass } from '@/market/types';
 
 interface RLBacktestModalProps {
   row: UnifiedModelRow | null; // 当前选中的模型文件行
@@ -16,6 +20,10 @@ export default function RLBacktestModal({ row, onClose }: RLBacktestModalProps) 
   const [form] = Form.useForm();
   const { message } = AntdApp.useApp();
   const { t } = useTranslation();
+  // 标的身份由市场三元组 + InstrumentSelect 决定；candle_type 由合约类别派生
+  const assetClass = (Form.useWatch('asset_class', form) as AssetClass | undefined) ?? 'crypto';
+  const venue = Form.useWatch('venue', form) as string | undefined;
+  const instrumentClass = Form.useWatch('instrument_class', form) as InstrumentClass | undefined;
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<RLBacktestResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +49,7 @@ export default function RLBacktestModal({ row, onClose }: RLBacktestModalProps) 
         // 后端按 data/models/<model_id>.zip 解析文件,与 handleDelete 的 stem 逻辑一致
         model_id: row.file_name.replace(/\.zip$/, ''),
         ...values,
+        candle_type: instrumentClass === 'swap' ? 'future' : 'spot',
       });
       setResult(res);
       message.success(t('rlbt_msg_success'));
@@ -72,12 +81,41 @@ export default function RLBacktestModal({ row, onClose }: RLBacktestModalProps) 
       <Form
         form={form}
         layout="vertical"
-        initialValues={{ symbol: 'BTCUSDT', interval: '1h', initial_capital: 100000 }}
+        initialValues={{
+          // 与改造前「默认 BTCUSDT」等价：系统交易所 + 现货拼完整身份，用户可改
+          asset_class: 'crypto',
+          venue: SYSTEM_CONFIG.exchange.toUpperCase(),
+          instrument_class: 'spot',
+          instrument_id: buildCryptoInstrumentId('BTCUSDT', SYSTEM_CONFIG.exchange, 'spot'),
+          interval: '1h',
+          initial_capital: 100000,
+        }}
         disabled={submitting}
       >
-        <Form.Item label={t('rlbt_label_symbol')} name="symbol" rules={[{ required: true }]}>
-          {/* 与训练表单同一份标的池（compact 值形态 BTCUSDT） */}
-          <RawSymbolSelect valueFormat="compact" />
+        {/* 市场三元组独占一行：回测标的的 Venue/合约类别显式给出 */}
+        <div style={{ marginBottom: 4 }}>
+          <MarketSelectionFields
+            feature="research"
+            layout="row"
+            onSelectionChange={(_selection, reason) => {
+              if (reason === 'user') form.setFieldValue('instrument_id', undefined);
+            }}
+          />
+        </div>
+
+        <Form.Item
+          label={t('rlbt_label_symbol')}
+          name="instrument_id"
+          rules={[{ required: true }]}
+        >
+          <InstrumentSelect
+            assetClass={assetClass}
+            venue={venue}
+            instrumentClass={instrumentClass}
+            query={
+              venue ? { exchange: venue, type: instrumentClass === 'swap' ? 'future' : 'spot' } : undefined
+            }
+          />
         </Form.Item>
 
         <Form.Item label={t('rlbt_label_interval')} name="interval">

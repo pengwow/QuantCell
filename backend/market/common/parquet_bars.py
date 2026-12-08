@@ -38,11 +38,14 @@ def _root(base_dir: Path | None, asset_dir: str) -> Path:
 
 
 def _split(instrument_id: str) -> tuple[str, str]:
-    """`600519.XSHG` → (`XSHG`, `600519`)；非法 ID 直接报错，不猜 venue。"""
-    raw, _, venue = str(instrument_id).partition(".")
+    """`600519.XSHG` → (`XSHG`, `600519`)；`BRK.B.XNYS` → (`XNYS`, `BRK.B`)。
+
+    用 rpartition 取最后一段为 venue：美股份额类 ticker 内部含点（BRK.B），
+    partition 会误拆。cn_a 代码无内部点，rpartition 行为不变。
+    """
+    raw, _, venue = str(instrument_id).rpartition(".")
     if not raw or not venue:
-        # 保持 A 股既有报错文案；后续市场接入时再参数化市场名。
-        raise ValueError(f"非法 A 股 instrument_id: {instrument_id!r}（应为 代码.VENUE）")
+        raise ValueError(f"非法 instrument_id: {instrument_id!r}（应为 SYMBOL.VENUE）")
     return venue, raw
 
 

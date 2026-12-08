@@ -101,6 +101,9 @@ def _make_rust_runner(
     equity: bool = False,
     sell_extra_fee_rate: float | None = None,
     buy_extra_fee_rate: float | None = None,
+    equity_currency: str = "CNY",
+    equity_lot_size: float = 100.0,
+    equity_t_plus_one: bool = True,
 ):
     """按 engine_config['runner'] 构造 Rust 编排器（单/多品种两条路径共用）。
 
@@ -138,6 +141,10 @@ def _make_rust_runner(
             fee_rate=float(commission_rate),
             sell_extra_fee_rate=sell_extra_fee_rate,
             buy_extra_fee_rate=buy_extra_fee_rate,
+            # equity 规格由调用方从 MarketProfile 透传（cn_a=CNY/100/T+1，us=USD/1/T+0）
+            equity_currency=equity_currency,
+            equity_lot_size=equity_lot_size,
+            equity_t_plus_one=equity_t_plus_one,
         )
     return worker.Kernel(
         initial_cash=initial_cash,
@@ -267,15 +274,25 @@ class EventDrivenBacktestService:
         """完整 ID → axon 内部路由键。
 
         股票与加密的身份结构不同：Equity 没有 BASE/QUOTE，Rust 兼容路由键是
-        ``600000/CNY``；完整 ``600000.XSHG`` 仍用于 frames、策略上下文和 API。
-        这是引擎规格/状态映射的唯一转换点，不能把股票丢进加密报价币拆分。
+        ``{symbol}/{currency}``（A 股 ``600000/CNY``、美股 ``AAPL/USD``）；完整
+        ``600000.XSHG`` 仍用于 frames、策略上下文和 API。币种由 venue 对应的
+        MarketProfile 推导，不硬编码。这是引擎规格/状态映射的唯一转换点，
+        不能把股票丢进加密报价币拆分。
         """
         from instrument_ids import InstrumentId, engine_instrument_key
 
+        # 函数内 import：触发市场 profile 注册并按 venue 取币种，避免硬编码 CNY/USD。
+        from market.base import profile_for_venue
+        from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+        from market.us.profile import US_PROFILE  # 触发注册
+
         parsed = InstrumentId(instrument_id)
-        if parsed.venue in {"XSHG", "XSHE"}:
-            return f"{parsed.symbol}/CNY"
-        return engine_instrument_key(instrument_id)
+        try:
+            profile = profile_for_venue(parsed.venue)
+        except ValueError:
+            # 非证券 venue（加密/期货）走原有 BASE/QUOTE 拆分。
+            return engine_instrument_key(instrument_id)
+        return f"{parsed.symbol}/{profile.currency}"
 
     def _engine_to_instrument_map(self, instrument_ids: list[str]) -> dict[str, str]:
         mapping = {value: value for value in instrument_ids}
@@ -424,11 +441,21 @@ class EventDrivenBacktestService:
         if is_equity_market:
             from market.base import profile_for_venue
             from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+            from market.us.profile import US_PROFILE  # 触发注册
 
             market_profile = profile_for_venue(venue)
             fee_cfg = market_profile.fee_config(engine_cfg)
             sell_extra_fee_rate = fee_cfg["sell_extra"]
             buy_extra_fee_rate = fee_cfg["buy_extra"]
+            # 佣金默认值按市场对齐：内核 fee_rate 回退与 fee_model 披露必须同源，
+            # 否则未显式配佣金时美股会出现"披露 0 实收 0.001"。cn_a 默认 0.001 不变。
+            if engine_cfg.get("commission_rate") is None and engine_cfg.get("commission") is None:
+                engine_cfg["commission_rate"] = fee_cfg["assumptions"]["commission_rate"]
+        # equity 规格透传给内核：从 profile 取币种/整手/T+1；crypto（profile=None）
+        # 走 equity=False 分支，这些值不被使用，给默认即可。
+        equity_currency = market_profile.currency if market_profile else "CNY"
+        equity_lot_size = float(market_profile.expected_lot_size) if market_profile else 100.0
+        equity_t_plus_one = market_profile.expected_t_plus_one if market_profile else True
 
         # 永续合约口径：保证金结算方式由 market 推导（"cm" 币本位 → coin_margin，
         # 其余含 "um" → usd_margin）；合约乘数由调用方经 engine_config 显式提供。
@@ -723,6 +750,9 @@ class EventDrivenBacktestService:
                     equity=is_equity_market,
                     sell_extra_fee_rate=sell_extra_fee_rate,
                     buy_extra_fee_rate=buy_extra_fee_rate,
+                    equity_currency=equity_currency,
+                    equity_lot_size=equity_lot_size,
+                    equity_t_plus_one=equity_t_plus_one,
                 )
             else:
                 result = loop.run(
@@ -740,12 +770,12 @@ class EventDrivenBacktestService:
                 )
             raw_results = self._convert_backtest_result(
                 result,
-                currency="CNY" if is_equity_market else None,
+                currency=market_profile.currency if market_profile else None,
                 engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
             )
             if is_equity_market:
-                raw_results["cn_a_metadata"] = entry.get("cn_metadata")
-                raw_results["currency"] = "CNY"
+                raw_results["market_metadata"] = entry.get("market_metadata")
+                raw_results["currency"] = market_profile.currency
             # 清洗后 K 线写入结果，供回放页 kline_data（只进结果 JSON，不入 DB）
             raw_results["klines"] = self._build_kline_records(clean_ohlcv_df(df), engine_config, time_range)
         elif capital_mode == "shared":
@@ -877,6 +907,9 @@ class EventDrivenBacktestService:
                         equity=is_equity_market,
                         sell_extra_fee_rate=sell_extra_fee_rate,
                         buy_extra_fee_rate=buy_extra_fee_rate,
+                        equity_currency=equity_currency,
+                        equity_lot_size=equity_lot_size,
+                        equity_t_plus_one=equity_t_plus_one,
                     )
                 else:
                     # BacktestLoop Python 回退路径：无 bar 级进度回调
@@ -895,12 +928,12 @@ class EventDrivenBacktestService:
                     )
                 result = self._convert_backtest_result(
                     loop_result,
-                    currency="CNY" if is_equity_market else None,
+                    currency=market_profile.currency if market_profile else None,
                     engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
                 )
                 if is_equity_market:
-                    result["cn_a_metadata"] = entry.get("cn_metadata")
-                    result["currency"] = "CNY"
+                    result["market_metadata"] = entry.get("market_metadata")
+                    result["currency"] = market_profile.currency
                 per_instrument_results[instrument_id] = result
                 # 清洗后 K 线写入结果，供回放页 kline_data（只进结果 JSON，不入 DB）
                 result["klines"] = self._build_kline_records(clean_ohlcv_df(df), engine_config, time_range)
@@ -944,16 +977,16 @@ class EventDrivenBacktestService:
             # 单品种路径也带上资金使用方式：详情页/回放页据此显示口径
             formatted_results["capital_mode"] = capital_mode
             if is_equity_market:
-                # formatter 只透传通用结果；A 股来源/费用/限制需显式提升到品种条目、
+                # formatter 只透传通用结果；证券来源/费用/限制需显式提升到品种条目、
                 # 组合账户与顶层，详情页和导出才能看到同一份可复现元数据。
-                cn_meta = raw_results.get("cn_a_metadata") or {}
+                market_meta = raw_results.get("market_metadata") or {}
                 formatted_entry = formatted_results.get(f"{normalized_instrument_ids[0]}_1d", {})
-                formatted_entry["cn_a_metadata"] = cn_meta
-                formatted_entry["currency"] = "CNY"
-                formatted_results["account"]["currency"] = "CNY"
-                formatted_results["portfolio"]["currency"] = "CNY"
-                formatted_results["cn_a_metadata"] = cn_meta
-                formatted_results["fee_model"] = self._cn_a_fee_model(engine_cfg)
+                formatted_entry["market_metadata"] = market_meta
+                formatted_entry["currency"] = market_profile.currency
+                formatted_results["account"]["currency"] = market_profile.currency
+                formatted_results["portfolio"]["currency"] = market_profile.currency
+                formatted_results["market_metadata"] = market_meta
+                formatted_results["fee_model"] = market_profile.fee_config(engine_cfg)["assumptions"]
         else:
             # 多品种结果汇总（多品种路径下 per_instrument_results 必为 dict）
             formatted_results = self._format_results(
@@ -971,8 +1004,8 @@ class EventDrivenBacktestService:
         if skipped_instrument_ids:
             formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
         if is_equity_market and len(normalized_instrument_ids) > 1:
-            formatted_results["fee_model"] = self._cn_a_fee_model(engine_cfg)
-            formatted_results["currency"] = "CNY"
+            formatted_results["fee_model"] = market_profile.fee_config(engine_cfg)["assumptions"]
+            formatted_results["currency"] = market_profile.currency
 
         # 4. 采集 cascade 决策记录（如果策略装配了 RecordingCascadeLayer）
         #    决策录制已经在 layer.decide() 里每行 flush 落盘，这里回测结束时
@@ -1411,6 +1444,9 @@ class EventDrivenBacktestService:
         equity: bool = False,
         sell_extra_fee_rate: float | None = None,
         buy_extra_fee_rate: float | None = None,
+        equity_currency: str = "CNY",
+        equity_lot_size: float = 100.0,
+        equity_t_plus_one: bool = True,
     ) -> BacktestResult:
         """Rust 原生回测：内核逐 bar 编排策略，结果映射回 QuantCell 契约。
 
@@ -1449,6 +1485,9 @@ class EventDrivenBacktestService:
             equity=equity,
             sell_extra_fee_rate=sell_extra_fee_rate,
             buy_extra_fee_rate=buy_extra_fee_rate,
+            equity_currency=equity_currency,
+            equity_lot_size=equity_lot_size,
+            equity_t_plus_one=equity_t_plus_one,
         )
         # instrument_id 显式传给适配器：多品种「独立资金池」分支可能复用同一个策略实例，
         # 而本次回测品种由入参 instrument_id 指定。适配器同步 config/ctx，避免查持仓串到首品种。
@@ -2143,11 +2182,16 @@ class EventDrivenBacktestService:
                 engine_to_instrument=self._engine_to_instrument_map(instrument_ids),
             )
             formatted_entry = formatted.get(f"{instrument_id}_{timeframe}", {})
-            if raw.get("cn_a_metadata"):
-                formatted_entry["cn_a_metadata"] = raw["cn_a_metadata"]
-                formatted_entry["currency"] = "CNY"
+            if raw.get("market_metadata"):
+                formatted_entry["market_metadata"] = raw["market_metadata"]
+                formatted_entry["currency"] = raw["market_metadata"]["currency"]
             results_by_instrument[instrument_id] = formatted_entry
 
+        # 证券组合账户币种：取首个含 market_metadata 的品种（多标的同市场）。
+        equity_meta = next(
+            (r.get("market_metadata") for r in per_instrument_results.values() if r.get("market_metadata")),
+            None,
+        )
         return {
             "strategy_name": strategy_name,
             "instrument_ids": instrument_ids,
@@ -2168,7 +2212,7 @@ class EventDrivenBacktestService:
                 "starting_balance": initial_equity,
                 "final_nav": final_equity,
                 "total_pnl": total_pnl,
-                **({"currency": "CNY"} if any(r.get("cn_a_metadata") for r in per_instrument_results.values()) else {}),
+                **({"currency": equity_meta["currency"]} if equity_meta else {}),
                 "liquidation_events": portfolio_events,
                 "insurance_fund_loss": portfolio_insurance_loss,
                 "price_basis": portfolio_price_basis,
