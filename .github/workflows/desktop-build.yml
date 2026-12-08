@@ -47,6 +47,12 @@ jobs:
         with:
           python-version: "3.15"
 
+      # ponytail: 已知断点——backend/pyproject.toml 现把引擎钉在 path 依赖
+      # `../../axon_quant`（等上游 0.29.0 上 PyPI 后回归 registry），本 job 的
+      # `uv sync` 因此需要 workspace 上一级有 axon_quant 目录。checkout action 拒绝
+      # 写到 workspace 外（Repository path is not under …），所以真要修就是
+      # 「checkout 到 axon_quant + cp -R axon_quant ../axon_quant」两步；当前决定
+      # 走「先回归 registry 再打 tag」，不在此重复 sibling 编排。
       - name: Build backend sidecar (real)
         run: |
           cd backend
@@ -152,6 +158,10 @@ jobs:
           key: sidecar-${{ matrix.triple }}-${{ hashFiles('backend/uv.lock', 'backend/pyproject.toml', 'desktop/scripts/build-backend.sh') }}
 
       # ---------- 构建 ----------
+      # ponytail: 同 ci-checks 的已知断点——backend 引擎走 path 依赖 ../../axon_quant，
+      # 本 job 的仓库 checkout 在 workspace 根，故 sibling 落在 workspace 上一级，
+      # checkout action 又写不进去。计划是等上游 0.29.0 上 PyPI 后把 pyproject 的
+      # path 覆盖撤掉（此处一并恢复 registry 形态），不在 release 流水线里堆拷贝步骤。
       - name: Build backend sidecar
         if: steps.sidecar-cache.outputs.cache-hit != 'true'
         shell: bash
