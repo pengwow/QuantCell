@@ -87,6 +87,7 @@ class ParquetDataProvider(DataProvider):
         start: str | None = None,
         end: str | None = None,
         columns: list[str] | None = None,
+        venue: str | None = None,
     ) -> pd.DataFrame:
         """
         从 Parquet 文件获取K线数据
@@ -98,6 +99,7 @@ class ParquetDataProvider(DataProvider):
             start: 开始时间 (YYYY-MM-DD 或 YYYY-MM-DD HH:MM:SS)
             end: 结束时间
             columns: 可选，只读取指定列；文件中不存在的列自动忽略
+            venue: 可选，显式交易所目录；None 表示跨 Venue 查找（多命中抛 AmbiguousKlineFile）
 
         Returns:
             pd.DataFrame: 包含 timestamp, open, high, low, close, volume 的DataFrame
@@ -106,7 +108,7 @@ class ParquetDataProvider(DataProvider):
             FileNotFoundError: 当Parquet文件不存在时
         """
         norm_symbol = normalize_symbol(symbol)
-        parquet_path = find_crypto_kline_file(self.base_dir, candle_type, interval, norm_symbol)
+        parquet_path = find_crypto_kline_file(self.base_dir, candle_type, interval, norm_symbol, venue)
 
         if parquet_path is None:
             parquet_path = legacy_crypto_kline_path(self.base_dir, candle_type, interval, norm_symbol)

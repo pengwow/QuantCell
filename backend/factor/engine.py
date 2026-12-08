@@ -18,6 +18,8 @@ import operator as _op
 import numpy as np
 import pandas as pd
 
+from instrument_ids import InstrumentId, crypto_identity
+from markets.catalog import MarketSelectionError, infer_asset_class
 from quality.parquet_provider import ParquetDataProvider
 from utils.logger import LogType, get_logger
 
@@ -643,6 +645,35 @@ def _timestamps_to_datetime(ts: pd.Series) -> pd.Series:
     return pd.to_datetime(ts, errors="coerce").astype("datetime64[ns]")
 
 
+_CRYPTO_ASSET_CLASS = "crypto"
+
+
+def _kline_target(entry: str, candle_type: str) -> tuple[str, str, str, str | None]:
+    """标的入口 → (面板键, raw symbol, 市场口径, Venue)。
+
+    完整 ``SYMBOL.VENUE`` 走统一身份：面板键保持 ID，spot/future 由 ``-PERP``
+    后缀决定，读盘按 Venue 分区定位，跨 Venue 同名代码不再歧义；
+    历史 raw 入口保持原行为：键=raw、市场口径取请求的 ``candle_type``、
+    Venue 交给读取端按唯一性判定。
+
+    ponytail: 非加密 ID 直接拒绝——因子沙箱吃的是加密 OHLCV 列，股票/期货
+    要等行情适配器和列口径一起接进来，别在这里用加密目录去猜。
+    """
+    text = str(entry or "").strip()
+    if not text:
+        raise FactorExpressionError("标的不能为空")
+    if "." not in text:
+        return text, text, candle_type, None
+    try:
+        compact, venue, instrument_class = crypto_identity(text)
+        asset_class = infer_asset_class(venue)
+    except (ValueError, MarketSelectionError) as exc:
+        raise FactorExpressionError(f"标的 {text} 无法解析: {exc}") from None
+    if asset_class != _CRYPTO_ASSET_CLASS:
+        raise FactorExpressionError(f"因子研究当前只支持加密标的，收到 {text}")
+    return str(InstrumentId(text)), compact, "spot" if instrument_class == "spot" else "future", venue
+
+
 def load_raw_ohlcv(
     symbols: list[str],
     interval: str,
@@ -651,13 +682,21 @@ def load_raw_ohlcv(
     end: str | None,
     provider: ParquetDataProvider | None = None,
 ) -> dict[str, pd.DataFrame]:
-    """读取多品种原始 K 线（每个 symbol 读盘一次，供多因子复用）。"""
+    """读取多品种原始 K 线（每个标的读盘一次，供多因子复用）。
+
+    ``symbols`` 每项可以是完整 ``SYMBOL.VENUE``（推荐）或历史 raw compact 代码；
+    完整 ID 的 spot/future 由自身决定，此时请求的 ``candle_type`` 只对 raw 项生效。
+    """
     provider = provider or ParquetDataProvider()
     raw_map: dict[str, pd.DataFrame] = {}
-    for symbol in symbols:
-        raw = provider.get_kline_data(symbol, interval, candle_type, start, end, columns=_KLINE_COLUMNS)
+    for entry in symbols:
+        key, raw_symbol, target_candle_type, venue = _kline_target(entry, candle_type)
+        extra = {"venue": venue} if venue else {}
+        raw = provider.get_kline_data(
+            raw_symbol, interval, target_candle_type, start, end, columns=_KLINE_COLUMNS, **extra
+        )
         if not raw.empty:
-            raw_map[symbol] = raw
+            raw_map[key] = raw
     if not raw_map:
         raise FactorExpressionError("所选品种在该周期/时间范围内无可用数据")
     return raw_map
