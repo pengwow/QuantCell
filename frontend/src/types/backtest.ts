@@ -69,19 +69,20 @@ export interface BacktestMetric {
   value: number | string;
 }
 
-export interface CnACorporateActionMetadata {
+export interface MarketCorporateActionMetadata {
   status: 'none_detected' | string;
   source: string;
   coverage_start?: string | null;
   coverage_end?: string | null;
 }
 
-export interface CnAMetadata {
+// 股票市场元数据（cn_a / us 共用）：venue/currency 放宽为 string，market 判别渲染分支
+export interface MarketMetadata {
   instrument_id: InstrumentId;
-  venue: 'XSHG' | 'XSHE';
+  venue: string;                 // XSHG/XSHE/XNYS/XNAS
   raw_symbol: string;
-  currency: 'CNY';
-  market: 'cn_a';
+  currency: string;              // CNY/USD
+  market: 'cn_a' | 'us';
   instrument_class: 'equity';
   spec_version: string;
   multiplier: string;
@@ -89,24 +90,29 @@ export interface CnAMetadata {
   price_tick: string;
   t_plus_one: boolean;
   source: string;
-  adjust: 'raw' | string;
+  adjust: 'raw' | 'qfq' | string;
   interval: '1d' | string;
   row_count: number;
   start_date: string;
   end_date: string;
   provider_version?: string | null;
-  corporate_actions: CnACorporateActionMetadata;
+  corporate_actions?: MarketCorporateActionMetadata;  // cn_a 有；us qfq 无
   limitations: string[];
 }
 
-export interface CnAFeeModel {
-  currency: 'CNY';
+// 股票市场费用模型：cn_a 印花税/过户费与 us 监管费按 market 各自可选
+export interface MarketFeeModel {
+  currency: string;
   commission_rate: number;
   commission_sides: 'buy_and_sell';
-  stamp_duty_rate: number;
-  stamp_duty_sides: 'sell_only';
-  transfer_fee_rate: number;
-  transfer_fee_sides: 'buy_and_sell';
+  // cn_a
+  stamp_duty_rate?: number;
+  stamp_duty_sides?: 'sell_only';
+  transfer_fee_rate?: number;
+  transfer_fee_sides?: 'buy_and_sell';
+  // us
+  regulatory_fee_rate?: number;
+  regulatory_fee_sides?: 'sell_only';
   scope: string;
 }
 
@@ -115,6 +121,8 @@ export type InstrumentClass = 'spot' | 'swap' | 'equity' | 'futures';
 
 export interface InstrumentClassCapability {
   key: InstrumentClass;
+  market?: string;        // cn_a/us（stock 双 entry 判别）
+  venues?: string[];      // 该 entry 适用 venue
   intervals: string[];
   capital_modes: Array<'per_symbol' | 'shared'>;
   currency: string;
@@ -150,6 +158,7 @@ export interface BacktestConfig {
   commission_rate?: number | null;
   stamp_duty_rate?: number;
   transfer_fee_rate?: number;
+  regulatory_fee_rate?: number;   // us 监管费（仅卖出）
   capital_mode?: 'per_symbol' | 'shared';   // 资金使用方式：各品种独立资金池 / 组合共享资金池
   // 后端按 asset_class/venue/instrument_ids 推导后回写的只读字段（旧请求不接受）
   instrument_class?: InstrumentClass;
@@ -270,9 +279,9 @@ export interface BacktestDetailData {
   unclosed_fills?: BacktestFill[];
   status: string;
   created_at: string;
-  /** 单品种为对象，组合视图为 {instrument_id: CnAMetadata}；旧结果缺省 */
-  cn_a_metadata?: CnAMetadata | Record<string, CnAMetadata> | null;
-  fee_model?: CnAFeeModel | null;
+  /** 单品种为对象，组合视图为 {instrument_id: MarketMetadata}；旧结果缺省 */
+  market_metadata?: MarketMetadata | Record<string, MarketMetadata> | null;
+  fee_model?: MarketFeeModel | null;
   currency?: 'CNY' | string | null;
 }
 

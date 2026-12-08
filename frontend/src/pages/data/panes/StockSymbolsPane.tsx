@@ -334,6 +334,8 @@ export default function StockSymbolsPane() {
                 { value: 'XSHG', label: t('dm_venue_xshg') },
                 { value: 'XSHE', label: t('dm_venue_xshe') },
                 { value: 'BJSE', label: t('dm_venue_bjse') },
+                { value: 'XNYS', label: t('dm_venue_xnys') },
+                { value: 'XNAS', label: t('dm_venue_xnas') },
               ]}
             />
             {filtersActive && (

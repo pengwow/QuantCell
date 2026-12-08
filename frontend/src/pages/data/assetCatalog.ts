@@ -171,12 +171,13 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     archiveColumnsKey: 'dm_archive_cols_stock',
     archivePath: 'stock/{venue}/klines/1d/{code}.parquet',
     metaKey: 'dm_asset_stock_trading',
-    venues: ['XSHG', 'XSHE', 'BJSE'],
+    venues: ['XSHG', 'XSHE', 'BJSE', 'XNYS', 'XNAS'],
     markets: [
       { id: 'main', labelKey: 'dm_board_main' },
       { id: 'gem', labelKey: 'dm_board_gem' },
       { id: 'star', labelKey: 'dm_board_star' },
       { id: 'bse', labelKey: 'dm_board_bse' },
+      { id: 'us', labelKey: 'dm_market_us' },
     ],
     kinds: STOCK_KINDS,
     rules: [

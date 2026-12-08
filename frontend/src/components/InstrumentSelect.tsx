@@ -10,7 +10,7 @@ import { message, Select, Spin } from 'antd';
 import type { SelectProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { AssetClass, InstrumentClass } from '@/market/types';
-import { buildInstrumentIdForMarket, InstrumentIdError } from '@/utils/instrumentId';
+import { buildInstrumentIdForMarket, InstrumentIdError, isInstrumentId } from '@/utils/instrumentId';
 import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
 import type { QcSymbolOption } from '@/utils/symbolOptions';
 import { useSymbolSource } from './useSymbolSource';
@@ -20,7 +20,8 @@ export interface InstrumentSelectProps extends Omit<SelectProps, 'options' | 'mo
   assetClass: AssetClass;
   venue?: string;
   instrumentClass?: InstrumentClass;
-  mode?: 'multiple';
+  /** tags = 允许自由输入 raw symbol（美股 ticker 无目录清单时），输入经 mapRaw 构造完整 ID */
+  mode?: 'multiple' | 'tags';
   /** 外部数据源（页面已取到标的列表时传，省一次请求） */
   source?: SymbolSource;
   /** getCollectionSymbols 查询参数；缺省 = 全部有效交易所标的 */
@@ -91,10 +92,11 @@ export default function InstrumentSelect({
 
   const handleChange: SelectProps['onChange'] = (value, option) => {
     try {
-      if (mode === 'multiple' && Array.isArray(value)) {
-        const expanded = expandPoolSelection(value as string[], loaded?.dataPools, mapRaw).filter(
-          (item) => !item.startsWith('pool_'),
-        );
+      if (Array.isArray(value)) {
+        const expanded = expandPoolSelection(value as string[], loaded?.dataPools, mapRaw)
+          .filter((item) => !item.startsWith('pool_'))
+          // tags 自由输入的是 raw symbol（非完整 ID），按当前市场三元组构造；已是完整 ID 的原样保留
+          .map((item) => (isInstrumentId(item) ? item : mapRaw(item)));
         onChange?.(expanded as never, option);
         return;
       }

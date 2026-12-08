@@ -188,6 +188,13 @@ class BacktestConfig(BaseSchema):
         description="A 股过户费率（买卖双向；由调用方按历史区间显式配置）",
         json_schema_extra={"example": 0.00001},
     )
+    regulatory_fee_rate: float = Field(
+        default=0.0,
+        ge=0,
+        le=1,
+        description="美股监管费率（仅卖出收取，SEC/TAF 等；由调用方按历史区间显式配置，不硬编码）",
+        json_schema_extra={"example": 0.00002},
+    )
     margin_specs: list[InstrumentMarginSpec] = Field(
         default_factory=list,
         description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在加密永续下允许非空）",

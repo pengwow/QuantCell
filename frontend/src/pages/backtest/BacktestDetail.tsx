@@ -32,7 +32,7 @@ import DecisionDetailDrawer, { fmtDecisionTs, humanizeFallbackReason } from './D
 import type { MetricColor } from './metricCards';
 import { formatMetricValue, visibleMetricCards } from './metricCards';
 import TradeTable, { type Trade } from '../../components/TradeTable';
-import CnAResultPanel from './CnAResultPanel';
+import EquityResultPanel from './EquityResultPanel';
 import {
   buildLeverageMap,
   type BacktestFill,
@@ -212,8 +212,8 @@ interface BacktestResponse {
   insurance_fund_loss?: number;
   // cascade 策略决策记录（回测结束后从录制 JSONL 采集；非 cascade 策略无此字段）
   decisions?: CascadeDecisionRecord[];
-  cn_a_metadata?: import('@/types/backtest').CnAMetadata | Record<string, import('@/types/backtest').CnAMetadata> | null;
-  fee_model?: import('@/types/backtest').CnAFeeModel | null;
+  market_metadata?: import('@/types/backtest').MarketMetadata | Record<string, import('@/types/backtest').MarketMetadata> | null;
+  fee_model?: import('@/types/backtest').MarketFeeModel | null;
   currency?: string | null;
   status: string;
   created_at: string;
@@ -778,8 +778,8 @@ const BacktestDetail = () => {
           </Flex>
         </Card>
 
-        {backtestData.cn_a_metadata && (
-          <CnAResultPanel metadata={backtestData.cn_a_metadata} feeModel={backtestData.fee_model} />
+        {backtestData.market_metadata && (
+          <EquityResultPanel metadata={backtestData.market_metadata} feeModel={backtestData.fee_model} />
         )}
 
         {/* 绩效分析图表 */}

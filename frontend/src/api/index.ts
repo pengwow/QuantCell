@@ -791,6 +791,22 @@ export const backtestApi = {
     currency: string;
   }> => apiRequest.post('/market/cn-a/daily-klines/download', params),
 
+  /** 美股日线独立下载入口（完整 ID + YYYY-MM-DD，sina qfq），不复用 A 股/加密采集通道。 */
+  downloadUsDaily: (params: {
+    instrument_id: string;
+    start_date: string;
+    end_date: string;
+  }): Promise<{
+    instrument_id: string;
+    venue: string;
+    raw_symbol: string;
+    rows_fetched: number;
+    rows_added: number;
+    source: string;
+    adjust: string;
+    currency: string;
+  }> => apiRequest.post('/market/us/daily-klines/download', params),
+
   runBacktest: <T>(data: T, signal?: AbortSignal): Promise<{
     status: string;
     message?: string;
