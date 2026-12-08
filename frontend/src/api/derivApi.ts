@@ -6,7 +6,7 @@
  *   3. GET    /api/v1/data/deriv/meta/{kind}/{market}/{symbol}
  *   4. DELETE /api/v1/data/deriv/data
  *
- * 下载入口走统一的 downloadCryptoData（data_type=fundingRate|openInterest）。
+ * 下载入口走统一的 dataApi.downloadData（data_type=fundingRate|openInterest）。
  */
 import { apiRequest } from './index';
 import type {

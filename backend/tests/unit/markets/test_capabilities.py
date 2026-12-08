@@ -30,6 +30,7 @@ def test_ready_combo_counts():
         ("research", 4),
         ("ensemble", 4),
         ("collection", 6),
+        ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
         assert len(ready) == expected, feature
@@ -52,6 +53,18 @@ def test_backtest_ready_metadata():
     stock = entries[("stock", "XSHG", "equity")]
     assert stock["capital_modes"] == ["per_symbol"]
     assert stock["intervals"] == ["1d"]
+
+
+def test_intervals_exposed_for_non_backtest_features():
+    # intervals 是合约类别属性，因子/提醒等也要按三元组取周期；capital_modes 仍只属回测
+    research = {
+        (item["asset_class"], item["venue"], item["instrument_class"]): item
+        for item in get_feature_markets("research")
+    }
+    okx_swap = research[("crypto", "OKX", "swap")]
+    assert "1h" in okx_swap["intervals"]
+    assert "capital_modes" not in okx_swap
+    assert "intervals" in next(iter(get_feature_markets("alert")))
 
 
 def test_worker_only_binance_swap_is_ready():
@@ -79,6 +92,7 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("worker", "crypto", "binance", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
     ensure_supported("collection", "stock", "XSHG", "equity")
+    ensure_supported("alert", "crypto", "okx", "swap")
 
 
 @pytest.mark.parametrize(
@@ -91,6 +105,8 @@ def test_ensure_supported_accepts_ready():
         ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
         ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
         ("collection", "futures", "CFFEX", "futures", "futures_collection_not_ready"),
+        ("alert", "stock", "XSHG", "equity", "alert_asset_class_not_supported"),
+        ("alert", "futures", "CFFEX", "futures", "alert_asset_class_not_supported"),
     ],
 )
 def test_ensure_supported_rejects_disabled(feature, asset_class, venue, instrument_class, code):

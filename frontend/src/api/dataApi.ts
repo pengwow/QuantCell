@@ -318,18 +318,6 @@ export const dataApi = {
   },
 
   /**
-   * @deprecated 走旧端点 /data/download/crypto 的存量调用方；新代码用 downloadData
-   * （它带 asset_class，股票/期货接入后同一入口不用改调用形状）。
-   */
-  downloadCryptoData: (data: Record<string, unknown>): Promise<{
-    task_id?: string;
-    status?: string;
-    message?: string;
-  }> => {
-    return apiRequest.post('/data/download/crypto', data);
-  },
-
-  /**
    * 获取数据服务状态
    * @returns 服务状态
    */

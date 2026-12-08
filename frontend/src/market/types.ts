@@ -1,6 +1,12 @@
 export type AssetClass = 'crypto' | 'stock' | 'futures';
 export type InstrumentClass = 'spot' | 'swap' | 'equity' | 'futures';
-export type MarketFeature = 'backtest' | 'worker' | 'research' | 'ensemble' | 'collection';
+export type MarketFeature =
+  | 'backtest'
+  | 'worker'
+  | 'research'
+  | 'ensemble'
+  | 'collection'
+  | 'alert';
 export type MarketStatus = 'ready' | 'disabled';
 
 export interface VenueOption {

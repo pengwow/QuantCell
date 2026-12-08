@@ -19,9 +19,9 @@ from .catalog import (
     instrument_class_spec,
 )
 
-Feature = Literal["backtest", "worker", "research", "ensemble", "collection"]
+Feature = Literal["backtest", "worker", "research", "ensemble", "collection", "alert"]
 
-FEATURES: tuple[Feature, ...] = ("backtest", "worker", "research", "ensemble", "collection")
+FEATURES: tuple[Feature, ...] = ("backtest", "worker", "research", "ensemble", "collection", "alert")
 
 FEATURE_LABELS: dict[Feature, str] = {
     "backtest": "回测",
@@ -29,6 +29,7 @@ FEATURE_LABELS: dict[Feature, str] = {
     "research": "研究",
     "ensemble": "Ensemble 回测",
     "collection": "数据采集",
+    "alert": "指标提醒",
 }
 
 # 显式 ready 的三元组；其余组合由 _build_matrix 统一置为 disabled。
@@ -48,6 +49,9 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
         *(("stock", venue, "equity") for venue in ("XSHG", "XSHE")),
     },
+    "alert": {
+        *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
+    },
 }
 
 
@@ -60,18 +64,23 @@ def _default_reason(feature: Feature, asset_class: str) -> str:
         return "research_asset_class_not_ready"
     if feature == "ensemble":
         return "ensemble_asset_class_not_ready"
+    if feature == "alert":
+        return "alert_asset_class_not_supported" if asset_class != "crypto" else "alert_market_not_ready"
     return "futures_collection_not_ready"
 
 
 def _feature_fields(feature: Feature, asset_class: str, instrument_class: str) -> dict[str, Any]:
-    if feature != "backtest":
-        return {}
-    spec = asset_class_spec(asset_class)
+    """ready 组合的可用能力明细。
+
+    ``intervals`` 是合约类别的固有属性（任何需要选周期的功能都用得到），
+    所以对所有 feature 暴露；``capital_modes`` 只有回测有意义。
+    """
     item = instrument_class_spec(asset_class, instrument_class)
-    return {
-        "intervals": list(item.intervals),
-        "capital_modes": ["per_symbol", "shared"] if spec.key == "crypto" else ["per_symbol"],
-    }
+    fields: dict[str, Any] = {"intervals": list(item.intervals)}
+    if feature == "backtest":
+        spec = asset_class_spec(asset_class)
+        fields["capital_modes"] = ["per_symbol", "shared"] if spec.key == "crypto" else ["per_symbol"]
+    return fields
 
 
 def _build_matrix() -> dict[Feature, dict[tuple[str, str, str], dict[str, Any]]]:

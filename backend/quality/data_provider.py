@@ -21,16 +21,18 @@ class DataProvider(ABC):
         start: str | None = None,
         end: str | None = None,
         columns: list[str] | None = None,
+        venue: str | None = None,
     ) -> pd.DataFrame:
         """获取K线数据
 
         Args:
-            symbol: 交易对（如 BTCUSDT）
+            symbol: raw symbol（如 BTCUSDT）；给 venue 时才唯一定位到某交易所
             interval: K线周期（如 15m, 1h, 4h）
             candle_type: 市场类型 ("spot" 或 "future")
             start: 开始时间（ISO格式字符串，如 "2024-01-01T00:00:00Z"）
             end: 结束时间
             columns: 可选，只读取指定列（pyarrow 投影）；None 表示全量
+            venue: 可选，显式交易所目录；None 表示跨 Venue 查找（多命中即报歧义）
 
         Returns:
             K线数据 DataFrame，包含 open, high, low, close, volume 等列

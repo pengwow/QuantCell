@@ -81,10 +81,14 @@ def extract_plot_values(exec_result: dict[str, Any], plot_name: str) -> list[flo
 
 
 def fetch_kline_bars(rule: dict[str, Any]) -> list[dict[str, Any]]:
-    """拉取评估所需的最新 K 线：ccxt 直连，不落 SQLite（行情存储只有 parquet）。"""
+    """拉取评估所需的最新 K 线：ccxt 直连，不落 SQLite（行情存储只有 parquet）。
+
+    新规则按 ``instrument_id`` 选 Venue/类别；旧规则（NULL）沿用 raw + Binance 现货。
+    """
     from collector.services.live_klines import fetch_live_klines
 
-    bars = fetch_live_klines(rule["symbol"], rule["interval"], limit=DEFAULT_EVAL_BARS)
+    target = rule.get("instrument_id") or rule["symbol"]
+    bars = fetch_live_klines(target, rule["interval"], limit=DEFAULT_EVAL_BARS)
     bars.sort(key=lambda b: b.get("timestamp") or 0)
     return bars
 
@@ -99,8 +103,10 @@ async def execute_indicator(
 def build_alert_texts(rule: dict[str, Any], evaluation: dict[str, Any]) -> tuple[str, str]:
     """组装通知标题与正文。"""
     title = f"指标信号提醒: {rule.get('name') or rule['plot_name'] or '指标'}"
+    # 通知正文用完整身份；旧规则没有 ID 时回退 raw（stage 3 迁移前的存量）
+    display = rule.get("instrument_id") or rule["symbol"]
     detail = (
-        f"{rule['symbol']} {rule['interval']} | {rule['plot_name'] or '默认plot'} "
+        f"{display} {rule['interval']} | {rule['plot_name'] or '默认plot'} "
         f"{OP_DESC.get(rule['op'], rule['op'])} {rule['threshold']}"
     )
     value = evaluation.get("value")
@@ -119,6 +125,7 @@ def _rule_snapshot(row: IndicatorAlertRule) -> dict[str, Any]:
         "indicator_id": row.indicator_id,
         "builtin_id": row.builtin_id,
         "name": row.name or "",
+        "instrument_id": row.instrument_id,
         "symbol": row.symbol,
         "interval": row.interval,
         "market_type": row.market_type,

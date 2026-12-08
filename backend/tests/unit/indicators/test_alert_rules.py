@@ -48,6 +48,33 @@ def alert_db(alert_db_engine, monkeypatch):
 
     monkeypatch.setattr(db_module, "SessionLocal", factory)
     monkeypatch.setattr(db_module, "engine", object(), raising=False)
+    # 路由要求标的在目录里且 active：种一条现货、一条永续
+    from collector.db.models import CryptoInstrument
+
+    with factory() as db:
+        db.add_all(
+            [
+                CryptoInstrument(
+                    instrument_id="BTCUSDT.BINANCE",
+                    asset_class="crypto",
+                    instrument_class="spot",
+                    venue="BINANCE",
+                    raw_symbol="BTCUSDT",
+                    name="BTC/USDT",
+                    status="active",
+                ),
+                CryptoInstrument(
+                    instrument_id="BTCUSDT-PERP.OKX",
+                    asset_class="crypto",
+                    instrument_class="swap",
+                    venue="OKX",
+                    raw_symbol="BTC-USDT-SWAP",
+                    name="BTC/USDT 永续",
+                    status="active",
+                ),
+            ]
+        )
+        db.commit()
     return factory
 
 
@@ -219,7 +246,7 @@ class TestAlertRoutes:
         return {
             "indicator_id": indicator_id,
             "name": "MA 越界提醒",
-            "symbol": "btcusdt",
+            "instrument_id": "BTCUSDT.BINANCE",
             "interval": "1h",
             "op": "gt",
             "threshold": 100.0,
@@ -232,7 +259,10 @@ class TestAlertRoutes:
         assert resp.status_code == 200
         rule = resp.json()["data"]
         assert rule["id"] > 0
-        assert rule["symbol"] == "BTCUSDT"  # 统一大写存储
+        # symbol 是派生字段（compact raw），身份仍是 instrument_id
+        assert rule["instrument_id"] == "BTCUSDT.BINANCE"
+        assert rule["symbol"] == "BTCUSDT"
+        assert rule["crypto_type"] == "spot"
 
         # 列表按 indicator_id 过滤
         listed = alert_client.get("/api/v1/indicators/alerts", params={"indicator_id": ind_id}).json()["data"]
@@ -256,8 +286,12 @@ class TestAlertRoutes:
         assert alert_client.post("/api/v1/indicators/alerts", json=bad_op).status_code == 422
         bad_ch = self._payload(ind_id) | {"channels": ["sms"]}
         assert alert_client.post("/api/v1/indicators/alerts", json=bad_ch).status_code == 400
-        bad_symbol = self._payload(ind_id) | {"symbol": ""}
-        assert alert_client.post("/api/v1/indicators/alerts", json=bad_symbol).status_code == 422
+        # 旧字段（symbol/market_type/crypto_type）不再接受
+        legacy = self._payload(ind_id) | {"symbol": "BTCUSDT"}
+        assert alert_client.post("/api/v1/indicators/alerts", json=legacy).status_code == 422
+        # 目录里没有的标的
+        unknown = self._payload(ind_id) | {"instrument_id": "NOPE.BINANCE"}
+        assert alert_client.post("/api/v1/indicators/alerts", json=unknown).status_code == 400
 
     def test_update_unknown_rule_404(self, alert_client):
         assert alert_client.put("/api/v1/indicators/alerts/999", json={"enabled": False}).status_code == 404
@@ -426,7 +460,7 @@ class TestBuiltinAlertRoutes:
         payload = {
             "builtin_id": "sma",
             "name": "SMA 越界",
-            "symbol": "btcusdt",
+            "instrument_id": "BTCUSDT.BINANCE",
             "interval": "1h",
             "op": "gt",
             "threshold": 100.0,
@@ -452,7 +486,13 @@ class TestBuiltinAlertRoutes:
         # 混一条自定义指标规则，验证两个过滤维度互不串扰
         custom = alert_client.post(
             "/api/v1/indicators/alerts",
-            json={"indicator_id": ind_id, "symbol": "BTCUSDT", "interval": "1h", "op": "gt", "threshold": 1.0},
+            json={
+                "indicator_id": ind_id,
+                "instrument_id": "BTCUSDT.BINANCE",
+                "interval": "1h",
+                "op": "gt",
+                "threshold": 1.0,
+            },
         ).json()["data"]
 
         listed = alert_client.get("/api/v1/indicators/alerts", params={"builtin_id": "sma"}).json()["data"]
@@ -465,7 +505,7 @@ class TestBuiltinAlertRoutes:
             alert_client.post("/api/v1/indicators/alerts", json=self._builtin_payload(indicator_id=ind_id)).status_code
             == 400
         )
-        missing_both = {"indicator_id": 0, "symbol": "BTCUSDT", "interval": "1h"}
+        missing_both = {"indicator_id": 0, "instrument_id": "BTCUSDT.BINANCE", "interval": "1h"}
         assert alert_client.post("/api/v1/indicators/alerts", json=missing_both).status_code == 400
         assert (
             alert_client.post("/api/v1/indicators/alerts", json=self._builtin_payload(builtin_id="nope")).status_code
@@ -487,3 +527,78 @@ class TestBuiltinAlertRoutes:
         missing = self._builtin_payload(builtin_id="nope")
         resp = alert_client.post("/api/v1/indicators/alerts/preview", json={"rule": missing})
         assert resp.status_code == 400
+
+
+class TestAlertIdentity:
+    """阶段 3：规则身份从 raw symbol 迁到 instrument_id。"""
+
+    def test_fetch_kline_bars_prefers_instrument_id(self, monkeypatch):
+        from collector.services import live_klines
+
+        seen = {}
+
+        def _fake_fetch(target, interval, limit=300):
+            seen["target"] = target
+            return []
+
+        monkeypatch.setattr(live_klines, "fetch_live_klines", _fake_fetch)
+        alerts.fetch_kline_bars({"instrument_id": "BTCUSDT-PERP.OKX", "symbol": "BTCUSDT", "interval": "1h"})
+        assert seen["target"] == "BTCUSDT-PERP.OKX"
+
+    def test_fetch_kline_bars_falls_back_to_symbol(self, monkeypatch):
+        from collector.services import live_klines
+
+        seen = {}
+
+        def _fake_fetch(target, interval, limit=300):
+            seen["target"] = target
+            return []
+
+        monkeypatch.setattr(live_klines, "fetch_live_klines", _fake_fetch)
+        alerts.fetch_kline_bars({"instrument_id": None, "symbol": "BTCUSDT", "interval": "1h"})
+        assert seen["target"] == "BTCUSDT"
+
+    def test_alert_text_shows_instrument_id(self):
+        rule = {
+            "instrument_id": "BTCUSDT-PERP.OKX",
+            "symbol": "BTCUSDT",
+            "interval": "1h",
+            "plot_name": "ma",
+            "op": "gt",
+            "threshold": 100.0,
+            "name": "提醒",
+        }
+        _title, message = alerts.build_alert_texts(rule, {"triggered": False, "value": 99.0})
+        assert "BTCUSDT-PERP.OKX" in message
+        assert message.startswith("BTCUSDT-PERP.OKX 1h")
+
+    def test_create_rejects_stock_instrument(self, alert_db, alert_client):
+        ind_id = _seed_indicator(alert_db)
+        payload = {
+            "indicator_id": ind_id,
+            "instrument_id": "600519.XSHG",
+            "interval": "1d",
+            "op": "gt",
+            "threshold": 1.0,
+        }
+        assert alert_client.post("/api/v1/indicators/alerts", json=payload).status_code == 400
+
+    def test_update_instrument_rewrites_derived_fields(self, alert_db, alert_client):
+        ind_id = _seed_indicator(alert_db)
+        created = alert_client.post(
+            "/api/v1/indicators/alerts",
+            json={
+                "indicator_id": ind_id,
+                "instrument_id": "BTCUSDT.BINANCE",
+                "interval": "1h",
+                "op": "gt",
+                "threshold": 1.0,
+            },
+        ).json()["data"]
+        updated = alert_client.put(
+            f"/api/v1/indicators/alerts/{created['id']}",
+            json={"instrument_id": "BTCUSDT-PERP.OKX"},
+        ).json()["data"]
+        assert updated["instrument_id"] == "BTCUSDT-PERP.OKX"
+        assert updated["symbol"] == "BTCUSDT"  # compact raw，派生自 ID
+        assert updated["crypto_type"] == "future"

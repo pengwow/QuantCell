@@ -20,23 +20,31 @@ import {
 } from 'antd';
 import { LineChartOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
-import {
-  factorApi,
-  type FactorAnalyzeParams,
-  type FactorAnalyzeResult,
-  type FactorCatalogItem,
-  type InstrumentInfo,
+import type {
+  FactorAnalyzeParams,
+  FactorAnalyzeResult,
+  FactorCatalogItem,
 } from '@/api/factor';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import { getMarketEntry } from '@/market/selection';
+import { useMarketCatalog } from '@/market/useMarketCatalog';
+import type { AssetClass, InstrumentClass } from '@/market/types';
 import { useFactorJob } from '@/hooks/useFactorJob';
 import FactorResultView from './FactorResultView';
 import { parseMissingDataMsg, useFactorDataGuard } from './useFactorDataGuard';
 import { QcEmpty } from '@/components/ui/DataTable';
+import { SYSTEM_CONFIG } from '@/pages/data/dataConfig';
 
 const { RangePicker } = DatePicker;
 
 interface FormValues {
   factor_name: string;
+  /** 完整 instrument_id 列表（SYMBOL.VENUE） */
   instruments: string[];
+  asset_class?: AssetClass;
+  venue?: string;
+  instrument_class?: InstrumentClass;
   interval: string;
   range?: [Dayjs, Dayjs] | null;
   method: 'spearman' | 'pearson';
@@ -82,12 +90,26 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
   const { t } = useTranslation();
   const { message } = AntApp.useApp();
   const [form] = Form.useForm<FormValues>();
-  const [instruments, setInstruments] = useState<InstrumentInfo[]>([]);
   const [result, setResult] = useState<FactorAnalyzeResult | null>(null);
   const [, setLastParams] = useState<FactorAnalyzeParams | null>(null);
   const { run: runJob, status: jobStatus, loading: jobLoading } =
     useFactorJob<FactorAnalyzeResult>();
-  const selected: string[] = Form.useWatch('instruments', form) ?? [];
+  // 市场三元组决定标的候选与 candle_type；改市场即作废旧标的，避免旧身份残留
+  const assetClass = Form.useWatch('asset_class', form) as AssetClass | undefined;
+  const venue = Form.useWatch('venue', form) as string | undefined;
+  const instrumentClass = Form.useWatch('instrument_class', form) as InstrumentClass | undefined;
+  const candleType: 'spot' | 'future' = instrumentClass === 'swap' ? 'future' : 'spot';
+  const { catalog } = useMarketCatalog();
+  // 周期选项取市场目录里该三元组的 intervals（不再按本地逐品种交集猜，缺数据交给守卫）
+  const intervalOptions = useMemo(() => {
+    const entry = getMarketEntry(catalog ?? undefined, 'research', {
+      assetClass,
+      venue,
+      instrumentClass,
+    });
+    const intervals = entry?.intervals?.length ? entry.intervals : ['1h'];
+    return intervals.map((v) => ({ value: v, label: v }));
+  }, [catalog, assetClass, venue, instrumentClass]);
   // 缺数据守卫：下载完成后用保存的参数直接续跑（不重跑预检，避免死循环）
   const pendingParamsRef = useRef<FactorAnalyzeParams | null>(null);
   const doRunRef = useRef<(p: FactorAnalyzeParams) => void>(() => {});
@@ -96,28 +118,13 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
       const p = pendingParamsRef.current;
       if (p) void doRunRef.current(p);
     },
+    market: assetClass && venue ? { assetClass, venue } : undefined,
   });
 
   // 因子由左栏锁定：挂载即写入表单（组件在容器内按 factor.name 加 key，切因子整体重挂载）
   useEffect(() => {
     form.setFieldsValue({ factor_name: factor.name });
   }, [factor.name, form]);
-
-  useEffect(() => {
-    factorApi
-      .instruments('spot')
-      .then((r) => setInstruments(r.symbols))
-      .catch(() => undefined);
-  }, []);
-
-  // 周期下拉取所选品种共有周期的交集；没有共同周期时退回 1h
-  const intervalOptions = useMemo(() => {
-    const picked = instruments.filter((i) => selected.includes(i.symbol));
-    if (!picked.length) return ['1h'].map((v) => ({ value: v, label: v }));
-    const sets = picked.map((i) => new Set(i.intervals));
-    const common = [...sets[0]].filter((x) => sets.every((s) => s.has(x)));
-    return (common.length ? common : ['1h']).map((v) => ({ value: v, label: v }));
-  }, [instruments, selected]);
 
   const doRun = useCallback(
     async (params: FactorAnalyzeParams) => {
@@ -140,6 +147,7 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
                 form.getFieldValue('instruments') ?? [],
                 [form.getFieldValue('interval') ?? miss.interval],
                 form.getFieldValue('range'),
+                candleType,
               );
               return;
             }
@@ -150,7 +158,7 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
         message.error(errMsg(err));
       }
     },
-    [runJob, onAnalyzed, message, form, openFromError],
+    [runJob, onAnalyzed, message, form, openFromError, candleType],
   );
   // 保持 ref 指向最新 doRun（onContinue 由守卫在下载完成后异步触发）
   useEffect(() => {
@@ -169,7 +177,7 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
       factor_name: v.factor_name,
       instruments: v.instruments,
       interval: v.interval,
-      candle_type: 'spot',
+      candle_type: candleType,
       start_time: s ? dayjs(s).format('YYYY-MM-DD') : null,
       end_time: e ? dayjs(e).format('YYYY-MM-DD') : null,
       method: v.method,
@@ -181,10 +189,10 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
     };
     pendingParamsRef.current = params;
     // 缺本地数据先弹窗下载；返回 false 表示已弹窗，下载完成后自动续跑
-    const ok = await ensureData(v.instruments, [v.interval], v.range ?? null);
+    const ok = await ensureData(v.instruments, [v.interval], v.range ?? null, candleType);
     if (!ok) return;
     await doRun(params);
-  }, [form, message, ensureData, doRun]);
+  }, [form, message, ensureData, doRun, candleType]);
 
   return (
     <Space orientation="vertical" size="middle" style={{ display: 'flex' }}>
@@ -195,6 +203,10 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
           layout="inline"
           style={{ rowGap: 16 }}
           initialValues={{
+            // 市场三元组给系统默认交易所 + 现货：与改造前的「Binance 现货」口径一致
+            asset_class: 'crypto',
+            venue: SYSTEM_CONFIG.exchange.toUpperCase(),
+            instrument_class: 'spot',
             method: 'spearman',
             n_groups: 5,
             window: 20,
@@ -203,6 +215,16 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
             costBps: 0,
           }}
         >
+          {/* 市场三元组用 row 排布独占一行；改交易所/类别会作废已选标的 */}
+          <div style={{ flexBasis: '100%', marginBottom: 4 }}>
+            <MarketSelectionFields
+              feature="research"
+              layout="row"
+              onSelectionChange={(_selection, reason) => {
+                if (reason === 'user') form.setFieldValue('instruments', undefined);
+              }}
+            />
+          </div>
           <Form.Item name="factor_name" label={t('factor_wb_form_factor') || '因子'}>
             <Select
               disabled
@@ -215,11 +237,18 @@ const FactorAnalyzePanel: React.FC<Props> = ({ factor, onAnalyzed }) => {
             label={t('factor_wb_form_instruments') || '标的'}
             rules={[{ required: true, message: t('factor_wb_form_instruments_req') || '请选择标的' }]}
           >
-            <Select
+            <InstrumentSelect
               mode="multiple"
+              assetClass={assetClass ?? 'crypto'}
+              venue={venue}
+              instrumentClass={instrumentClass}
               style={{ minWidth: 220 }}
               placeholder={t('factor_wb_form_instruments_ph') || '选择标的'}
-              options={instruments.map((i) => ({ value: i.symbol, label: i.symbol }))}
+              query={
+                venue
+                  ? { exchange: venue, type: instrumentClass === 'swap' ? 'future' : 'spot' }
+                  : undefined
+              }
             />
           </Form.Item>
           <Form.Item name="interval" label={t('factor_wb_form_interval') || '周期'}>
