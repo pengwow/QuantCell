@@ -1242,9 +1242,11 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           setProgressVisible(false);
           // 有缺失品种：弹窗提示，等待用户确认下载
           pendingBacktestDataRef.current = backtestData;
-          // 预检响应仍是 raw symbol；在本次提交的完整 ID 中按反解值精确匹配。
+          // 预检 ID 分支直接回传完整身份；老响应只有 raw 时在本次提交的 ID 中精确反查。
           setPrecheckMissing(precheck.missing.map((item) => ({
-            instrument_id: findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ?? item.symbol,
+            instrument_id: (item.instrument_id ??
+              findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ??
+              item.symbol) as InstrumentId,
             interval: item.interval,
             expected_path: item.expected_path,
           })));

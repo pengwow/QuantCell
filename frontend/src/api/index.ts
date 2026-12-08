@@ -763,8 +763,17 @@ export const backtestApi = {
       end_date: params.end_date,
     }) as Promise<{
       all_available: boolean;
-      /** 数据层返回 raw symbol；调用方必须用本次完整 ID 列表精确反查后再展示/下载。 */
-      missing: Array<{ symbol: string; venue?: string; interval: string; expected_path: string }>;
+      /**
+       * 数据层返回 raw symbol；ID 分支另带 `instrument_id` / `venue`（每个 ID 按自己的
+       * Venue 查盘），调用方优先用它，无需再按 raw 反查。
+       */
+      missing: Array<{
+        symbol: string;
+        instrument_id?: string;
+        venue?: string;
+        interval: string;
+        expected_path: string;
+      }>;
       available: Array<{ symbol: string; interval: string }>;
     }>,
 
