@@ -43,7 +43,7 @@
 | M23 | 系统设置把默认展示类型改为**卡片**后回「模型总表」，点第一张卡；再切回列表点同一模型的表格行 | 卡片与列表是同一块详情面板（`ExpandableCardGrid` + 同一个 `renderExpanded`）：两种视图面板 `innerText`（空白归一后）逐字相同；卡片面板插在**该卡所在视觉行之后**、宽 = 网格宽（跨全宽），同行卡数不变（1440px 视口 lg=6 → 每行 4 张）；被点卡带 `qc-card-selected`；再点同卡收起；卡内删除/操作按钮不触发展开；筛选/翻页/切条数/Esc 收起；初次进入无面板 | L2 |
 | M24 | 训练工作台「新建训练」表单的标的区 | 分两段：上面市场三元组（资产类型 / 交易所 / 合约类型，`MarketSelectionFields feature="research"` 的 row 变体，只加密 × BINANCE/OKX × 现货/永续可选），下面「标的」为统一身份 `InstrumentSelect`（值为完整 `SYMBOL.VENUE`，如 `BTCUSDT-PERP.BINANCE`）；默认 `crypto / BINANCE / 现货 / BTCUSDT.BINANCE`（沿用改造前的 BTCUSDT 默认，用户可改）；改交易所或合约类型会清空已选标的；选中值提交到 `POST /rl/train/async` 的 **`instrument_id`**（Network 请求体核对：**没有** `symbol`/`candle_type`，这两个字段现在会被 `extra=forbid` 打成 422，后端按 ID 派生 raw 与 spot/future） | L2 |
 | M25 | 模型总表选中一行 → 「回测选中模型」弹窗的标的区 | 与训练表单同款：市场三元组 + `InstrumentSelect`（完整 ID，默认 `BTCUSDT.BINANCE`），改市场即清空标的；提交 `POST /api/v1/rl/backtest` 的 `instrument_id`（完整 ID）+ `candle_type`（由合约类别派生：swap→future）；旧 `symbol` 请求 422；任务文件与结果键用完整 ID，行情加载仍走 raw symbol；换模型重开弹窗下拉仍可正常取数（模块级缓存不串模型） | L2 |
-| M26 | 「模型集成」页签新建组合的「标的」 | 原纯文本输入改为同一份标的源下拉（紧凑写法 + 可搜索）；不再允许手输无来源的自由字符串；提交字段仍为 `symbol` 单值 | L2 |
+| M26 | 「模型集成」页签：新建组合 → 选中组合点「回测」 | 新建组合只提交 `model_paths`（`POST /api/v1/ensemble`），**不含标的口径**（该页已无 raw `symbol` 手输入口）；组合回测弹窗走市场三元组（`feature="ensemble"`，加密 × BINANCE/OKX × 现货/永续）+ `InstrumentSelect`，提交 `POST /api/v1/ensemble/{id}/backtest` 的 `instrument_id`（完整 ID）与 `candle_type`（由合约类别派生，swap→future，后端校验与 `-PERP` 一致），改市场即清空已选标的 | L2 |
 | M27 | 点某行「下载」图标钮 | 发出 `GET /api/v1/models/{model_id}/download`，请求头带 `Authorization`（axios 发起，非浏览器直跳），响应 200 + zip blob，浏览器触发保存 `{model_id}.zip`；接口报错时弹 toast「下载失败：…」（不出现 `[object Object]`） | L2 |
 
 ## 历史雷区

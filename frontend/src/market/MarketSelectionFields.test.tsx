@@ -199,7 +199,9 @@ describe('MarketSelectionFields', () => {
     });
 
     await waitFor(() => expect(form().getFieldValue('instrument_class')).toBe('equity'));
-    expect(screen.queryByText('交易品种')).toBeNull();
+    // 断言 DOM 时也要 waitFor：表单 store 是同步写入，React 重渲染是异步的，
+    // 直接读 store 再断言 DOM 会偶发看到上一帧的字段
+    await waitFor(() => expect(screen.queryByText('交易品种')).toBeNull());
   });
 
   it('目录中 disabled 的当前值保留并报错，不静默改写', async () => {
