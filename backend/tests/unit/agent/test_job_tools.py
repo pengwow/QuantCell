@@ -115,12 +115,17 @@ class TestSubmitRlTrain:
             return "rltrain_abc123"
 
         monkeypatch.setattr("services.rl_task_runner.submit_train_task", fake_submit)
-        out = _run(SubmitRlTrainTool().execute(symbol="BTCUSDT", total_timesteps=5000))
+        out = _run(
+            SubmitRlTrainTool().execute(instrument_id="BTCUSDT-PERP.BINANCE", total_timesteps=5000)
+        )
         payload = _payload(out)
         assert payload["job_id"] == "rltrain_abc123"
         assert payload["kind"] == "rl_train"
         config = captured["config"]
+        # 身份进 config，raw symbol / candle_type 由 ID 派生
+        assert config.instrument_id == "BTCUSDT-PERP.BINANCE"
         assert config.symbol == "BTCUSDT"
+        assert config.candle_type == "future"
         assert config.total_timesteps == 5000
         # 默认值与 REST /rl/train/async 的 TrainRequest 口径一致
         assert config.algorithm == "ppo"

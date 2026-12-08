@@ -51,7 +51,7 @@ export default function TrainingWorkbench({ onTrainSuccess }: TrainingWorkbenchP
     try {
       const { task_id } = await rlApi.trainAsync({
         algorithm: values.algorithm,
-        symbol: values.symbol,
+        instrument_id: values.instrument_id,
         interval: values.interval,
         total_timesteps: values.timesteps,
         reward_type: values.reward,

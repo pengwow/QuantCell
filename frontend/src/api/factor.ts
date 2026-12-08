@@ -55,12 +55,6 @@ export type FactorDefinition =
   | CodeFactorDefinition
   | CompositeFactorDefinition;
 
-/** /instruments 返回的品种及其可用周期 */
-export interface InstrumentInfo {
-  symbol: string;
-  intervals: string[];
-}
-
 export interface FactorAnalyzeParams {
   factor_name: string;
   instruments: string[];
@@ -364,8 +358,6 @@ export const factorApi = {
     ),
   getFactorDefinition: (name: string) =>
     apiRequest.get<FactorDefinition>(`/factor/factors/${encodeURIComponent(name)}/definition`),
-  instruments: (candle_type = 'spot') =>
-    apiRequest.get<{ symbols: InstrumentInfo[] }>('/factor/instruments', { candle_type }),
   catalog: () => apiRequest.get<{ factors: FactorCatalogItem[] }>('/factor/catalog'),
   updateLifecycle: (name: string, status: LifecycleStatus) =>
     apiRequest.post(`/factor/catalog/${encodeURIComponent(name)}/lifecycle`, { status }),

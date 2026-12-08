@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from common.schemas import ApiResponse
 from utils.auth import get_current_user
@@ -64,10 +64,17 @@ def handle_rl_exceptions_sync(func):
 
 
 class TrainRequest(BaseModel):
+    """训练请求：只收完整 ``instrument_id``。
+
+    旧 ``symbol`` / ``candle_type`` 一律 422：身份由标的目录反解，两个口径同时
+    出现时（ID 说 OKX、symbol 是 Binance 代码）无法判断谁是对的。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
     algorithm: str = "ppo"
-    symbol: str  # 必填：训练目标交易对
+    instrument_id: str  # 必填：完整标的身份 SYMBOL.VENUE，如 BTCUSDT-PERP.BINANCE
     interval: str = "1h"
-    candle_type: str = "spot"
     start: str | None = None
     end: str | None = None
     total_timesteps: int = 100000
@@ -79,9 +86,10 @@ class TrainRequest(BaseModel):
 
 
 class WalkForwardRequest(BaseModel):
-    symbol: str  # 必填：训练目标交易对
+    model_config = ConfigDict(extra="forbid")
+
+    instrument_id: str  # 必填：完整标的身份 SYMBOL.VENUE
     interval: str = "1h"
-    candle_type: str = "spot"
     start: str | None = None
     end: str | None = None
     algorithm: str = "ppo"
@@ -110,9 +118,9 @@ def _to_train_config(req: TrainRequest):
 
     return RLTrainConfig(
         algorithm=req.algorithm,
-        symbol=req.symbol,
+        # symbol / candle_type 由 RLTrainConfig 按 ID 派生（身份唯一事实源）
+        instrument_id=req.instrument_id,
         interval=req.interval,
-        candle_type=req.candle_type,
         start=req.start,
         end=req.end,
         total_timesteps=req.total_timesteps,
@@ -341,9 +349,8 @@ async def run_walk_forward(req: WalkForwardRequest, current_user: dict = Depends
 
     config = RLTrainConfig(
         algorithm=req.algorithm,
-        symbol=req.symbol,
+        instrument_id=req.instrument_id,
         interval=req.interval,
-        candle_type=req.candle_type,
         start=req.start,
         end=req.end,
         total_timesteps=req.total_timesteps,

@@ -3,12 +3,12 @@ import { getAccessToken } from '../utils/tokenManager';
 import { getApiBaseUrl } from '../utils/portConfig';
 import type { CreateWorkerRequest } from '../types/worker';
 
-// 与后端 api/rl_routes.py 的 TrainRequest 对齐：symbol 必填，其余有默认值
+// 与后端 api/rl_routes.py 的 TrainRequest 对齐：instrument_id 必填（SYMBOL.VENUE），
+// symbol / candle_type 由后端按 ID 派生，前端不得再传（extra=forbid 会 422）
 export interface RLTrainRequest {
   algorithm?: string;
-  symbol: string;
+  instrument_id: string;
   interval?: string;
-  candle_type?: string;
   start?: string | null;
   end?: string | null;
   total_timesteps?: number;
@@ -36,7 +36,7 @@ export interface RLModelInfo {
 // 引擎固定统一内核（与实盘同一条主回路），不再提供 engine / reward_type 选项
 export interface RLBacktestRequest {
   model_id: string;
-  symbol: string;
+  instrument_id: string;
   interval?: string;
   candle_type?: string;
   initial_capital?: number;

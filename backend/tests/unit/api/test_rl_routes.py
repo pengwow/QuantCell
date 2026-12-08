@@ -38,7 +38,7 @@ def test_train_endpoint_success():
         MockSvc.return_value.train.return_value = mock_result
         resp = client.post(
             "/api/v1/rl/train",
-            json={"symbol": "BTCUSDT", "algorithm": "ppo", "total_timesteps": 1000},
+            json={"instrument_id": "BTCUSDT.BINANCE", "algorithm": "ppo", "total_timesteps": 1000},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -48,11 +48,11 @@ def test_train_endpoint_success():
 
 
 def test_train_endpoint_value_error():
-    """传 symbol 但后端抛 ValueError → 400"""
+    """传 instrument_id 但后端抛 ValueError → 400"""
     client = _make_app()
     with patch("services.rl_service.RLService") as MockSvc:
         MockSvc.return_value.train.side_effect = ValueError("bad config")
-        resp = client.post("/api/v1/rl/train", json={"symbol": "BTCUSDT"})
+        resp = client.post("/api/v1/rl/train", json={"instrument_id": "BTCUSDT.BINANCE"})
         assert resp.status_code == 400
         assert "bad config" in resp.json()["detail"]
 
@@ -61,21 +61,47 @@ def test_train_request_walk_forward_default_true():
     """TrainRequest 默认开 WF:显式 false 仍可关,不传则开启(行为变更见 changelog)。"""
     from api.rl_routes import TrainRequest
 
-    assert TrainRequest(symbol="BTCUSDT").walk_forward is True
-    assert TrainRequest(symbol="BTCUSDT", walk_forward=False).walk_forward is False
+    assert TrainRequest(instrument_id="BTCUSDT.BINANCE").walk_forward is True
+    assert TrainRequest(instrument_id="BTCUSDT.BINANCE", walk_forward=False).walk_forward is False
 
 
-def test_train_endpoint_missing_symbol_returns_422():
-    """缺 symbol → Pydantic 必填校验失败 → 422"""
+def test_train_endpoint_missing_instrument_id_returns_422():
+    """缺 instrument_id → Pydantic 必填校验失败 → 422"""
     client = _make_app()
     resp = client.post("/api/v1/rl/train", json={"algorithm": "ppo"})
     assert resp.status_code == 422
     body = resp.json()
-    assert any("symbol" in str(err).lower() for err in body.get("detail", []))
+    assert any("instrument_id" in str(err).lower() for err in body.get("detail", []))
+
+
+def test_train_endpoint_rejects_legacy_symbol_fields():
+    """旧 symbol / candle_type 一律 422：同时收两套口径无法判断谁对。"""
+    client = _make_app()
+    for legacy in ({"symbol": "BTCUSDT"}, {"candle_type": "spot"}):
+        resp = client.post(
+            "/api/v1/rl/train",
+            json={"instrument_id": "BTCUSDT.BINANCE", **legacy},
+        )
+        assert resp.status_code == 422, legacy
+
+
+def test_walk_forward_rejects_legacy_symbol():
+    client = _make_app()
+    resp = client.post("/api/v1/rl/walk-forward", json={"symbol": "BTCUSDT"})
+    assert resp.status_code == 422
+
+
+def test_train_request_forbids_unknown_fields():
+    from pydantic import ValidationError
+
+    from api.rl_routes import TrainRequest
+
+    with pytest.raises(ValidationError):
+        TrainRequest(instrument_id="BTCUSDT.BINANCE", nonsense=1)
 
 
 def test_train_endpoint_defaults():
-    """传 symbol 时其他字段走默认值 → 200"""
+    """传 instrument_id 时其他字段走默认值 → 200"""
     client = _make_app()
     mock_result = MagicMock()
     mock_result.model_id = "m1"
@@ -84,7 +110,7 @@ def test_train_endpoint_defaults():
 
     with patch("services.rl_service.RLService") as MockSvc:
         MockSvc.return_value.train.return_value = mock_result
-        resp = client.post("/api/v1/rl/train", json={"symbol": "BTCUSDT"})
+        resp = client.post("/api/v1/rl/train", json={"instrument_id": "BTCUSDT.BINANCE"})
         assert resp.status_code == 200
 
 
@@ -111,7 +137,7 @@ def test_walk_forward_endpoint():
 
     with patch("services.rl_service.RLService") as MockSvc:
         MockSvc.return_value.train.return_value = mock_result
-        resp = client.post("/api/v1/rl/walk-forward", json={"symbol": "BTCUSDT", "n_splits": 3})
+        resp = client.post("/api/v1/rl/walk-forward", json={"instrument_id": "BTCUSDT.BINANCE", "n_splits": 3})
         assert resp.status_code == 200
         data = resp.json()
         assert data["code"] == 0
