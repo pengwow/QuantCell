@@ -70,14 +70,17 @@ def _default_reason(feature: Feature, asset_class: str) -> str:
 
 
 def _feature_fields(feature: Feature, asset_class: str, instrument_class: str) -> dict[str, Any]:
-    if feature != "backtest":
-        return {}
-    spec = asset_class_spec(asset_class)
+    """ready 组合的可用能力明细。
+
+    ``intervals`` 是合约类别的固有属性（任何需要选周期的功能都用得到），
+    所以对所有 feature 暴露；``capital_modes`` 只有回测有意义。
+    """
     item = instrument_class_spec(asset_class, instrument_class)
-    return {
-        "intervals": list(item.intervals),
-        "capital_modes": ["per_symbol", "shared"] if spec.key == "crypto" else ["per_symbol"],
-    }
+    fields: dict[str, Any] = {"intervals": list(item.intervals)}
+    if feature == "backtest":
+        spec = asset_class_spec(asset_class)
+        fields["capital_modes"] = ["per_symbol", "shared"] if spec.key == "crypto" else ["per_symbol"]
+    return fields
 
 
 def _build_matrix() -> dict[Feature, dict[tuple[str, str, str], dict[str, Any]]]:

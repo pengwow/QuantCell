@@ -55,6 +55,18 @@ def test_backtest_ready_metadata():
     assert stock["intervals"] == ["1d"]
 
 
+def test_intervals_exposed_for_non_backtest_features():
+    # intervals 是合约类别属性，因子/提醒等也要按三元组取周期；capital_modes 仍只属回测
+    research = {
+        (item["asset_class"], item["venue"], item["instrument_class"]): item
+        for item in get_feature_markets("research")
+    }
+    okx_swap = research[("crypto", "OKX", "swap")]
+    assert "1h" in okx_swap["intervals"]
+    assert "capital_modes" not in okx_swap
+    assert "intervals" in next(iter(get_feature_markets("alert")))
+
+
 def test_worker_only_binance_swap_is_ready():
     ready = {
         (item["asset_class"], item["venue"], item["instrument_class"])
