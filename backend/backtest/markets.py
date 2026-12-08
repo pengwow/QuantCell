@@ -1,0 +1,183 @@
+"""回测市场适配层。
+
+市场事实与功能能力矩阵已移到 ``backend/markets/``；本模块只保留回测特有的
+标的级校验（Venue 一致性、股票 main-board spec、pool 展开后的推导），并
+为旧调用方保留 ``get_capabilities`` / ``infer_asset_class`` 兼容入口。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from markets.capabilities import ensure_supported, get_feature_markets
+from markets.catalog import (
+    CRYPTO_VENUES,
+    FUTURES_VENUES,
+    STOCK_VENUES,
+    AssetClass,
+    InstrumentClass,
+    MarketSelectionError,
+    asset_class_spec,
+    get_asset_catalog,
+    infer_asset_class,
+)
+
+__all__ = [
+    "CRYPTO_VENUES",
+    "FUTURES_VENUES",
+    "STOCK_VENUES",
+    "AssetClass",
+    "InstrumentClass",
+    "MarketSelectionError",
+    "ResolvedSelection",
+    "get_capabilities",
+    "infer_asset_class",
+    "resolve_selection",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedSelection:
+    asset_class: AssetClass
+    venue: str
+    instrument_class: InstrumentClass
+    instrument_ids: tuple[str, ...]
+    currency: str
+    settle: str | None = None
+    market: str | None = None
+
+
+def _is_crypto_swap(instrument_id: str) -> bool:
+    return instrument_id.upper().rsplit(".", 1)[0].endswith("-PERP")
+
+
+def get_capabilities() -> dict[str, Any]:
+    """回测专用旧描述符；由共享目录 + backtest 能力矩阵重建。"""
+    markets = {(item["asset_class"], item["instrument_class"]): item for item in get_feature_markets("backtest")}
+    asset_classes: list[dict[str, Any]] = []
+    for catalog_asset in get_asset_catalog():
+        asset_key = catalog_asset["key"]
+        ready = any(item["asset_class"] == asset_key and item["status"] == "ready" for item in markets.values())
+        disabled_reason = None
+        if not ready:
+            disabled_reason = next(
+                (
+                    item["disabled_reason"]
+                    for item in markets.values()
+                    if item["asset_class"] == asset_key and item.get("disabled_reason")
+                ),
+                None,
+            )
+        instrument_classes: list[dict[str, Any]] = []
+        for item in catalog_asset["instrument_classes"]:
+            market = markets.get((asset_key, item["key"]))
+            payload: dict[str, Any] = {
+                "key": item["key"],
+                "intervals": list(market.get("intervals", item["intervals"])) if market else list(item["intervals"]),
+                "capital_modes": list(market.get("capital_modes", ["per_symbol"])) if market else ["per_symbol"],
+                "currency": item["currency"],
+                "supports_margin": item["supports_margin"],
+            }
+            if item.get("settle"):
+                payload["settle"] = item["settle"]
+            if item.get("requires_active_spec"):
+                payload["requires_active_spec"] = True
+            if item.get("requires_daily_settlement"):
+                payload["requires_daily_settlement"] = True
+            instrument_classes.append(payload)
+        entry: dict[str, Any] = {
+            "key": asset_key,
+            "label": catalog_asset["label"],
+            "status": "ready" if ready else "disabled",
+            "venues": [venue["key"] for venue in catalog_asset["venues"]],
+            "instrument_classes": instrument_classes,
+        }
+        if disabled_reason:
+            entry["disabled_reason"] = disabled_reason
+        asset_classes.append(entry)
+    return {"asset_classes": asset_classes}
+
+
+def resolve_selection(
+    asset_class: str,
+    venue: str,
+    instrument_ids: list[str] | tuple[str, ...],
+) -> ResolvedSelection:
+    """校验并推导资产类别/合约类别/币种；不查行情是否存在。
+
+    - 共享矩阵负责“这个功能能不能用这个市场”；
+    - 本函数负责同一批标的必须同 Venue、同合约类别；
+    - 股票 main-board / 代码段由 ``cn_a_share_spec`` 统一校验。
+    """
+    from instrument_ids import InstrumentId
+
+    asset = str(asset_class or "").strip().lower()
+    spec = asset_class_spec(asset)
+    normalized_venue = str(venue or "").strip().upper()
+    if not normalized_venue:
+        raise MarketSelectionError("unknown_venue", "venue 不能为空")
+    venues = {item.key for item in spec.venues}
+    # stock 的未知证券 venue 由 profile 注册表判定（为后续市场接入留扩展点）；
+    # crypto/futures 以及明确属于其他资产类别的 venue 保留固定白名单与原文案。
+    known_other_venue = asset == "stock" and normalized_venue in (set(CRYPTO_VENUES) | set(FUTURES_VENUES))
+    if normalized_venue not in venues and (asset != "stock" or known_other_venue):
+        raise MarketSelectionError(
+            "unknown_venue",
+            f"{asset} 不支持 venue={normalized_venue}，可选 {', '.join(sorted(venues))}",
+        )
+    if not instrument_ids:
+        raise MarketSelectionError("instrument_ids_required", "instrument_ids 不能为空")
+
+    parsed = [InstrumentId(value) for value in instrument_ids]
+    wrong_venue = [str(item) for item in parsed if item.venue != normalized_venue]
+    if wrong_venue:
+        raise MarketSelectionError(
+            "venue_mismatch",
+            f"标的 {wrong_venue} 的 venue 与请求 venue={normalized_venue} 不一致",
+        )
+
+    if asset == "futures":
+        ensure_supported("backtest", "futures", normalized_venue, "futures")
+        raise AssertionError("unreachable: futures backtest must stay disabled")
+
+    if asset == "crypto":
+        classes = {"swap" if _is_crypto_swap(str(item)) else "spot" for item in parsed}
+        if len(classes) != 1:
+            raise MarketSelectionError(
+                "mixed_instrument_class",
+                "同一批加密标的不允许混合现货与永续，请分两次回测",
+            )
+        instrument_class = classes.pop()
+        ensure_supported("backtest", "crypto", normalized_venue, instrument_class)
+        return ResolvedSelection(
+            asset_class="crypto",
+            venue=normalized_venue,
+            instrument_class=instrument_class,  # type: ignore[arg-type]
+            instrument_ids=tuple(str(item) for item in parsed),
+            currency="USDT",
+            settle="usd_margin" if instrument_class == "swap" else None,
+        )
+
+    # stock：venue → profile（cn_a / 未来 us）；注册用函数内 import 避免冷启动重依赖。
+    from market.base import profile_for_venue
+    from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+
+    try:
+        profile = profile_for_venue(normalized_venue)
+    except ValueError as exc:
+        raise MarketSelectionError("unknown_venue", str(exc)) from exc
+    ensure_supported("backtest", "stock", normalized_venue, "equity")
+    for item in parsed:
+        try:
+            profile.parse(str(item))
+        except ValueError as exc:
+            raise MarketSelectionError("invalid_stock_spec", str(exc)) from exc
+    return ResolvedSelection(
+        asset_class="stock",
+        venue=normalized_venue,
+        instrument_class="equity",
+        instrument_ids=tuple(str(item) for item in parsed),
+        currency=profile.currency,
+        market=profile.market,
+    )

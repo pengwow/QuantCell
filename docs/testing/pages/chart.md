@@ -25,11 +25,14 @@
 | C9 | 在设置里打开订单簿面板 | 右栏出现订单簿/成交流水；买卖价色 = `--qc-success`/`--qc-error` 实测 rgb（亮 `rgb(26,127,55)`/`rgb(209,36,47)`，暗色为对应 token 换挡值），不再出现硬编码灰 `#6a737d` 计量列。依赖 `depth`/`trades` 推送，未连通时面板为空态 —— 属外部依赖，不判失败 | 按需（交易所实时探测） |
 | C10 | 观察图卡正下方 OHLC 联动条 | 出现一行「时间 UTC · O H L C · 涨跌% · 量」，默认显示末根 bar；十字光标移入图区并移动时数值随 hover bar 变化，移出图区恢复末根；无数据时整条不渲染（不留空壳）。O/H/L/C 为 mono 右对齐；涨/跌/平分别按 `--qc-success` / `--qc-error` / 不染色；量按 compact 记法（如 `1.2K`）。宽度 <1280 隐藏「量」段，<768 只留「时间 · C · 涨跌」 | L2 |
 | C11 | 观察图卡顶栏常驻 MA 图例 | 工具图标右侧出现图例 chips（每枚 10×2 线色块 + 线名），颜色与图内实际线色一致；默认只开 VOL 副图时整区不渲染；`/data-management/market-replay` 回放页默认无叠加均线，同样不出现该图例 | L2 |
-| C12 | 工具栏「信号提醒」弹窗里的「交易对」下拉 | 与全站同一份标的源下拉（紧凑写法 `BTCUSDT`，可搜索）；不再单独请求 `GET /api/v1/data/products` 拼选项；默认值仍取图表当前品种 | L2 |
+| C12 | 工具栏「信号提醒」→「新建提醒」弹窗的标的区 | 不再是裸 symbol 输入框，改为两段：上面市场三元组（资产类型 / 交易所 / 合约类型，走 `MarketSelectionFields feature="alert"`；只有加密 × BINANCE/OKX × 现货/永续可选，股票/期货置灰并给出 `market_reason_alert_asset_class_not_supported` 文案），下面「标的」为统一身份下拉 `InstrumentSelect`（紧凑 raw 显示为 `BTCUSDT.BINANCE`，可搜索）；默认值取图表当前品种 + 系统交易所 + 现货（图表 `BTC/USDT` → `BTCUSDT.BINANCE`）；改交易所或合约类型会**清空已选标的**（防旧身份残留）；`GET /api/v1/data/products` 不再被调用 | L2 |
+| C12a | 在弹窗里选 `OKX` + `永续` + 标的 `BTCUSDT-PERP.OKX` 后点保存 | 保存后列表「标的」列显示 `BTCUSDT-PERP.OKX · <周期>` 且**无**「待迁移」标；请求体只有 `instrument_id`（`POST /api/v1/indicators/alerts`，body 里出现 `symbol`/`market_type`/`crypto_type` 会被 422 拒绝）；点「测试发送」时后端按 OKX 永续取行情（ccxt okx + `BTC/USDT:USDT`），不是 Binance 现货价 | L2 |
+| C12b | 存量规则（改造前创建、`instrument_id` 为 NULL）的展示与迁移 | 「标的」列回退派生 `symbol`（如 `BTCUSDT · 1h`）可读，右侧带黄色「待迁移」标，hover 提示旧规则仍按 Binance 现货评估；规则只支持删除后按新标的重建（无编辑入口），重建后「待迁移」标消失 | L2 |
 | C13 | 周期条收不下时的横滑收口：缩窄浏览器窗口（或开着订单簿面板挤压图卡宽），使顶部工具栏放不下全部 11 个周期 | 「指标」前的最后一个周期钮被截断一半（可视化的可滑动提示，非 bug）；在周期条上横向滚动可见 2H/1M/1Y；周期条与「指标」及后续工具钮**不重叠**（devtools `elementFromPoint` 打在 fx 钮左缘应命中 `item tools` 而非周期钮）；6 个工具钮完整不挤压 | L2 |
 | C15 | 开启回放/成交标记（既有 signalTag）与计划线共存 + 切周期/品种 | 两类 overlay 同时存在互不清除；切品种后计划线按新品种末根收盘价重画（preview 重发），切周期线端点延伸到新区间；全程无 console error | L2 |
 
 ## 历史雷区
+- **提醒规则的标的身份已迁移到 `instrument_id`**（2026-12-08）：新建/更新只收 `instrument_id`，`symbol`/`market_type`/`crypto_type` 由后端派生——前端若再传这三个字段会被 `extra="forbid"` 打成 422。存量规则 `instrument_id IS NULL` 不自动迁移（raw 推不出 Venue，猜错会把提醒指到别的交易所），仍按 Binance 现货评估并在列表标「待迁移」；不要因为「列表看着一样」就去删这列派生字段，图表/通知深链还靠它兜底
 - **蜡烛颜色断言要看全六个 bar 色**：`candle_up_stroke` / `ohlc` 类型（可在设置里切换并被 uiPrefs 记忆）下阳线实体透明、只画边框/影线。主题收口后六色（upColor/upBorderColor/upWickColor 及 down 同构）全部来自 palette 槽位；只断言 upColor 本体会漏掉边框影线的库默认色残留
 - **周期偏好会被交互写回服务端**：点周期/切品种即经过 `saveUiPrefs`（800ms 防抖）落库，下次打开页面恢复上次选择。自动化探针/测试若断言「默认 1h」，先看当前选中态或先还原偏好
 - **实时订阅必须先等引擎就绪**：`RealtimeToggleButton` 完成启动/连接后才置 `realtimeActive`，页面才订阅引擎频道。若测试在按钮点完后立刻断言盘口/成交，会看到"订阅失败"（仅控制台）。按需项要等状态回调，不是点击即可

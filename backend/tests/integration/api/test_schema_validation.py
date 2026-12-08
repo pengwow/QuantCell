@@ -72,6 +72,8 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
             interval="1d",
             start_time="2023-01-01 00:00:00",
@@ -87,6 +89,8 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
@@ -101,7 +105,7 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         with pytest.raises(ValidationError) as exc_info:
-            BacktestConfig(instrument_ids=["BTCUSDT.BINANCE"])
+            BacktestConfig(asset_class="crypto", venue="BINANCE", instrument_ids=["BTCUSDT.BINANCE"])
         assert "start_time" in str(exc_info.value)
 
     def test_backtest_config_empty_instrument_ids(self):
@@ -110,6 +114,8 @@ class TestBacktestSchemas:
 
         with pytest.raises(ValidationError) as exc_info:
             BacktestConfig(
+                asset_class="crypto",
+                venue="BINANCE",
                 instrument_ids=[],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
@@ -121,6 +127,8 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=["BTCUSDT.BINANCE"],
             interval="invalid",
             start_time="2023-01-01 00:00:00",
@@ -134,6 +142,8 @@ class TestBacktestSchemas:
 
         with pytest.raises(ValidationError) as exc_info:
             BacktestConfig(
+                asset_class="crypto",
+                venue="BINANCE",
                 instrument_ids=["BTCUSDT.BINANCE"],
                 start_time="2023-01-01 00:00:00",
                 end_time="2023-12-31 23:59:59",
@@ -146,6 +156,8 @@ class TestBacktestSchemas:
         from backtest.schemas import BacktestConfig
 
         config = BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",
@@ -185,6 +197,8 @@ class TestBacktestSchemas:
         request = BacktestRunRequest(
             strategy_config=StrategyConfig(strategy_name="SmaCross", params={"n1": 10, "n2": 20}),
             backtest_config=BacktestConfig(
+                asset_class="crypto",
+                venue="BINANCE",
                 instrument_ids=["BTCUSDT.BINANCE"],
                 interval="1d",
                 start_time="2023-01-01 00:00:00",
@@ -200,6 +214,8 @@ class TestBacktestSchemas:
         with pytest.raises(ValidationError) as exc_info:
             BacktestRunRequest(
                 backtest_config=BacktestConfig(
+                    asset_class="crypto",
+                    venue="BINANCE",
                     instrument_ids=["BTCUSDT.BINANCE"],
                     start_time="2023-01-01 00:00:00",
                     end_time="2023-12-31 23:59:59",
@@ -510,7 +526,13 @@ class TestSchemaEdgeCases:
 
         formats = ["2023-01-01 00:00:00", "2023-12-31 23:59:59", "2023-06-15 12:30:45"]
         for fmt in formats:
-            config = BacktestConfig(instrument_ids=["BTCUSDT.BINANCE"], start_time=fmt, end_time="2023-12-31 23:59:59")
+            config = BacktestConfig(
+                asset_class="crypto",
+                venue="BINANCE",
+                instrument_ids=["BTCUSDT.BINANCE"],
+                start_time=fmt,
+                end_time="2023-12-31 23:59:59",
+            )
             assert config.start_time == fmt
 
     def test_array_with_various_types(self):
@@ -524,6 +546,8 @@ class TestSchemaEdgeCases:
             "XRP/USD.BINANCE",
         ]
         config = BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=instrument_ids,
             start_time="2023-01-01 00:00:00",
             end_time="2023-12-31 23:59:59",

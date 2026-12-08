@@ -2410,3 +2410,170 @@ button.ant-switch.ant-switch {
 .dark .prose blockquote {
   color: var(--qc-text-tertiary);
 }
+
+/* ===== 数据管理 · 资产类别条（P1 多资产 IA） =====
+   与 docs/design/qc-data-management-demo.html 的 .asset-bar 同形制：
+   三张等宽卡、选中态主色 45% 边 + 6% tint + 左缘 3px 主色条。
+   窄屏 ≤900px 纵排（demo 同断点）。 */
+.qc-asset-bar {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 12px;
+}
+
+.qc-asset-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--qc-border);
+  border-radius: 10px;
+  background: var(--qc-surface);
+  color: var(--qc-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--qc-shadow-card);
+}
+
+.qc-asset-item:hover {
+  border-color: var(--qc-border-strong);
+}
+
+.qc-asset-item.is-on {
+  border-color: color-mix(in srgb, var(--qc-primary) 45%, transparent);
+  background: color-mix(in srgb, var(--qc-primary) 6%, var(--qc-surface));
+}
+
+.qc-asset-item.is-on::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 3px;
+  border-radius: 0 2px 2px 0;
+  background: var(--qc-primary);
+}
+
+.qc-asset-item:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--qc-primary) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.qc-asset-mark {
+  display: flex;
+  flex: 0 0 30px;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--qc-border);
+  border-radius: 8px;
+  background: var(--qc-surface-raised);
+  color: var(--qc-text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.qc-asset-item.is-on .qc-asset-mark {
+  border-color: color-mix(in srgb, var(--qc-primary) 35%, transparent);
+  background: color-mix(in srgb, var(--qc-primary) 10%, transparent);
+  color: var(--qc-primary);
+}
+
+.qc-asset-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.qc-asset-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.qc-asset-name .qc-chip {
+  padding: 2px 6px;
+  font-size: 9px;
+}
+
+.qc-asset-sub {
+  overflow: hidden;
+  color: var(--qc-text-quaternary);
+  font-size: 10.5px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.qc-asset-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--qc-text-quaternary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.qc-asset-item.is-on .qc-asset-meta {
+  color: var(--qc-text-tertiary);
+}
+
+.qc-asset-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.qc-asset-dot.ready {
+  background: var(--qc-success);
+}
+
+.qc-asset-dot.wip {
+  background: var(--qc-warning);
+}
+
+@media (max-width: 900px) {
+  .qc-asset-bar {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* 数据采集页签的「采集规则」三卡（demo .dm-rules / .dm-rule）：采集窗口 / 增量水位 / 数据源 */
+.dm-rules {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.dm-rule {
+  border: 1px solid var(--qc-border);
+  border-radius: 8px;
+  background: var(--qc-surface);
+  padding: 9px 11px;
+}
+.dm-rule .lb {
+  font-size: 10px;
+  color: var(--qc-text-quaternary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+.dm-rule .v {
+  font-size: 11.5px;
+  color: var(--qc-text-secondary);
+  margin-top: 4px;
+  line-height: 1.55;
+}
+@media (max-width: 900px) {
+  .dm-rules { grid-template-columns: 1fr; }
+}

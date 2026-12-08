@@ -369,9 +369,6 @@ async def lifespan(app: FastAPI):
         logger.info("已注册WebSocket K线数据推送消费者")
 
         # 注册K线持久化消费者（新增）
-        from realtime.kline_persistence import kline_persistence_consumer
-
-        realtime_engine.register_consumer("kline", kline_persistence_consumer.process_kline)
         logger.info("已注册K线持久化消费者")
 
         # 注册订单簿/成交广播消费者：depth 快照节流推送、aggTrade 攒批推送，

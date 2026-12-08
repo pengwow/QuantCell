@@ -38,7 +38,7 @@ from common.notifications.task_notices import (
     TASK_STATUS_SUCCEEDED,
     notify_task_event,
 )
-from instrument_ids import InstrumentId, crypto_instrument_id
+from instrument_ids import InstrumentId
 from jobs.backtest_manager import backtest_job_manager
 from jobs.pool import JobPoolFullError, pool_enabled
 from market.cn_a.share import cn_a_share_instrument_id, cn_a_share_spec
@@ -164,14 +164,9 @@ def compensate_interrupted_tasks() -> int:
     return len(stale)
 
 
-def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
-    """数据池成分 → 完整 ID；加密 venue 来自 CryptoSymbol，A 股按代码段映射。
-
-    数据池目前没有 venue/合约类别字段。加密 raw 查不到唯一交易所或同一 raw
-    跨交易所存在时，不能默认 BINANCE；A 股只接受沪深主板六位代码，完整 ID
-    会再次校验 venue 与代码段一致。
-    """
-    from collector.db.models import CryptoSymbol
+def _resolve_pool_instrument_ids(pool_id: int, asset_class: str, venue: str) -> list[str]:
+    """数据池成分 → 完整 ID；按资产类别查目录，绝不默认交易所。"""
+    from collector.db.models import CryptoInstrument
     from utils.db_session import get_db_session
     from vocab import normalize_symbol
 
@@ -181,8 +176,7 @@ def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
     if not raw_symbols:
         raise HTTPException(status_code=400, detail=f"自选组 {pool_id} 当前没有成分，无法发起回测")
 
-    is_cn_a = trading_mode == "equity"
-    instrument_class = "swap" if trading_mode == "futures" else "spot"
+    is_cn_a = asset_class == "stock"
     resolved: list[str] = []
     with get_db_session() as db:
         for raw in raw_symbols:
@@ -190,40 +184,51 @@ def _resolve_pool_instrument_ids(pool_id: int, trading_mode: str) -> list[str]:
                 # 已经是完整 ID 的池成分直接保留；A 股随后统一做主板规格校验。
                 instrument_id = str(InstrumentId(raw))
                 if is_cn_a:
-                    cn_a_share_spec(instrument_id)
+                    spec = cn_a_share_spec(instrument_id)
+                    if spec.venue != venue:
+                        raise ValueError(f"{instrument_id} 的 venue={spec.venue} 与请求 venue={venue} 不一致")
                 resolved.append(instrument_id)
                 continue
             except ValueError as exc:
                 if is_cn_a and "." in str(raw):
-                    # 形如 600000.XSHG 但 venue/板块非法：保留具体拒因，
-                    # 不能继续走加密 raw 查表并报出误导性的“无法确定 venue”。
                     raise HTTPException(status_code=400, detail=str(exc)) from exc
                 if is_cn_a:
                     try:
                         instrument_id = str(cn_a_share_instrument_id(str(raw).strip()))
                     except ValueError as cn_exc:
                         raise HTTPException(status_code=400, detail=str(cn_exc)) from cn_exc
+                    if InstrumentId(instrument_id).venue != venue:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=f"自选组成分 {raw} 属于 {InstrumentId(instrument_id).venue}，与请求 venue={venue} 不一致",
+                        )
                     resolved.append(instrument_id)
                     continue
             normalized = normalize_symbol(raw)
-            # 数据池可能保存 BTC_USDT/BTC-USDT，而采集表保存 BTCUSDT；
+            # 数据池可能保存 BTC_USDT/BTC-USDT，而目录保存 BTCUSDT；
             # 在本次少量成分集合内按 normalize_symbol 对齐，不做交易所默认猜测。
-            candidate_rows = db.query(CryptoSymbol.symbol, CryptoSymbol.exchange, CryptoSymbol.type).all()
-            rows = [
-                (exchange, market_type)
-                for stored_symbol, exchange, market_type in candidate_rows
+            candidate_rows = db.query(
+                CryptoInstrument.instrument_id,
+                CryptoInstrument.raw_symbol,
+                CryptoInstrument.instrument_class,
+                CryptoInstrument.venue,
+            ).all()
+            candidates = {
+                instrument_id
+                for instrument_id, stored_symbol, stored_class, stored_venue in candidate_rows
                 if normalize_symbol(stored_symbol) == normalized
-            ]
-            venues = {str(exchange).upper() for exchange, _market_type in rows if exchange}
-            if len(venues) != 1:
+                and stored_class in {"spot", "swap"}
+                and stored_venue == venue
+            }
+            if len(candidates) != 1:
                 raise HTTPException(
                     status_code=400,
                     detail=(
-                        f"自选组成分 {raw} 无法确定唯一 venue（候选: {sorted(venues)}）；"
+                        f"自选组成分 {raw} 无法在 venue={venue} 下确定唯一 instrument_id（候选: {sorted(candidates)}）；"
                         "请在 instrument_ids 中显式提供 SYMBOL.VENUE"
                     ),
                 )
-            resolved.append(str(crypto_instrument_id(normalized, next(iter(venues)), instrument_class)))
+            resolved.append(next(iter(candidates)))
     return resolved
 
 
@@ -236,6 +241,14 @@ router = APIRouter(
         500: {"description": "内部服务器错误"},
     },
 )
+
+
+@router.get("/capabilities", response_model=ApiResponse, summary="回测市场能力")
+def get_backtest_capabilities() -> ApiResponse:
+    """资产类别 / Venue / 合约类别 / 禁用原因；前端据此渲染发起回测表单。"""
+    from .markets import get_capabilities
+
+    return ApiResponse(code=0, message="获取回测能力成功", data=get_capabilities())
 
 
 @router.get(
@@ -358,11 +371,13 @@ def get_strategy_list() -> ApiResponse:
     description="检查给定品种×周期的数据可用性，返回缺失列表。A 股预检查专用 MarketDataDataset，其余查 Parquet。",
 )
 def precheck_data(
-    instrument_ids: str | None = Query(None, description="完整 instrument_id 逗号分隔；A 股预检必需"),
+    instrument_ids: str | None = Query(None, description="完整 instrument_id 逗号分隔；回测预检必需"),
     raw_symbols: str | None = Query(None, description="采集/研究等 raw 行情代码逗号分隔；与 instrument_ids 二选一"),
     intervals: str = Query(..., description='K线周期，逗号分隔，如 "15m,1h"（canonical 参数名）'),
     timeframes: str | None = Query(None, deprecated=True, description="旧参数名，等价于 intervals；双接受过渡期后移除"),
-    candle_type: str = "spot",
+    asset_class: str | None = Query(None, description="crypto / stock；传 instrument_ids 时必填"),
+    venue: str | None = Query(None, description="BINANCE / XSHG 等；与 asset_class 配套"),
+    candle_type: str | None = Query(None, deprecated=True, description="仅 raw_symbols 研究路径保留；新回测请传 asset_class+venue"),
     start_date: str | None = Query(None, description="A 股预检请求开始日（ISO 日期/时间）"),
     end_date: str | None = Query(None, description="A 股预检请求结束日（ISO 日期/时间）"),
 ) -> ApiResponse:
@@ -377,12 +392,26 @@ def precheck_data(
         id_list = [s.strip() for s in instrument_ids.split(",") if s.strip()] if instrument_ids else None
         raw_list = [s.strip() for s in raw_symbols.split(",") if s.strip()] if raw_symbols else None
 
+        effective_candle_type = candle_type or "spot"
+        if id_list:
+            if not asset_class or not venue:
+                raise HTTPException(status_code=400, detail="传 instrument_ids 时必须同时提供 asset_class 与 venue")
+            from .markets import MarketSelectionError, resolve_selection
+
+            try:
+                selection = resolve_selection(asset_class, venue, id_list)
+            except MarketSelectionError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
+                selection.instrument_class
+            ]
+
         try:
             result = PrecheckService().precheck(
                 instrument_ids=id_list,
                 raw_symbols=raw_list,
                 intervals=interval_list,
-                candle_type=candle_type,
+                candle_type=effective_candle_type,
                 start_date=start_date,
                 end_date=end_date,
             )
@@ -393,7 +422,7 @@ def precheck_data(
 
         return ApiResponse(
             code=0,
-            message=("A 股数据预检完成" if candle_type == "stock" else "数据预检完成"),
+            message=("A 股数据预检完成" if effective_candle_type == "stock" else "数据预检完成"),
             data=result,
         )
     except HTTPException:
@@ -449,15 +478,18 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
             detail="LLM 策略回测必须提供 replay 记录（策略参数 llm_replay_path），禁止静默降级为 heuristic",
         )
 
-    # 自选组入参：pool_id 在此解析为当前成分（需查库，schema 层只验二选一）。
-    # 必须放在 try 之前：404/空池是用户输入错误，不能被兜底 except 改写成 500。
-    if request.backtest_config.pool_id is not None:
-        resolved_instrument_ids = _resolve_pool_instrument_ids(
-            request.backtest_config.pool_id,
-            request.backtest_config.trading_mode,
-        )
+    # 资产类别 / Venue / 合约类别在此完成服务端最终校验；所有用户输入错误
+    # 必须在 try 之前转成明确 4xx，不能被兜底 except 改写成 500。
+    from .markets import MarketSelectionError, resolve_selection
+
+    cfg = request.backtest_config
+    if cfg.asset_class == "futures":
+        raise HTTPException(status_code=400, detail="期货回测尚未接入：缺期货 K 线与每日盯市，暂不能发起回测")
+
+    if cfg.pool_id is not None:
+        resolved_instrument_ids = _resolve_pool_instrument_ids(cfg.pool_id, cfg.asset_class, cfg.venue)
         # 组成分解析前无法校验 margin_specs 标的归属（schema 层跳过），在此补齐
-        invalid = {m.instrument_id for m in request.backtest_config.margin_specs} - set(resolved_instrument_ids)
+        invalid = {m.instrument_id for m in cfg.margin_specs} - set(resolved_instrument_ids)
         if invalid:
             raise HTTPException(status_code=400, detail=f"margin_specs 中的 {sorted(invalid)} 不在自选组成分内")
         param_overrides = request.strategy_config.strategy_params_by_instrument or {}
@@ -468,17 +500,27 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
                 detail=f"strategy_params_by_instrument 中的 {sorted(invalid_params)} 不在自选组成分内",
             )
         # pool_id 保留原值入库便于详情页溯源；请求模型不接受旧 symbols 别名。
-        request.backtest_config.instrument_ids = resolved_instrument_ids
-        if request.backtest_config.trading_mode == "equity":
-            try:
-                venues = {cn_a_share_spec(value).venue for value in resolved_instrument_ids}
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
-            if len(venues) > 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="A 股多标的首轮仅支持同 venue（全部 XSHG 或全部 XSHE）",
-                )
+        cfg.instrument_ids = resolved_instrument_ids
+
+    try:
+        selection = resolve_selection(cfg.asset_class, cfg.venue, cfg.instrument_ids)
+    except MarketSelectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # pool 成分在 schema 阶段未知，展开后必须补做“现货不允许保证金”的校验。
+    if selection.instrument_class != "swap" and cfg.margin_specs:
+        raise HTTPException(status_code=400, detail="现货回测不支持杠杆/保证金配置，请选择永续合约")
+
+    if cfg.asset_class == "stock":
+        from market.cn_a.share import cn_a_share_spec, require_active_cn_a_spec
+        from utils.db_session import get_db_session
+
+        with get_db_session() as db:
+            for instrument_id in cfg.instrument_ids:
+                try:
+                    require_active_cn_a_spec(db, cn_a_share_spec(instrument_id))
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         logger.info("=" * 80)
@@ -494,6 +536,11 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
 
         # 处理时间范围格式（支持YYYYMMDD-YYYYMMDD格式）
         backtest_config_dict = request.backtest_config.model_dump()
+        # 派生字段入库供详情页审计与重跑；不接受客户端直接提交。
+        backtest_config_dict["instrument_class"] = selection.instrument_class
+        backtest_config_dict["base_currency"] = selection.currency
+        if selection.settle:
+            backtest_config_dict["settle"] = selection.settle
         strategy_config_dict = request.strategy_config.model_dump()
         # 策略参数一并入库：任务结束后详情页需要还原「创建回测时用的策略参数」
         backtest_config_dict["strategy_params"] = strategy_config_dict.get("params", {})

@@ -36,7 +36,12 @@ def worker_row(db):
             name=f"price-plan-api-{uuid.uuid4().hex[:8]}",
             strategy_name="grid",
             trading_config=schemas.TradingConfig(
-                instruments_config=schemas.InstrumentsConfig(instrument_ids=["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"])
+                asset_class="crypto",
+                venue="BINANCE",
+                instrument_class="swap",
+                instruments_config=schemas.InstrumentsConfig(
+                    instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"]
+                ),
             ),
         ),
     )
@@ -65,14 +70,14 @@ def test_plan_fixed_with_runtime(db, worker_row):
     worker_crud.save_worker_price_plans(
         str(worker_row.id),
         {
-            "BTCUSDT.BINANCE": {
-                "instrument_id": "BTCUSDT.BINANCE",
+            "BTCUSDT-PERP.BINANCE": {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
                 "state": "fixed",
                 "ref_price": 100.0,
                 "plan": _plan(100.0),
                 "fixed_at": "2026-11-27T00:00:00.000000000+00:00",
             },
-            "ETHUSDT.BINANCE": None,
+            "ETHUSDT-PERP.BINANCE": None,
         },
     )
     r = client.get(f"/api/v1/workers/{worker_row.id}/plan")
@@ -87,15 +92,15 @@ def test_plan_symbol_query_filters_entry(db, worker_row):
     worker_crud.save_worker_price_plans(
         str(worker_row.id),
         {
-            "BTCUSDT.BINANCE": {
-                "instrument_id": "BTCUSDT.BINANCE",
+            "BTCUSDT-PERP.BINANCE": {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
                 "state": "fixed",
                 "ref_price": 100.0,
                 "plan": _plan(100.0),
                 "fixed_at": "2026-11-27T00:00:00.000000000+00:00",
             },
-            "ETHUSDT.BINANCE": {
-                "instrument_id": "ETHUSDT.BINANCE",
+            "ETHUSDT-PERP.BINANCE": {
+                "instrument_id": "ETHUSDT-PERP.BINANCE",
                 "state": "fixed",
                 "ref_price": 2000.0,
                 "plan": _plan(2000.0),
@@ -103,7 +108,7 @@ def test_plan_symbol_query_filters_entry(db, worker_row):
             },
         },
     )
-    r = client.get(f"/api/v1/workers/{worker_row.id}/plan", params={"instrument_id": "ETHUSDT.BINANCE"})
+    r = client.get(f"/api/v1/workers/{worker_row.id}/plan", params={"instrument_id": "ETHUSDT-PERP.BINANCE"})
     data = r.json()["data"]
     assert data["state"] == "fixed"
     assert data["plan"]["summary"]["entry_price"] == 2000.0
@@ -117,21 +122,21 @@ def test_plan_response_includes_symbols_states(db, worker_row):
     worker_crud.save_worker_price_plans(
         str(worker_row.id),
         {
-            "BTCUSDT.BINANCE": {
-                "instrument_id": "BTCUSDT.BINANCE",
+            "BTCUSDT-PERP.BINANCE": {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
                 "state": "fixed",
                 "ref_price": 100.0,
                 "plan": _plan(100.0),
                 "fixed_at": "2026-11-27T00:00:00.000000000+00:00",
             },
-            "ETHUSDT.BINANCE": None,  # pending 占位也进 symbols 表
+            "ETHUSDT-PERP.BINANCE": None,  # pending 占位也进 symbols 表
         },
     )
     r = client.get(f"/api/v1/workers/{worker_row.id}/plan")
     data = r.json()["data"]
     assert data["instrument_ids"] == [
-        {"instrument_id": "BTCUSDT.BINANCE", "state": "fixed"},
-        {"instrument_id": "ETHUSDT.BINANCE", "state": "pending"},
+        {"instrument_id": "BTCUSDT-PERP.BINANCE", "state": "fixed"},
+        {"instrument_id": "ETHUSDT-PERP.BINANCE", "state": "pending"},
     ]
 
 
@@ -150,7 +155,7 @@ def test_plan_v1_legacy_worker_compat(db, worker_row):
     assert data["state"] == "fixed"
     assert data["ref_price"] == 100.0
     assert len(data["instrument_ids"]) == 1
-    assert data["instrument_ids"][0]["instrument_id"] == "BTCUSDT.BINANCE"
+    assert data["instrument_ids"][0]["instrument_id"] == "BTCUSDT-PERP.BINANCE"
 
 
 def test_fixed_plan_reread_from_db(db, worker_row):
@@ -158,8 +163,8 @@ def test_fixed_plan_reread_from_db(db, worker_row):
     worker_crud.save_worker_price_plans(
         str(worker_row.id),
         {
-            "BTCUSDT.BINANCE": {
-                "instrument_id": "BTCUSDT.BINANCE",
+            "BTCUSDT-PERP.BINANCE": {
+                "instrument_id": "BTCUSDT-PERP.BINANCE",
                 "state": "fixed",
                 "ref_price": 100.0,
                 "plan": _plan(100.0),
@@ -184,7 +189,7 @@ def test_start_accepts_ref_prices_with_null_values(monkeypatch, worker_row):
     monkeypatch.setattr("worker.routes.worker_core_service.async_start_worker", fake_start)
     r = client.post(
         f"/api/v1/workers/{worker_row.id}/lifecycle/start",
-        json={"ref_prices": {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": None}},
+        json={"ref_prices": {"BTCUSDT-PERP.BINANCE": 100.0, "ETHUSDT-PERP.BINANCE": None}},
     )
     assert r.status_code == 200, r.text
-    assert called["ref_price"] == {"BTCUSDT.BINANCE": 100.0, "ETHUSDT.BINANCE": None}
+    assert called["ref_price"] == {"BTCUSDT-PERP.BINANCE": 100.0, "ETHUSDT-PERP.BINANCE": None}

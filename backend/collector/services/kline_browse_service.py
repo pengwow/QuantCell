@@ -20,6 +20,7 @@ import pandas as pd
 
 from quality.parquet_provider import ParquetDataProvider
 from utils import normalize_symbol
+from utils.parquet_layout import crypto_kline_roots
 
 
 def _to_ms(value: int) -> int:
@@ -33,9 +34,9 @@ def _candle_type(market: str) -> str:
     return "spot" if market == "spot" else "future"
 
 
-def _klines_root(provider: ParquetDataProvider, candle_type: str):
-    # 不碰 provider 的私有方法：布局与 ParquetDataProvider 同约定
-    return provider.base_dir / "crypto" / candle_type / "klines"
+def _klines_roots(provider: ParquetDataProvider, candle_type: str):
+    # 不碰 provider 的私有方法：布局与 ParquetDataProvider 同约定（含旧布局兜底）
+    return crypto_kline_roots(provider.base_dir, candle_type)
 
 
 def _resolve_interval(
@@ -110,8 +111,11 @@ def get_meta(market: str, symbol: str, interval: str | None = None) -> dict | No
     stamps = df["timestamp"]
     earliest = pd.to_datetime(_to_ms(int(stamps.min())), unit="ms")
     latest = pd.to_datetime(_to_ms(int(stamps.max())), unit="ms")
-    root = _klines_root(provider, candle_type)
-    files = sorted(root.glob(f"*/{normalize_symbol(symbol)}.parquet"))
+    files = sorted(
+        path
+        for root in _klines_roots(provider, candle_type)
+        for path in root.glob(f"*/{normalize_symbol(symbol)}.parquet")
+    )
     updated = max((f.stat().st_mtime for f in files), default=None)
     return {
         "symbol": normalize_symbol(symbol),
@@ -129,9 +133,10 @@ def get_meta(market: str, symbol: str, interval: str | None = None) -> dict | No
 def delete_symbol(market: str, symbol: str, interval: str | None = None) -> str | None:
     """删除该 symbol 的本地 K 线文件（指定周期时只删那一个），返回已删路径。"""
     provider = ParquetDataProvider()
-    root = _klines_root(provider, _candle_type(market))
     pattern = f"{interval}/{normalize_symbol(symbol)}.parquet" if interval else f"*/{normalize_symbol(symbol)}.parquet"
-    targets = [path for path in root.glob(pattern) if path.is_file()]
+    targets = [
+        path for root in _klines_roots(provider, _candle_type(market)) for path in root.glob(pattern) if path.is_file()
+    ]
     for path in targets:
         path.unlink()
     return ", ".join(str(path) for path in targets) if targets else None

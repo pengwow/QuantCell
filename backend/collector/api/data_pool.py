@@ -53,7 +53,7 @@ def get_all_pools(
         default=None,
         description="数据池类型过滤",
         examples=["crypto"],
-        pattern="^(stock|crypto)$",
+        pattern="^(stock|crypto|futures)$",
     ),
 ):
     """获取所有数据池
@@ -61,7 +61,7 @@ def get_all_pools(
     返回系统中所有数据池的列表，可以通过type参数过滤特定类型的数据池
 
     Args:
-        type: 数据池类型过滤（stock/crypto）
+        type: 数据池类型过滤（stock/crypto/futures）
 
     Returns:
         ApiResponse: 包含所有数据池的响应
@@ -548,42 +548,46 @@ def get_collection_symbols(
     try:
         logger.info(f"开始获取数据采集页面的品种选项数据，type={type}, exchange={exchange}")
 
-        # 1. 获取所有加密货币数据池
-        asset_pools = DataPool.get_all(type="crypto")
-
-        # 2. 构建数据池数据，包含数据池ID、名称和包含的资产列表
-        pool_data = []
-        for pool in asset_pools:
-            # 获取数据池包含的资产
-            assets = DataPool.get_assets(pool["id"])
-            pool_data.append({"id": pool["id"], "name": pool["name"], "color": pool.get("color"), "symbols": assets})
-
-        # 3. 获取直接货币对数据
-        # 从数据库中获取有效的加密货币符号
+        # 1. 先查标的目录：既是「直接标的」，也是数据池成员的合法性白名单
         from collector.db.database import SessionLocal, init_database_config
-        from collector.db.models import CryptoSymbol
+        from collector.db.models import CryptoInstrument
+        from vocab import normalize_symbol
 
         init_database_config()
         db = SessionLocal()
         try:
-            # 查询所有有效的加密货币符号
-            crypto_symbols = db.query(CryptoSymbol)
-            crypto_symbols = crypto_symbols.filter_by(active=True, is_deleted=False)
-            crypto_symbols = crypto_symbols.filter(CryptoSymbol.symbol.isnot(None))
+            # 查询所有有效的加密标的
+            crypto_symbols = db.query(CryptoInstrument)
+            crypto_symbols = crypto_symbols.filter(CryptoInstrument.status == "active")
+            crypto_symbols = crypto_symbols.filter(CryptoInstrument.raw_symbol.isnot(None))
 
-            # 添加类型和交易所过滤
+            # 添加类型和交易所过滤（旧 API 的 future 对应新目录的 swap）
             if type:
-                crypto_symbols = crypto_symbols.filter_by(type=type)
+                instrument_class = "swap" if type == "future" else type
+                crypto_symbols = crypto_symbols.filter(CryptoInstrument.instrument_class == instrument_class)
             if exchange:
-                crypto_symbols = crypto_symbols.filter_by(exchange=exchange)
+                crypto_symbols = crypto_symbols.filter(CryptoInstrument.venue == exchange.strip().upper())
 
             crypto_symbols = crypto_symbols.all()
 
-            # 提取symbol字段，去重并排序
-            direct_symbols = list(set([symbol.symbol for symbol in crypto_symbols if symbol.symbol]))
+            # 提取 raw symbol，去重并排序
+            direct_symbols = list(set([item.raw_symbol for item in crypto_symbols if item.raw_symbol]))
             direct_symbols.sort()
+            # 该市场真实存在的 raw（归一化后比较，池子里的成员可能是 BTC/USDT 形态）
+            allowed = {normalize_symbol(item.raw_symbol) for item in crypto_symbols if item.raw_symbol}
         finally:
             db.close()
+
+        # 2. 构建数据池数据；指定市场时按目录过滤成员，避免把别的交易所/类别的 raw
+        #    映射成本市场不存在的 ID（选完提交会 422 instrument_not_found）
+        asset_pools = DataPool.get_all(type="crypto")
+        filter_by_market = bool(type or exchange)
+        pool_data = []
+        for pool in asset_pools:
+            assets = DataPool.get_assets(pool["id"])
+            if filter_by_market:
+                assets = [asset for asset in assets if normalize_symbol(asset) in allowed]
+            pool_data.append({"id": pool["id"], "name": pool["name"], "color": pool.get("color"), "symbols": assets})
 
         logger.info(
             f"成功获取数据采集页面的品种选项数据: "

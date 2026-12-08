@@ -17,6 +17,15 @@ CREATE_FLAT_FIELDS = ["exchange", "symbols", "symbol", "timeframe", "market_type
 UPDATE_FLAT_FIELDS = ["exchange", "symbols", "timeframe", "trading_mode"]
 
 TRADING_CONFIG = {
+    "asset_class": "crypto",
+    "venue": "okx",
+    "instrument_class": "swap",
+    "instruments_config": {"type": "instruments", "instrument_ids": ["ETHUSDT-PERP.OKX"]},
+    "interval": "4h",
+    "trading_mode": "live",
+}
+
+LEGACY_TRADING_CONFIG = {
     "exchange": "okx",
     "instruments_config": {"type": "instruments", "instrument_ids": ["ETHUSDT.OKX"]},
     "timeframe": "4h",
@@ -39,11 +48,19 @@ def test_worker_update_rejects_flat_field(field):
         schemas.WorkerUpdate(**{field: "x"})
 
 
+def test_worker_rejects_legacy_trading_config_fields():
+    """trading_config 里的旧市场字段也必须 422，不能静默忽略。"""
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        schemas.WorkerCreate(name="legacy", trading_config=LEGACY_TRADING_CONFIG)
+
+
 def test_worker_create_accepts_trading_config():
     """新协议：trading_config 正常解析。"""
     payload = schemas.WorkerCreate(name="proto-worker", trading_config=TRADING_CONFIG)
-    assert payload.trading_config.exchange == "okx"
-    assert payload.trading_config.instruments_config.instrument_ids == ["ETHUSDT.OKX"]
+    assert payload.trading_config.venue == "OKX"
+    assert payload.trading_config.asset_class == "crypto"
+    assert payload.trading_config.instrument_class == "swap"
+    assert payload.trading_config.instruments_config.instrument_ids == ["ETHUSDT-PERP.OKX"]
 
 
 def test_create_then_read_trading_config_roundtrip(db_session):
@@ -53,10 +70,11 @@ def test_create_then_read_trading_config_roundtrip(db_session):
     assert worker.id is not None
 
     stored = json.loads(worker.trading_config)
-    assert stored["exchange"] == "okx"
-    assert stored["instruments_config"]["instrument_ids"] == ["ETHUSDT.OKX"]
-    assert stored["timeframe"] == "4h"
-    assert stored["market_type"] == "futures"
+    assert stored["venue"] == "OKX"
+    assert stored["asset_class"] == "crypto"
+    assert stored["instrument_class"] == "swap"
+    assert stored["instruments_config"]["instrument_ids"] == ["ETHUSDT-PERP.OKX"]
+    assert stored["interval"] == "4h"
     assert stored["trading_mode"] == "live"
 
 

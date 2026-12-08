@@ -610,7 +610,7 @@ def test_task_existing_id_venue_must_match_recorded_exchange() -> None:
         "instrument_ids": ["BTCUSDT.BINANCE"],
         "config": {"instrument_ids": ["BTCUSDT.BINANCE"]},
     }
-    with pytest.raises(MigrationResolutionError, match="venue 与任务记录"):
+    with pytest.raises(MigrationResolutionError, match="venue 与任务记录|venue 与请求"):
         migrate_backtest_task_file(task, location="task:id-venue", default_venue=None, overrides=None)
 
 

@@ -7,14 +7,11 @@ B 股（900/200）等板块由对应代码段显式拒绝。规则不得泛化�
 
 from __future__ import annotations
 
-import json
-from dataclasses import asdict, dataclass
 from decimal import Decimal
-
-from sqlalchemy import select
 
 from collector.db.models import InstrumentSpecRecord
 from instrument_ids import InstrumentId
+from market.base import EquitySpec, register_equity_spec, require_active_equity_spec
 
 # 上交所主板代码段（605 为 2021 年起启用的新段）
 SSE_MAIN_PREFIXES: tuple[str, ...] = ("600", "601", "603", "605")
@@ -63,25 +60,8 @@ def cn_a_share_instrument_id(raw_code: str, venue: str | None = None) -> Instrum
     return InstrumentId.from_parts(str(raw_code).strip(), derived)
 
 
-@dataclass(frozen=True, slots=True)
-class EquityInstrumentSpec:
-    """A 股（沪深主板）股票合约规格。
-
-    数量语义是股数（非合约张数），multiplier 恒为 1；lot_size=100 表示
-    买入申报按 100 股整手。t_plus_one=True 表示当日买入次日才可卖出。
-    """
-
-    instrument_id: str
-    venue: str
-    raw_symbol: str
-    instrument_class: str = "equity"
-    market: str = "cn_a"
-    currency: str = "CNY"
-    multiplier: Decimal = Decimal(1)
-    lot_size: int = 100
-    price_tick: Decimal = Decimal("0.01")
-    t_plus_one: bool = True
-    interval: str = "1d"
+# 兼容旧 import 名；规格定义统一收敛到 market.base.EquitySpec。
+EquityInstrumentSpec = EquitySpec
 
 
 def cn_a_share_spec(value: str, venue: str | None = None) -> EquityInstrumentSpec:
@@ -103,39 +83,24 @@ def cn_a_share_spec(value: str, venue: str | None = None) -> EquityInstrumentSpe
     else:
         instrument_id = str(cn_a_share_instrument_id(text, venue=venue))
     parsed = InstrumentId(instrument_id)
-    return EquityInstrumentSpec(
+    return EquitySpec(
         instrument_id=instrument_id,
         venue=parsed.venue,
         raw_symbol=parsed.symbol,
+        instrument_class="equity",
+        market="cn_a",
+        currency="CNY",
+        multiplier=Decimal(1),
+        lot_size=100,
+        price_tick=Decimal("0.01"),
+        t_plus_one=True,
+        interval="1d",
     )
 
 
 def register_cn_a_spec(db, spec: EquityInstrumentSpec) -> InstrumentSpecRecord:
     """幂等注册/更新 A 股静态规格；下载与迁移脚本共用。"""
-    record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
-    values = {
-        "venue": spec.venue,
-        "raw_symbol": spec.raw_symbol,
-        "instrument_class": spec.instrument_class,
-        "market": spec.market,
-        "currency": spec.currency,
-        "multiplier": spec.multiplier,
-        "lot_size": spec.lot_size,
-        "price_tick": spec.price_tick,
-        "t_plus_one": spec.t_plus_one,
-        "spec_json": json.dumps(asdict(spec), ensure_ascii=False, default=str),
-        "active": True,
-    }
-    if record is None:
-        record = InstrumentSpecRecord(instrument_id=spec.instrument_id, **values)
-        db.add(record)
-    else:
-        # active 是运营/下架状态，下载任务不得擅自重新启用已停用标的。
-        for key, value in values.items():
-            if key != "active":
-                setattr(record, key, value)
-    db.flush()
-    return record
+    return register_equity_spec(db, spec)
 
 
 def require_active_cn_a_spec(db, spec: EquityInstrumentSpec) -> InstrumentSpecRecord:
@@ -143,17 +108,7 @@ def require_active_cn_a_spec(db, spec: EquityInstrumentSpec) -> InstrumentSpecRe
 
     语法合法只说明身份格式正确；是否已下载/下架/停用由注册表决定。
     """
-    record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
-    if record is None:
-        raise ValueError(
-            f"{spec.instrument_id} 尚未注册 A 股合约规格；请先下载该标的日线以完成注册，未注册/已下架标的不能回测"
-        )
-    if not record.active:
-        raise ValueError(f"{spec.instrument_id} 的合约规格已停用（active=false），不能创建回测")
-    if record.venue != spec.venue or record.raw_symbol != spec.raw_symbol:
-        raise ValueError(f"{spec.instrument_id} 规格注册的 venue/raw 与身份不一致")
-    if record.market != "cn_a" or record.instrument_class != "equity":
-        raise ValueError(f"{spec.instrument_id} 注册的不是 cn_a/equity 规格")
-    if record.currency != "CNY" or record.lot_size != 100 or record.t_plus_one is not True:
-        raise ValueError(f"{spec.instrument_id} 的 CNY/整手/T+1 规格与 A 股回测要求不一致")
-    return record
+    # 函数内 import：profile 反向依赖本模块，顶部导入会形成循环。
+    from market.cn_a.profile import CN_A_PROFILE
+
+    return require_active_equity_spec(db, spec, CN_A_PROFILE)

@@ -312,8 +312,8 @@ const WorkerDetail = () => {
             children: (
               <WorkerPricePlanTab
                 workerId={currentWorker.id}
-                exchange={currentWorker.trading_config?.exchange}
-                marketType={currentWorker.trading_config?.market_type}
+                venue={currentWorker.trading_config?.venue}
+                instrumentClass={currentWorker.trading_config?.instrument_class}
               />
             ),
           },
@@ -338,7 +338,7 @@ const WorkerDetail = () => {
       : currentWorker.trading_config?.trading_mode === 'testnet'
         ? t('env_testnet')
         : t('env_paper');
-  const subtitleText = `#${currentWorker.id} · ${instrumentsText} · ${currentWorker.trading_config?.exchange || '—'}`;
+  const subtitleText = `#${currentWorker.id} · ${instrumentsText} · ${currentWorker.trading_config?.venue || '—'}`;
 
   // 头部事实条（demo .ws-strip/.s-chip 口径）：中性描边胶囊 + label + mono 真值
   const pnlProfit = currentWorker.total_profit || 0;

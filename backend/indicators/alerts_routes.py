@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from common.notifications.models import (
@@ -44,7 +44,10 @@ FREQUENCY_MAX = 30 * 24 * 60
 
 
 class AlertRuleUpsert(BaseModel):
-    """创建提醒规则的请求体。"""
+    """创建提醒规则的请求体（只收 instrument_id）。"""
+
+    # 旧字段（symbol/market_type/crypto_type）由服务端从 ID 派生；客户端再传直接 422
+    model_config = ConfigDict(extra="forbid")
 
     # 自定义指标 ID；builtin_id 非空时忽略（存 0）
     indicator_id: int = Field(default=0, description="自定义指标 ID，与 builtin_id 二选一")
@@ -52,10 +55,10 @@ class AlertRuleUpsert(BaseModel):
         default=None, max_length=50, description="系统内置指标标识（builtin_alerts.py 的 key），与 indicator_id 二选一"
     )
     name: str = Field(default="", max_length=100, description="规则名称")
-    symbol: str = Field(min_length=1, max_length=50, description="标的，如 BTCUSDT")
+    instrument_id: str = Field(
+        min_length=1, max_length=64, description="标的 ID，如 BTCUSDT.BINANCE / BTCUSDT-PERP.OKX"
+    )
     interval: str = Field(min_length=1, max_length=20, description="K线周期，如 1h")
-    market_type: str = Field(default="crypto", pattern="^(stock|futures|crypto)$", description="市场类型")
-    crypto_type: str = Field(default="spot", pattern="^(spot|future)$", description="加密货币类型")
     params: dict[str, Any] = Field(default_factory=dict, description="指标参数")
     plot_name: str = Field(default="", max_length=100, description="监控的 plot 线名，空=第一个")
     op: str = Field(default="gt", pattern="^(gt|lt|cross_up|cross_down)$", description="条件类型")
@@ -80,10 +83,8 @@ class AlertRuleUpdate(BaseModel):
     """更新提醒规则：全字段可选，仅更新显式传入的字段。"""
 
     name: str | None = Field(default=None, max_length=100)
-    symbol: str | None = Field(default=None, min_length=1, max_length=50)
+    instrument_id: str | None = Field(default=None, min_length=1, max_length=64)
     interval: str | None = Field(default=None, min_length=1, max_length=20)
-    market_type: str | None = Field(default=None, pattern="^(stock|futures|crypto)$")
-    crypto_type: str | None = Field(default=None, pattern="^(spot|future)$")
     params: dict[str, Any] | None = None
     plot_name: str | None = Field(default=None, max_length=100)
     op: str | None = Field(default=None, pattern="^(gt|lt|cross_up|cross_down)$")
@@ -102,6 +103,43 @@ def validate_channels(channels: list[str]) -> list[NotificationChannel]:
         raise HTTPException(status_code=400, detail=f"无效通知渠道: {e}，可选值: {valid}") from e
 
 
+def _resolve_alert_identity(instrument_id: str) -> dict[str, str]:
+    """校验标的并派生 legacy 字段（symbol/market_type/crypto_type）。
+
+    只放行能力矩阵 ready 的加密组合；股票/期货提醒未接（指标沙箱按加密 OHLCV 口径）。
+    """
+    from collector.db.models import CryptoInstrument
+    from instrument_ids import InstrumentId, crypto_identity
+    from markets.capabilities import ensure_supported
+    from markets.catalog import MarketSelectionError
+
+    try:
+        raw_symbol, venue, instrument_class = crypto_identity(instrument_id)
+        canonical = str(InstrumentId(instrument_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"instrument_id 非法: {exc}") from exc
+
+    with get_db_session() as db:
+        row = db.get(CryptoInstrument, canonical)
+    if row is None:
+        raise HTTPException(status_code=400, detail=f"标的目录里没有 {canonical}")
+    if row.status != "active":
+        raise HTTPException(status_code=400, detail=f"{canonical} 状态为 {row.status}，不能建提醒")
+
+    try:
+        ensure_supported("alert", "crypto", venue, instrument_class)
+    except MarketSelectionError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    return {
+        "instrument_id": canonical,
+        # symbol 保留 compact 口径（BTCUSDT），图表/通知深链仍按它回退
+        "symbol": raw_symbol,
+        "market_type": "crypto",
+        "crypto_type": "future" if instrument_class == "swap" else "spot",
+    }
+
+
 def _rule_to_dict(row: IndicatorAlertRule) -> dict[str, Any]:
     """ORM 行转 API dict（JSON 文本字段解包）。"""
     return {
@@ -109,6 +147,7 @@ def _rule_to_dict(row: IndicatorAlertRule) -> dict[str, Any]:
         "indicator_id": row.indicator_id,
         "builtin_id": row.builtin_id,
         "name": row.name or "",
+        "instrument_id": row.instrument_id,
         "symbol": row.symbol,
         "interval": row.interval,
         "market_type": row.market_type,
@@ -181,15 +220,14 @@ def create_alert_rule(request_body: AlertRuleUpsert, http_request: Request):
     indicator_id, builtin_id = request_body.resolve_target()
     if not builtin_id:
         _assert_indicator_exists(indicator_id)
+    identity = _resolve_alert_identity(request_body.instrument_id)
     with get_db_session() as db:
         row = IndicatorAlertRule(
             indicator_id=indicator_id,
             builtin_id=builtin_id,
             name=request_body.name,
-            symbol=request_body.symbol.upper(),
+            **identity,
             interval=request_body.interval,
-            market_type=request_body.market_type,
-            crypto_type=request_body.crypto_type,
             params=json.dumps(request_body.params, ensure_ascii=False),
             plot_name=request_body.plot_name,
             op=request_body.op,
@@ -201,7 +239,9 @@ def create_alert_rule(request_body: AlertRuleUpsert, http_request: Request):
         db.add(row)
         db.commit()
         db.refresh(row)
-        logger.info(f"创建提醒规则: id={row.id} indicator_id={row.indicator_id} {row.symbol} {row.interval} {row.op}")
+        logger.info(
+            f"创建提醒规则: id={row.id} indicator_id={row.indicator_id} {row.instrument_id} {row.interval} {row.op}"
+        )
         return ApiResponse(code=0, message="已创建", data=_rule_to_dict(row))
 
 
@@ -212,15 +252,16 @@ def update_alert_rule(rule_id: int, request_body: AlertRuleUpdate, http_request:
     updates = request_body.model_dump(exclude_unset=True)
     if "channels" in updates:
         validate_channels(updates["channels"])
+    identity = _resolve_alert_identity(updates.pop("instrument_id")) if "instrument_id" in updates else {}
     with get_db_session() as db:
         row = _get_rule_row_or_404(db, rule_id)
+        for field, value in identity.items():
+            setattr(row, field, value)
         for field, value in updates.items():
             if field == "params":
                 row.params = json.dumps(value, ensure_ascii=False)
             elif field == "channels":
                 row.channels = json.dumps(value)
-            elif field == "symbol":
-                setattr(row, field, value.upper())
             else:
                 setattr(row, field, value)
         db.commit()
@@ -279,17 +320,18 @@ class AlertPreviewRequest(BaseModel):
     send: bool = Field(default=False, description="true=按所选渠道真实发送；false=仅返回消息预览")
 
 
-def _upsert_to_snapshot(rule_in: AlertRuleUpsert) -> dict[str, Any]:
+def _upsert_to_snapshot(rule_in: AlertRuleUpsert, identity: dict[str, str]) -> dict[str, Any]:
     """未落库的 Upsert 载荷转评估快照（字段口径与 alerts._rule_snapshot 对齐）。"""
     return {
         "id": 0,
         "indicator_id": rule_in.indicator_id,
         "builtin_id": rule_in.builtin_id,
         "name": rule_in.name,
-        "symbol": rule_in.symbol.upper(),
+        "symbol": identity["symbol"],
+        "instrument_id": identity["instrument_id"],
         "interval": rule_in.interval,
-        "market_type": rule_in.market_type,
-        "crypto_type": rule_in.crypto_type,
+        "market_type": identity["market_type"],
+        "crypto_type": identity["crypto_type"],
         "params": rule_in.params,
         "plot_name": rule_in.plot_name,
         "op": rule_in.op,
@@ -311,7 +353,8 @@ async def preview_alert_rule(request_body: AlertPreviewRequest, http_request: Re
     rule_in = request_body.rule
     # 与创建接口同一目标校验口径（互斥 + 内置 key 合法）
     rule_in.resolve_target()
-    rule = _upsert_to_snapshot(rule_in)
+    identity = _resolve_alert_identity(rule_in.instrument_id)
+    rule = _upsert_to_snapshot(rule_in, identity)
     # 内置指标走 builtin_alerts 模板，其余从 Business 侧取（与执行器/测试发送同一读取口径）
     code = _resolve_rule_code(rule)
     if not code:

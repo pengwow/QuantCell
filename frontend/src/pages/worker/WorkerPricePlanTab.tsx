@@ -10,17 +10,21 @@ import type { WorkerPlanResponse } from '../../types/pricePlan';
 import PricePlanSection from '../../components/pricePlan/PricePlanSection';
 import PricePlanKlineChart from '../../components/pricePlan/PricePlanKlineChart';
 import { instrumentIdToRawSymbol, type InstrumentId } from '@/utils/instrumentId';
+import type { InstrumentClass } from '@/market/types';
 
 export default function WorkerPricePlanTab({
   workerId,
-  exchange,
-  marketType,
+  venue,
+  instrumentClass,
 }: {
   workerId: number;
-  exchange?: string | null;
-  marketType?: string | null;
+  venue?: string | null;
+  instrumentClass?: InstrumentClass | null;
 }) {
   const { t } = useTranslation();
+  // 图表仍走旧行情口径：exchange 小写、market_type=futures 表示永续。
+  const exchange = venue ? venue.toLowerCase() : undefined;
+  const marketType = instrumentClass === 'swap' ? 'futures' : instrumentClass === 'spot' ? 'spot' : undefined;
   const [resp, setResp] = useState<WorkerPlanResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<InstrumentId | null>(null);

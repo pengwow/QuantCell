@@ -15,7 +15,6 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from collector.db.models import decimal_or_zero
 from exchange.binance.downloader import BinanceDownloader
 from utils.data_utils import _find_parquet_file, _infer_ts_scale
 from utils.logger import LogType, get_logger
@@ -165,7 +164,6 @@ class StandaloneDataDownloader:
                     df = await downloader.get_daily_klines(normalized_symbol, interval, date)
 
                     if df is not None and not df.empty:
-                        self._save_to_database(df, normalized_symbol, interval, crypto_type)
                         self._merge_to_source_parquet(df, normalized_symbol, interval, crypto_type)
 
                         success_count += 1
@@ -267,81 +265,6 @@ class StandaloneDataDownloader:
     # ------------------------------------------------------------------
     # DB 副本写入（timestamp 纳秒整型）
     # ------------------------------------------------------------------
-
-    def _save_to_database(self, df: pd.DataFrame, symbol: str, interval: str, crypto_type: str) -> bool:
-        """保存数据到数据库（副本口径，供数据管理页查询）"""
-        from collector.db.database import SessionLocal, init_database_config
-        from collector.db.models import CryptoFutureKline, CryptoSpotKline
-
-        try:
-            init_database_config()
-
-            from collector.db.database import engine as db_engine
-
-            if db_engine is None:
-                logger.error("数据库引擎未初始化")
-                return False
-
-            db = SessionLocal(bind=db_engine)
-
-            try:
-                Model = CryptoSpotKline if crypto_type == "spot" else CryptoFutureKline
-
-                records = []
-                for _, row in df.iterrows():
-                    timestamp_ms = int(row["open_time"])
-                    unique_kline = f"{symbol}_{interval}_{timestamp_ms}"
-
-                    # open_time 单位不定（Binance REST 毫秒，binance.vision 日归档微秒），
-                    # 乘固定系数会溢出 BIGINT 上限，按量级推断后再换算纳秒
-                    row_ns = int(row["open_time"])
-                    scale = _infer_ts_scale(float(row_ns))
-                    timestamp_ns = row_ns * (1_000_000_000 // scale)
-
-                    records.append(
-                        {
-                            "symbol": symbol,
-                            "interval": interval,
-                            "timestamp": timestamp_ns,
-                            "open": decimal_or_zero(row["open"]),
-                            "high": decimal_or_zero(row["high"]),
-                            "low": decimal_or_zero(row["low"]),
-                            "close": decimal_or_zero(row["close"]),
-                            "volume": decimal_or_zero(row["volume"]),
-                            "unique_kline": unique_kline,
-                            "data_source": "binance",
-                        }
-                    )
-
-                if records:
-                    from sqlalchemy.dialects.sqlite import insert
-
-                    stmt = insert(Model).values(records)
-                    stmt = stmt.on_conflict_do_nothing(index_elements=["unique_kline"])
-
-                    result = db.execute(stmt)
-                    db.commit()
-                    logger.info(
-                        f"[_save_to_database] 保存 {len(records)} 条记录到数据库: {symbol} {interval}, 影响行数: {result.rowcount}"
-                    )
-
-                    verify_count = db.query(Model).filter(Model.symbol == symbol, Model.interval == interval).count()
-                    logger.info(f"[_save_to_database] 验证: 数据库中 {symbol} {interval} 共有 {verify_count} 条记录")
-
-                    return True
-
-                return False
-
-            except Exception as e:
-                db.rollback()
-                logger.error(f"保存到数据库失败: {e}")
-                return False
-            finally:
-                db.close()
-
-        except Exception as e:
-            logger.error(f"数据库操作失败: {e}")
-            return False
 
     # ------------------------------------------------------------------
     # 同步接口

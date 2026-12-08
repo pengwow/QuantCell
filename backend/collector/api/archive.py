@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Path, Query
 from pydantic import BaseModel, Field
 
 from collector.config import get_archive_base_dir, get_binance_proxy
-from collector.services import kline_browse_service
+from collector.services import kline_browse_service, stock_archive_service
 from collector.services.archive_service import ArchiveService
 from collector.utils.task_manager import task_manager
 from exchange.binance.archive.kinds import (
@@ -49,6 +49,20 @@ def _parse_market(market: str) -> MarketType:
         return MarketType(market)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"非法 market: {market!r}") from exc
+
+
+def _stock_call(fn, *args, **kwargs):
+    """服务层 ValueError → 400（参数/市场不支持），别让它掉进 500。"""
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _require_kline_for_stock(kind: str) -> None:
+    """股票只有日线一种数据；其它 kind 直接 400，不返回空表让人以为没采。"""
+    if kind != KLINE_KIND:
+        raise HTTPException(status_code=400, detail=f"股票归档只支持 {KLINE_KIND}，收到 kind={kind!r}")
 
 
 def _get_service() -> ArchiveService:
@@ -143,8 +157,19 @@ def get_symbols(
     kind: str = Query(..., description="数据种类"),
     market: str = Query(..., description="市场"),
     interval: str | None = Query(None, description="K 线类周期（kline 可选：只列该周期有文件的标的）"),
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：stock 读 parquet（market=cn_a，symbol=instrument_id）",
+        pattern="^(crypto|stock|futures)$",
+    ),
 ) -> dict:
     """列出 (kind, market) 下已采集的 symbols。"""
+    if asset_class == "stock":
+        _require_kline_for_stock(kind)
+        symbols = _stock_call(stock_archive_service.list_symbols, market, interval)
+        return {"success": True, "supported": True, "asset_class": "stock", "symbols": symbols, "total": len(symbols)}
+    if asset_class == "futures":
+        return {"success": True, "supported": False, "asset_class": "futures", "symbols": [], "total": 0}
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
         symbols = kline_browse_service.list_symbols(market_e.value, interval)
@@ -169,8 +194,21 @@ def get_data(
     limit: int = Query(1000, ge=1, le=1_000_000, description="分页行数上限"),
     offset: int = Query(0, ge=0, description="分页偏移"),
     interval: str | None = Query(None, description="K 线类周期（kline 缺省取该标的第一个可用周期）"),
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：stock 读 parquet（market=cn_a，symbol=instrument_id）",
+        pattern="^(crypto|stock|futures)$",
+    ),
 ) -> dict:
     """分页查询指定 (kind, market, symbol) 在 [start_time, end_time] 区间的数据。"""
+    if asset_class == "stock":
+        _require_kline_for_stock(kind)
+        result = _stock_call(
+            stock_archive_service.query_data, market, symbol, start_time, end_time, limit, offset, interval
+        )
+        return {"success": True, "supported": True, "asset_class": "stock", **result}
+    if asset_class == "futures":
+        return {"success": True, "supported": False, "asset_class": "futures", "total": 0, "rows": [], "truncated": False}
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
         result = kline_browse_service.query_data(market_e.value, symbol, start_time, end_time, limit, offset, interval)
@@ -199,15 +237,30 @@ def get_meta(
     market: str = Path(..., description="市场"),
     symbol: str = Path(..., description="交易对"),
     interval: str | None = Query(None, description="K 线类周期（kline 缺省取该标的第一个可用周期）"),
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：crypto / stock 读 parquet；futures 未接（supported=false）",
+        pattern="^(crypto|stock|futures)$",
+    ),
 ) -> dict:
-    """读取 _meta.json; 不存在时 meta=null（kline 按本地 parquet 现算）。"""
+    """读取覆盖摘要；不存在时 meta=null（crypto 按 parquet 现算，stock 按 DB 现算）。
+
+    期货归档根还没接：返回 `supported=false` + `meta=null`，
+    与「确实没有这个标的」（`supported=true` + `meta=null`）区分开。
+    """
+    if asset_class == "stock":
+        _require_kline_for_stock(kind)
+        meta = _stock_call(stock_archive_service.get_meta, market, symbol, interval)
+        return {"success": True, "supported": True, "asset_class": "stock", "meta": meta}
+    if asset_class == "futures":
+        return {"success": True, "supported": False, "asset_class": "futures", "meta": None}
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
-        return {"success": True, "meta": kline_browse_service.get_meta(market_e.value, symbol, interval)}
+        return {"success": True, "supported": True, "meta": kline_browse_service.get_meta(market_e.value, symbol, interval)}
     kind_e, market_e = _parse_kind_market(kind, market)
     svc = _get_service()
     meta = svc.get_meta(kind_e, market_e, symbol)
-    return {"success": True, "meta": meta}
+    return {"success": True, "supported": True, "meta": meta}
 
 
 # =================== 5b) GET /symbol-coverage ===================
@@ -273,12 +326,34 @@ def delete_data(
 
 @router.get("/watermark")
 @handle_worker_exceptions("聚合归档水位与存储用量")
-def get_watermark() -> dict:
+def get_watermark(
+    asset_class: str = Query(
+        "crypto",
+        description="资产类别：crypto / stock 读 parquet；futures 未接",
+        pattern="^(crypto|stock|futures)$",
+    ),
+) -> dict:
     """按 kind 聚合数据源水位与 parquet 磁盘占用。
 
     两族布局都统计：归档布局以 `_meta.json` 为权威来源；数据池布局（`crypto/**/klines`、
     `fundingRate`、`openInterest`）没有 meta，改读 parquet footer 兜底。没有 parquet 的
     kind 不出现在 `storage` 里，读不出行数的也不进 `watermarks`（不补 0 占位）。
+
+    股票与加密同走 parquet：水位给行数 / 标的数，`storage` 是真实文件字节数。
+    期货归档根还没接，返回空集 + `supported=false`。
     """
+    if asset_class == "stock":
+        payload = stock_archive_service.get_watermark()
+        return {"success": True, "supported": True, "asset_class": "stock", **payload}
+    if asset_class == "futures":
+        return {
+            "success": True,
+            "supported": False,
+            "asset_class": asset_class,
+            "watermarks": [],
+            "storage": [],
+            "total_bytes": 0,
+        }
     svc = _get_service()
-    return {"success": True, **svc.get_watermark()}
+    payload = svc.get_watermark()
+    return {"success": True, "supported": True, "asset_class": "crypto", **payload}

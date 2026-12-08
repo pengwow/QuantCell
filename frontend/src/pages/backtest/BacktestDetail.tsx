@@ -448,6 +448,31 @@ const BacktestDetail = () => {
 
   const strategyName = backtestData.strategy_name || 'Unknown';
   const backtestConfig = backtestData.backtest_config || {};
+  const legacyConfig = !backtestConfig.asset_class;
+  const assetClassLabel: string | undefined =
+    backtestConfig.asset_class === 'crypto'
+      ? String(t('backtest_asset_crypto'))
+      : backtestConfig.asset_class === 'stock'
+        ? String(t('backtest_asset_stock'))
+        : backtestConfig.asset_class === 'futures'
+          ? String(t('backtest_asset_futures'))
+          : undefined;
+  const instrumentClassLabel: string | undefined =
+    backtestConfig.instrument_class === 'spot'
+      ? String(t('backtest_contract_spot'))
+      : backtestConfig.instrument_class === 'swap'
+        ? String(t('backtest_contract_swap'))
+        : backtestConfig.instrument_class === 'equity'
+          ? String(t('backtest_contract_equity'))
+          : backtestConfig.instrument_class === 'futures'
+            ? String(t('backtest_contract_futures'))
+            : undefined;
+  const venueLabel = typeof backtestConfig.venue === 'string' && backtestConfig.venue ? backtestConfig.venue : '—';
+  const currency = legacyConfig
+    ? '—'
+    : typeof backtestConfig.base_currency === 'string' && backtestConfig.base_currency
+      ? backtestConfig.base_currency
+      : backtestConfig.asset_class === 'stock' ? 'CNY' : 'USDT';
   // 生效规格优先（引擎回填的实际值）；旧任务没有结果字段，回退到任务配置，
   // 后者没有 bracket_source，前端标注为「配置回显」
   const effectiveSpecs: EffectiveMarginSpec[] =
@@ -542,9 +567,28 @@ const BacktestDetail = () => {
         {/* 配置信息 */}
         <Card title={t('config_info')} className="qc-card">
           <Flex vertical gap={12}>
+          {legacyConfig && (
+            <div className="bt-note">{t('backtest_old_config_hint')}</div>
+          )}
           <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3, lg: 4 }}>
             <Descriptions.Item label={t('backtest_strategy_name')}>
               {strategyName}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('backtest_asset_class')}>
+              {legacyConfig ? (
+                <span className="qc-chip warn">{t('backtest_old_config')}</span>
+              ) : (
+                assetClassLabel || '—'
+              )}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('backtest_venue')}>
+              <span className="qc-mono">{venueLabel}</span>
+            </Descriptions.Item>
+            <Descriptions.Item label={t('backtest_instrument_class')}>
+              {legacyConfig ? '—' : (instrumentClassLabel || '—')}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('backtest_currency')}>
+              <span className="qc-mono">{currency}</span>
             </Descriptions.Item>
             <Descriptions.Item label={t('backtest_instruments')}>
               {instrumentIds.length === 0 ? '—' : (
@@ -563,9 +607,6 @@ const BacktestDetail = () => {
             </Descriptions.Item>
             <Descriptions.Item label={t('backtest_timeframe')}>
               <span className="qc-mono">{backtestConfig.interval || '—'}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label={t('backtest_trading_mode')}>
-              {backtestConfig.trading_mode === 'futures' ? t('backtest_futures') : t('spot')}
             </Descriptions.Item>
             <Descriptions.Item label={t('backtest_period')}>
               {backtestConfig.start_time && backtestConfig.end_time

@@ -242,6 +242,6 @@ def test_load_market_data_uses_patched_backtest_provider(monkeypatch):
     provider_cls = mock.MagicMock()
     monkeypatch.setattr("backtest.data_provider.BacktestDataProvider", provider_cls)
     wl = WorkerLifecycle(WorkerLifecycleConfig(worker_id=1))
-    df = wl._load_market_data("ETHUSDT", "1h")
-    provider_cls.return_value.load_klines.assert_called_once_with("ETHUSDT", "1h", "spot")
+    df = wl._load_market_data("ETHUSDT", "1h", "spot", venue="BINANCE")
+    provider_cls.return_value.load_klines.assert_called_once_with("ETHUSDT", "1h", "spot", venue="BINANCE")
     assert df is provider_cls.return_value.load_klines.return_value

@@ -12,10 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from collector.db.models import MarketDataDataset
 from instrument_ids import InstrumentId, to_raw_symbol
-from market.cn_a.share import cn_a_share_spec
-from utils.db_session import get_db_session
+from utils.db_session import get_db_session  # stock 分支经 profile 参数复用本模块 patch 点
 
 
 class PrecheckService:
@@ -51,11 +49,23 @@ class PrecheckService:
             RuntimeError: 外部依赖或数据异常（交给路由层转 HTTP 5xx）
         """
         if candle_type == "stock":
-            return self._check_cn_a(
+            if not instrument_ids:
+                raise ValueError("A 股预检必须提供完整 instrument_ids")
+            # 从完整 ID 的 venue 解析市场 profile（预检请求可能不带 venue）；
+            # 所有标的必须属于同一市场，避免把不同市场拼进一次日历/数据集查询。
+            from market.base import profile_for_instrument
+            from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+
+            profile = profile_for_instrument(instrument_ids[0])
+            for instrument_id in instrument_ids[1:]:
+                if profile_for_instrument(instrument_id).market != profile.market:
+                    raise ValueError("同一批证券预检标的必须属于同一市场")
+            return profile.precheck(
                 instrument_ids=instrument_ids,
                 intervals=intervals,
                 start_date=start_date,
                 end_date=end_date,
+                session_factory=get_db_session,
             )
         return self._check_default(
             instrument_ids=instrument_ids,
@@ -63,95 +73,6 @@ class PrecheckService:
             intervals=intervals,
             candle_type=candle_type,
         )
-
-    # -------------------------------------------------------- A 股预检
-
-    def _check_cn_a(
-        self,
-        *,
-        instrument_ids: list[str] | None,
-        intervals: list[str],
-        start_date: str | None,
-        end_date: str | None,
-    ) -> dict[str, Any]:
-        """A 股预检：查专用 MarketDataDataset 表 + 交易日历覆盖。
-
-        不查加密 Parquet：即使存在同名 600000 文件，也不是本轮授权的数据集。
-        传入日期时必须核对下载区间是否覆盖本次请求，否则"曾下载过一小段"
-        会被误报为 all_available=true。
-        """
-        # 函数内 import：该分支仅 A 股预检进入；market 层依赖 pandas/akshare
-        # 重依赖，避免 service 模块加载时就拉起。
-        from market.cn_a.akshare_provider import fetch_cn_trading_calendar
-        from market.cn_a.data import ns_to_cn_date
-        from market.cn_a.gate import (
-            CnDataGateError,
-            load_cn_trading_calendar,
-            strict_cn_date,
-        )
-
-        if not instrument_ids:
-            raise ValueError("A 股预检必须提供完整 instrument_ids")
-
-        required_days: list[str] | None = None
-        if start_date or end_date:
-            try:
-                if not start_date or not end_date:
-                    raise CnDataGateError("A 股预检必须同时提供 start_date 和 end_date")
-                start_day = strict_cn_date(start_date, field="预检开始日", raw_symbol="A 股")
-                end_day = strict_cn_date(end_date, field="预检结束日", raw_symbol="A 股")
-                if start_day > end_day:
-                    raise CnDataGateError(f"预检开始日 {start_day} 不能晚于结束日 {end_day}")
-            except CnDataGateError as exc:
-                raise ValueError(str(exc)) from exc
-
-            calendar = load_cn_trading_calendar(fetch_cn_trading_calendar())
-            if not calendar.covers(start_day, end_day):
-                raise ValueError(
-                    f"交易日历未覆盖请求区间 {start_day} ~ {end_day}（可用范围 {calendar.first} ~ {calendar.last}）"
-                )
-            required_days = calendar.trade_days_between(start_day, end_day)
-            if not required_days:
-                raise ValueError(f"请求区间 {start_day} ~ {end_day} 内没有交易日")
-
-        available: list[dict] = []
-        missing: list[dict] = []
-        with get_db_session() as db:
-            for instrument_id in instrument_ids:
-                spec = cn_a_share_spec(instrument_id)
-                datasets = (
-                    db.query(MarketDataDataset)
-                    .filter_by(
-                        instrument_id=spec.instrument_id,
-                        source="akshare_tx",
-                        data_type="kline",
-                        interval="1d",
-                        adjust="raw",
-                    )
-                    .all()
-                )
-                dataset = datasets[0] if len(datasets) == 1 else None
-                item = {"symbol": spec.raw_symbol, "interval": "1d"}
-                # 零条或重复绑定都不算可用；重复绑定留给引擎门禁明确拒绝。
-                covered = dataset is not None
-                if covered and required_days is not None:
-                    if dataset.start_ts is None or dataset.end_ts is None:
-                        covered = False
-                    else:
-                        covered = (
-                            ns_to_cn_date(dataset.start_ts) <= required_days[0]
-                            and ns_to_cn_date(dataset.end_ts) >= required_days[-1]
-                        )
-                    if not covered:
-                        item["requested_start"] = required_days[0]
-                        item["requested_end"] = required_days[-1]
-                (available if covered else missing).append(item)
-
-        return {
-            "all_available": not missing,
-            "missing": [{**item, "expected_path": "cn_a_daily_klines"} for item in missing],
-            "available": available,
-        }
 
     # -------------------------------------------------------- 加密/通用预检
 

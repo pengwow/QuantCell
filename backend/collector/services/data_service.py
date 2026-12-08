@@ -1,5 +1,5 @@
 # 数据服务模块
-# 整合数据下载、导出、加密货币对同步、K线数据管理等功能。
+# 整合数据下载、加密货币对同步、K线任务管理等功能。
 # 支持 Parquet 格式本地存储，提供更高的压缩率和查询性能。
 
 import asyncio
@@ -12,28 +12,24 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-import pandas as pd
-from sqlalchemy import and_
-
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
 
 from exchange import BinanceCollector, OKXCollector
+from instrument_ids import crypto_instrument_id
 from utils.timestamp_utils import convert_to_datetime
 
 from ..db import crud
 from ..db.database import SessionLocal, init_database_config
-from ..db.models import CryptoFutureKline, CryptoSpotKline, CryptoSymbol, StockKline
+from ..db.instrument_catalog import is_dated_future
+from ..db.models import CryptoInstrument
 from ..utils.task_manager import task_manager
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
-    from ..schemas.data import (
-        DownloadCryptoRequest,
-        ExportCryptoRequest,
-    )
+    from ..schemas.data import DownloadCryptoRequest
 
 # 基础源数据目录：开发态=backend/data/source；桌面(QUANTCELL_DATA_DIR)=<data>/data/source
 from utils.paths import get_persistent_dir
@@ -121,9 +117,11 @@ class GetData:
         if proxy:
             os.environ.setdefault("https_proxy", proxy)
             os.environ.setdefault("http_proxy", proxy)
-        # 构建完整保存路径: {save_dir}/crypto/{spot|future}/klines/{interval}
-        market_type = "spot" if self.candle_type == "spot" else "future"
-        full_save_dir = self.save_dir / "crypto" / market_type / "klines" / self.interval
+        # 构建完整保存路径: {save_dir}/crypto/{VENUE}/{spot|future}/klines/{interval}
+        # 同一 raw 在 BINANCE / OKX 下必须是不同文件，否则后下的交易所会覆盖先下的
+        from utils.parquet_layout import crypto_kline_dir
+
+        full_save_dir = crypto_kline_dir(self.save_dir, self.exchange, self.candle_type, self.interval)
 
         symbols_str = ",".join(self.symbols) if isinstance(self.symbols, list) else self.symbols
 
@@ -190,115 +188,6 @@ class GetData:
             logger.error(f"数据下载失败: {e}")
             logger.exception(e)
             raise
-
-
-class ExportData:
-    """数据导出工具类
-
-    提供从数据库导出K线数据到CSV文件的功能。
-    """
-
-    # candle_type -> K线数据模型映射（与数据库建表一一对应）
-    _KLINE_MODELS = {
-        "spot": CryptoSpotKline,
-        "future": CryptoFutureKline,
-        "stock": StockKline,
-    }
-
-    def __init__(self, db=None):
-        # 支持外部注入会话便于测试；未注入时自建会话并确保数据库配置已初始化
-        # 用标志记录会话所有权，finally 里据此决定是否关闭（外部会话由调用方管理）
-        self._owns_session = db is None
-        if self._owns_session:
-            init_database_config()
-            self.db = SessionLocal()
-        else:
-            self.db = db
-
-    def export_kline_data(
-        self,
-        symbols,
-        interval="1d",
-        start=None,
-        end=None,
-        exchange="binance",
-        candle_type="spot",
-        save_dir=None,
-        max_workers=1,
-        auto_download=True,
-    ):
-        # ponytail: max_workers/auto_download 暂未实现（串行导出、缺失数据只记录不补抓），
-        # 数据量上来后再引入线程池或触发下载任务
-        model = self._KLINE_MODELS.get(candle_type)
-        if model is None:
-            raise ValueError(f"不支持的candle_type: {candle_type}，可选: {list(self._KLINE_MODELS)}")
-
-        export_dir = Path(save_dir) if save_dir else SOURCE_DATA_DIR / "export"
-        export_dir.mkdir(parents=True, exist_ok=True)
-
-        result = {"success": True, "exported_files": [], "missing_ranges": {}}
-
-        try:
-            logger.info(f"开始导出K线数据: 交易对={symbols}, 区间={start}至{end}, 周期={interval}")
-
-            for symbol in symbols:
-                # 数据库中 symbol 存在带斜杠与不带斜杠两种写法，两种格式都兼容
-                raw_symbol = symbol.replace("/", "")
-                klines = (
-                    self.db.query(model)
-                    .filter(and_(model.symbol.in_([symbol, raw_symbol]), model.interval == interval))
-                    .all()
-                )
-
-                df = pd.DataFrame(
-                    [
-                        {
-                            "timestamp": k.timestamp,
-                            "open": float(k.open),
-                            "high": float(k.high),
-                            "low": float(k.low),
-                            "close": float(k.close),
-                            "volume": float(k.volume),
-                        }
-                        for k in klines
-                    ]
-                )
-
-                if df.empty:
-                    result["missing_ranges"][symbol] = [{"error": "数据库中无该品种数据"}]
-                    continue
-
-                # timestamp 为纳秒整型存储（P2-14 BIGINT，自动精度检测兼容历史精度），
-                # 统一转 datetime 后再按时间范围过滤与排序
-                df["dt"] = convert_to_datetime(df["timestamp"])
-                df.sort_values("dt", inplace=True)
-
-                if start:
-                    # 库内时间戳统一视作 UTC，与 convert_to_datetime 的 UTC 输出对齐
-                    df = df[df["dt"] >= pd.Timestamp(start, tz="UTC")]
-                if end:
-                    df = df[df["dt"] <= pd.Timestamp(end, tz="UTC")]
-
-                if df.empty:
-                    result["missing_ranges"][symbol] = [{"error": "指定时间范围内无数据"}]
-                    continue
-
-                export_path = export_dir / f"{raw_symbol}_{interval}.csv"
-                df.drop(columns="dt").to_csv(export_path, index=False)
-                result["exported_files"].append(str(export_path))
-                logger.info(f"已导出 {symbol} {interval}: {len(df)} 条 -> {export_path}")
-
-        except Exception as e:
-            logger.error(f"导出失败: {e}")
-            logger.exception(e)
-            result["success"] = False
-            result["missing_ranges"] = {symbol: [{"error": str(e)}] for symbol in symbols}
-        finally:
-            # 仅关闭自建会话，外部注入的会话由调用方管理
-            if self._owns_session:
-                self.db.close()
-
-        return result
 
 
 def sync_crypto_symbols(
@@ -379,6 +268,13 @@ def sync_crypto_symbols(
                 }
                 valid_symbols.append(symbol_info)
 
+        # 交割合约（raw 带 -YYMMDD）不进目录：catalog 只有 spot/swap，交割会被
+        # 折叠成同名永续的 -PERP ID（见 db/instrument_catalog.is_dated_future）。
+        dated = [info for info in valid_symbols if is_dated_future(info["symbol"])]
+        if dated:
+            valid_symbols = [info for info in valid_symbols if not is_dated_future(info["symbol"])]
+            logger.info(f"跳过{len(dated)}个交割合约（暂不支持，避免与永续同 ID）")
+
         logger.info(f"获取到{len(valid_symbols)}个有效的{exchange}货币对")
 
         logger.info(f"开始保存{exchange}货币对到数据库...")
@@ -396,50 +292,66 @@ def sync_crypto_symbols(
                 with get_db_session() as db:
                     logger.info(f"开始处理{exchange}的货币对数据...")
 
-                    logger.info(f"获取{exchange}的现有货币对数据...")
-                    existing_symbols = db.query(CryptoSymbol).filter_by(exchange=exchange).all()
-                    existing_symbol_map = {sym.symbol: sym for sym in existing_symbols}
-                    logger.info(f"已获取{exchange}的{len(existing_symbol_map)}条现有货币对数据")
+                    venue = exchange.strip().upper()
+                    logger.info(f"获取{venue}的现有标的目录...")
+                    existing_symbols = db.query(CryptoInstrument).filter_by(venue=venue).all()
+                    # 按 instrument_id 而不是 raw symbol 建 map：spot/swap 可共享
+                    # BTC/USDT 这类 raw，按 raw 覆盖会把另一类标成 deleted。
+                    existing_symbol_map = {item.instrument_id: item for item in existing_symbols}
+                    logger.info(f"已获取{venue}的{len(existing_symbol_map)}条现有标的目录")
 
-                    new_symbol_map = {sym["symbol"]: sym for sym in valid_symbols}
+                    def _to_instrument_id(symbol_info: dict[str, Any]) -> str:
+                        raw = str(symbol_info["symbol"]).split(":", 1)[0]
+                        instrument_class = (
+                            "swap" if str(symbol_info.get("type") or "").lower() in {"swap", "future"} else "spot"
+                        )
+                        return str(crypto_instrument_id(raw, venue, instrument_class))
 
-                    logger.info(f"标记不再存在的{exchange}货币对...")
+                    new_symbol_map = {_to_instrument_id(info): info for info in valid_symbols}
+
+                    logger.info(f"标记不再存在的{venue}标的...")
                     deleted_count = 0
-                    for symbol, existing_sym in existing_symbol_map.items():
-                        if symbol not in new_symbol_map:
-                            existing_sym.is_deleted = True
-                            existing_sym.active = False
+                    for instrument_id, existing_sym in existing_symbol_map.items():
+                        if instrument_id not in new_symbol_map:
+                            existing_sym.status = "delisted"
                             deleted_count += 1
                     if deleted_count > 0:
-                        logger.info(f"已标记{deleted_count}条{exchange}货币对为已删除")
+                        logger.info(f"已标记{deleted_count}条{venue}标的为 delisted")
 
-                    logger.info(f"更新和插入{exchange}货币对数据...")
+                    logger.info(f"更新和插入{venue}标的目录...")
                     updated_count = 0
                     inserted_count = 0
 
-                    for symbol, symbol_info in new_symbol_map.items():
+                    for instrument_id, symbol_info in new_symbol_map.items():
                         precision_str = json.dumps(symbol_info["precision"])
                         limits_str = json.dumps(symbol_info["limits"])
+                        instrument_class = (
+                            "swap" if str(symbol_info.get("type") or "").lower() in {"swap", "future"} else "spot"
+                        )
 
-                        if symbol in existing_symbol_map:
-                            existing_sym = existing_symbol_map[symbol]
-                            existing_sym.active = symbol_info["active"]
-                            existing_sym.is_deleted = False
+                        if instrument_id in existing_symbol_map:
+                            existing_sym = existing_symbol_map[instrument_id]
+                            existing_sym.status = "active"
+                            existing_sym.name = symbol_info["symbol"]
+                            existing_sym.base = symbol_info["base"]
+                            existing_sym.quote = symbol_info["quote"]
                             existing_sym.precision = precision_str
                             existing_sym.limits = limits_str
-                            existing_sym.type = symbol_info["type"]
+                            existing_sym.instrument_class = instrument_class
                             updated_count += 1
                         else:
-                            new_symbol = CryptoSymbol(
-                                symbol=symbol_info["symbol"],
+                            new_symbol = CryptoInstrument(
+                                instrument_id=instrument_id,
+                                asset_class="crypto",
+                                instrument_class=instrument_class,
+                                venue=venue,
+                                raw_symbol=symbol_info["symbol"],
+                                name=symbol_info["symbol"],
+                                status="active",
                                 base=symbol_info["base"],
                                 quote=symbol_info["quote"],
-                                exchange=symbol_info["exchange"],
-                                active=symbol_info["active"],
                                 precision=precision_str,
                                 limits=limits_str,
-                                type=symbol_info["type"],
-                                is_deleted=False,
                             )
                             db.add(new_symbol)
                             inserted_count += 1
@@ -582,32 +494,36 @@ class DataService:
             "feature_info": feature_info,
         }
 
-    def create_download_task(self, request: DownloadCryptoRequest) -> dict[str, Any]:
-        """创建加密货币数据下载任务
+    def create_download_task(self, request: DownloadCryptoRequest, items: list) -> dict[str, Any]:
+        """创建加密货币数据下载任务。
 
         Args:
-            request: 下载加密货币数据请求
+            request: 下载请求（只含 instrument_ids 身份与通用参数）
+            items: 已解析的标的（Venue/raw/类别），由路由层统一校验
 
         Returns:
             Dict[str, Any]: 包含任务ID的数据
         """
         logger.info(f"收到加密货币数据下载请求，参数: {request.model_dump()}")
 
-        # 创建下载任务（使用固定下载目录，忽略 request.save_dir）
-        # data_type/market 是新统一入口的核心参数，必须落库：
-        # 任务列表/详情卡的类型与市场标签都从 params 读取
+        # symbols 只作任务列表的范围展示（raw 更短）；身份以 instrument_ids 为准，
+        # 后续按 Venue 分组、进度行、明细唯一键都读 instrument_ids
         task_id = task_manager.create_task(
             task_type="download_crypto",
-            exchange=request.exchange,
+            instrument_ids=[item.instrument_id for item in items],
+            symbols=[item.raw_symbol for item in items],
+            venues=sorted({item.venue for item in items}),
+            # 任务表的市场 chip：spot/future（衍生再叠加 settle 的 um/cm）
+            markets=sorted({item.candle_type for item in items}),
             start=request.start,
             end=request.end,
-            interval=request.interval,  # 使用所有时间周期
+            interval=request.interval,
             max_workers=request.max_workers,
-            candle_type=request.candle_type,
-            symbols=request.symbols,
-            save_dir=request.save_dir,
             data_type=request.data_type,
-            market=request.market,
+            settle=request.settle,
+            mode=request.mode,
+            # 统一入口的类别标签：任务列表按类别过滤靠它，别只靠 data_type 猜
+            asset_class=items[0].asset_class,
         )
 
         logger.info(f"创建下载任务成功，任务ID: {task_id}")
@@ -760,31 +676,33 @@ class DataService:
             from config import get_config
             from utils.db_session import get_db_session
 
-            from ..db.models import CryptoSymbol
+            from ..db.models import CryptoInstrument
 
             # 计价货币过滤（使用数据库 quote 字段）
             # 显式传 all 表示不限；传具体值按该值过滤；不传才回落到系统配置的计价货币。
             # 配置口径会把列表锁死成 USDT，前端「计价货币」筛选 chips（BTC/ETH）因此永远为空。
             with get_db_session() as db:
                 # 查询数据库中的货币对
-                query = db.query(CryptoSymbol).filter(CryptoSymbol.exchange == exchange)
+                venue = exchange.strip().upper()
+                query = db.query(CryptoInstrument).filter(CryptoInstrument.venue == venue)
 
-                # 应用类型过滤条件
+                # 应用类型过滤条件（旧 API 用 future，新目录用 swap）
                 if crypto_type:
-                    query = query.filter(CryptoSymbol.type == crypto_type)
+                    instrument_class = "swap" if crypto_type == "future" else crypto_type
+                    query = query.filter(CryptoInstrument.instrument_class == instrument_class)
 
                 if quote:
                     if quote.lower() != "all":
-                        query = query.filter(CryptoSymbol.quote == quote.upper())
+                        query = query.filter(CryptoInstrument.quote == quote.upper())
                 else:
                     quote_currency = get_config("quote", "USDT")
                     logger.info(f"系统配置计价货币: quote={quote_currency}")
                     if quote_currency:
-                        query = query.filter(CryptoSymbol.quote == quote_currency)
+                        query = query.filter(CryptoInstrument.quote == quote_currency)
 
                 # 应用 symbol 过滤条件
                 if filter:
-                    query = query.filter(CryptoSymbol.symbol.contains(filter))
+                    query = query.filter(CryptoInstrument.raw_symbol.contains(filter))
 
                 # 获取总数量
                 total = query.count()
@@ -799,13 +717,13 @@ class DataService:
                 for symbol in paginated_symbols:
                     symbols_list.append(
                         {
-                            "symbol": symbol.symbol,
+                            "symbol": symbol.raw_symbol,
                             "base": symbol.base,
                             "quote": symbol.quote,
-                            "active": symbol.active,
-                            "precision": json.loads(symbol.precision),
-                            "limits": json.loads(symbol.limits),
-                            "type": symbol.type,
+                            "active": symbol.status == "active",
+                            "precision": json.loads(symbol.precision) if symbol.precision else {},
+                            "limits": json.loads(symbol.limits) if symbol.limits else {},
+                            "type": "future" if symbol.instrument_class == "swap" else symbol.instrument_class,
                         }
                     )
 
@@ -962,74 +880,6 @@ class DataService:
 
         return {"success": True, "message": "查询任务列表成功", "result": result}
 
-    def get_kline_data(
-        self,
-        symbol: str,
-        interval: str,
-        market_type: str = "crypto",
-        crypto_type: str | None = "spot",
-        start_time: str | int | None = None,
-        end_time: str | int | None = None,
-        limit: int | None = 5000,
-        order: str = "desc",
-    ) -> dict[str, Any]:
-        """获取K线数据
-
-        从数据库中查询指定交易对和周期的K线数据，支持不同市场类型
-
-        Args:
-            symbol: 交易商标识
-            interval: 时间周期
-            market_type: 市场类型，可选值：stock（股票）、futures（期货）、crypto（加密货币），默认crypto
-            crypto_type: 加密货币类型，当market_type为crypto时必填，可选值：spot（现货）、future（合约），默认spot
-            start_time: 开始时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
-            end_time: 结束时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
-            limit: 返回数量限制，默认5000条
-            order: 取数方向，asc=窗口内从最早端取（行情回放分块用），desc=从最新端取（默认）
-
-        Returns:
-            Dict[str, Any]: 包含K线数据的字典
-        """
-        if self.db is None:
-            msg = "数据库会话未初始化"
-            raise ValueError(msg)
-
-        logger.info(
-            f"查询K线数据: symbol={symbol}, interval={interval}, market_type={market_type}, crypto_type={crypto_type}, start_time={start_time}, end_time={end_time}, limit={limit}, order={order}"
-        )
-
-        # 导入K线数据工厂
-        from .kline_factory import KlineDataFactory
-
-        try:
-            # 创建对应的K线数据获取器
-            fetcher = KlineDataFactory.create_fetcher(market_type, crypto_type)
-
-            # 使用获取器获取K线数据
-            result = fetcher.fetch_kline_data(
-                db=self.db,
-                symbol=symbol,
-                interval=interval,
-                start_time=start_time,
-                end_time=end_time,
-                limit=limit,
-                order=order,
-            )
-
-            logger.info(
-                f"查询K线数据成功: symbol={symbol}, interval={interval}, count={len(result.get('kline_data', []))}"
-            )
-
-            return result
-        except Exception as e:
-            logger.error(f"查询K线数据失败: {e}")
-            logger.exception(e)
-            return {
-                "success": False,
-                "message": f"查询K线数据失败: {e!s}",
-                "kline_data": [],
-            }
-
     def get_product_list(
         self,
         market_type: str = "crypto",
@@ -1081,13 +931,12 @@ class DataService:
                 "total": 0,
             }
 
-    def async_download_crypto(self, task_id: str, request: DownloadCryptoRequest):
+    def async_download_crypto(self, task_id: str, request: DownloadCryptoRequest, items: list):
         """异步下载加密货币数据
 
         根据 data_type 路由到不同的采集路径：
-        - K 线类（kline/markPriceKlines/indexPriceKlines/premiumIndexKlines）：
-          沿用原有 GetData 多周期遍历逻辑
-        - 归档/衍生类：通过 DataCollector.collect() 统一入口
+        - K 线类：按 (Venue, spot/future) 分组，每组一个 GetData 遍历时间周期；
+        - 归档/衍生类：通过 DataCollector.collect() 统一入口（仍是无 Venue 的旧布局）。
         """
         try:
             from ..schemas.data import _KLINE_TYPES
@@ -1097,12 +946,10 @@ class DataService:
             # 开始任务
             task_manager.start_task(task_id)
 
-            # K 线类：沿用原有逻辑（遍历时间周期）
             if request.data_type in _KLINE_TYPES:
-                self._async_download_kline(task_id, request)
+                self._async_download_kline(task_id, request, items)
             else:
-                # 归档/衍生类：使用 DataCollector 统一入口
-                self._async_download_other(task_id, request)
+                self._async_download_other(task_id, request, items)
 
             # 更新任务状态为已完成
             task_manager.complete_task(task_id)
@@ -1113,19 +960,28 @@ class DataService:
             # 更新任务状态为失败
             task_manager.fail_task(task_id, error_message=str(e))
 
-    def _async_download_kline(self, task_id: str, request: DownloadCryptoRequest):
-        """K线类异步下载：interval 之间并行，每个 interval 内 symbol 由 threading 并行"""
-        total_intervals = len(request.interval)
-        total_symbols = len(request.symbols)
-        total_tasks = total_intervals * total_symbols
+    @staticmethod
+    def _group_by_venue(items: list) -> dict[tuple[str, str], list]:
+        """(Venue, candle_type) → 标的；两种口径不同的组不能共用一个下载器。"""
+        groups: dict[tuple[str, str], list] = {}
+        for item in items:
+            groups.setdefault((item.venue, item.candle_type), []).append(item)
+        return groups
 
-        # 启动哨兵（所有周期共用一行；并发后无法再按周期轮换哨兵行）
+    def _async_download_kline(self, task_id: str, request: DownloadCryptoRequest, items: list):
+        """K线类异步下载：区间之间并行；同区间内按 Venue 分组，组内 symbol 由 threading 并行。"""
+        total_intervals = len(request.interval)
+        total_instruments = len(items)
+        total_tasks = total_intervals * total_instruments
+        groups = self._group_by_venue(items)
+
+        # 启动哨兵（所有组共用一行；并发后无法再按周期轮换哨兵行）
         task_manager.update_progress(
             task_id=task_id,
             current="启动",
             completed=0,
             total=total_tasks,
-            status=f"正在下载 {', '.join(request.interval)} × {', '.join(request.symbols)}...",
+            status=f"正在下载 {', '.join(request.interval)} × {total_instruments} 个标的（{len(groups)} 个市场）...",
             interval="all",
             detail=False,
         )
@@ -1133,13 +989,17 @@ class DataService:
         # 参数穿透修复：此前写死 1，前端 max_workers 被静默忽略；
         # schema 已限 1-8，此处兜底夹紧，防直接构造 request 的路径越界
         max_workers = max(1, min(int(request.max_workers or 1), 8))
-        logger.info(f"任务 {task_id} 开始: {total_intervals} 个周期 × {total_symbols} 个货币对，并发度 {max_workers}")
+        logger.info(
+            f"任务 {task_id} 开始: {total_intervals} 个周期 × {total_instruments} 个标的 × "
+            f"{len(groups)} 个市场，并发度 {max_workers}"
+        )
 
-        async def run_interval(interval: str):
+        async def run_group(interval: str, venue: str, candle_type: str, group: list):
+            ids_by_raw = {item.raw_symbol: item.instrument_id for item in group}
             get_data = GetData(
-                symbols=",".join(request.symbols),
-                exchange=request.exchange,
-                candle_type=request.candle_type,
+                symbols=",".join(item.raw_symbol for item in group),
+                exchange=venue,
+                candle_type=candle_type,
                 start=request.start,
                 end=request.end,
                 interval=interval,
@@ -1147,14 +1007,17 @@ class DataService:
                 mode=request.mode,
             )
 
-            # 每周期独立计数器：同一周期内多 symbol 线程并发回调，递增必须持锁
+            # 每组独立计数器：组内多 symbol 线程并发回调，递增必须持锁
             symbol_completed = 0
             counter_lock = threading.Lock()
+            group_size = len(group)
 
             def download_progress_callback(symbol, current, total_count, failed_count, status="downloading"):
                 nonlocal symbol_completed
                 try:
                     symbol_progress_pct = (current / total_count * 100) if total_count > 0 else 0
+                    # 下载器只认 raw；进度行用回完整 ID，前端/明细才能区分同 raw 的不同 Venue
+                    instrument_id = ids_by_raw.get(symbol, symbol)
 
                     if status in ["completed", "failed"] and symbol_progress_pct >= 99.9:
                         with counter_lock:
@@ -1162,18 +1025,18 @@ class DataService:
 
                     task_manager.update_progress(
                         task_id=task_id,
-                        current=symbol,
+                        current=instrument_id,
                         completed=symbol_progress_pct,
                         total=100,
-                        # min 封顶防越界: 终态回调晚于计数递增时, +1 可能超出 total_symbols, 出现 "[3/2]" 之类
-                        status=f"[{min(symbol_completed + 1, total_symbols)}/{total_symbols}] {symbol} {interval}: {status}",
+                        # min 封顶防越界: 终态回调晚于计数递增时, +1 可能超出组大小, 出现 "[3/2]" 之类
+                        status=f"[{min(symbol_completed + 1, group_size)}/{group_size}] {instrument_id} {interval}: {status}",
                         symbol_progress=round(symbol_progress_pct, 1),
                         interval=interval,
                     )
                 except Exception as e:
                     logger.warning(f"推送下载进度失败: {e}")
 
-            # run() 同步阻塞(内部自建事件循环)，丢线程池；每周期互不共享可变状态
+            # run() 同步阻塞(内部自建事件循环)，丢线程池；每组互不共享可变状态
             await asyncio.to_thread(get_data.run, progress_callback=download_progress_callback)
 
             task_manager.update_progress(
@@ -1181,15 +1044,21 @@ class DataService:
                 current=f"{interval}",
                 completed=100,
                 total=100,
-                status=f"{interval} 数据下载完成",
+                status=f"{venue} {interval} 数据下载完成",
                 symbol_progress=100.0,
                 interval=interval,
                 detail=False,
             )
-            logger.info(f"时间周期 {interval} 数据下载完成")
+            logger.info(f"{venue} 时间周期 {interval} 数据下载完成")
 
         async def _run_all():
-            await asyncio.gather(*(run_interval(i) for i in request.interval))
+            await asyncio.gather(
+                *(
+                    run_group(interval, venue, candle_type, group)
+                    for interval in request.interval
+                    for (venue, candle_type), group in groups.items()
+                )
+            )
 
         asyncio.run(_run_all())
 
@@ -1205,17 +1074,22 @@ class DataService:
             detail=False,
         )
 
-    def _async_download_other(self, task_id: str, request: DownloadCryptoRequest):
-        """归档/衍生类异步下载：per-symbol 并发执行"""
+    def _async_download_other(self, task_id: str, request: DownloadCryptoRequest, items: list):
+        """归档/衍生类异步下载：per-symbol 并发执行（单 Venue，旧布局）。"""
         # 函数内 import：便于测试 monkeypatch data_collector.DataCollector 生效
         from ..services.data_collector import DataCollector
 
-        logger.info(f"使用 DataCollector 下载 {request.data_type} 数据，市场: {request.market}")
+        # 衍生数据的市场段：现货 spot；合约优先取请求里的 settle 提示，缺省 um
+        market = items[0].deriv_market
+        if market != "spot" and request.settle:
+            market = request.settle
+        logger.info(f"使用 DataCollector 下载 {request.data_type} 数据，市场: {market}")
 
-        total_symbols = len(request.symbols)
+        total_symbols = len(items)
         stats = {"completed": 0, "failed_symbols": []}
 
-        def collect_one(symbol: str) -> tuple[str, str | None]:
+        def collect_one(item) -> tuple[str, str | None]:
+            symbol = item.instrument_id
             # 线程内读到 stats 旧值仅影响"正在下载"行的显示，无正确性问题。
             # 子任务行坐标是 per-symbol 的(0/1)，不是任务级累计值
             task_manager.update_progress(
@@ -1224,7 +1098,7 @@ class DataService:
                 completed=0,
                 total=1,
                 failed=0,
-                status=f"正在下载 {request.data_type} ({request.market}) {symbol}...",
+                status=f"正在下载 {request.data_type} ({market}) {symbol}...",
                 interval="",
                 symbol_progress=0.0,
             )
@@ -1232,8 +1106,8 @@ class DataService:
                 collector = DataCollector()
                 collector.collect(
                     data_type=request.data_type,
-                    market=request.market,
-                    symbols=[symbol],
+                    market=market,
+                    symbols=[item.raw_symbol],
                     intervals=request.interval or None,
                     start=request.start,
                     end=request.end,
@@ -1246,7 +1120,7 @@ class DataService:
                 return symbol, str(e)
 
         async def _run_all():
-            return await asyncio.gather(*(asyncio.to_thread(collect_one, s) for s in request.symbols))
+            return await asyncio.gather(*(asyncio.to_thread(collect_one, item) for item in items))
 
         # gather 保序：stats 写在主线程独占段（gather 返回后），无需加锁
         for symbol, error in asyncio.run(_run_all()):
@@ -1303,47 +1177,8 @@ class DataService:
             detail=False,
         )
 
-    def export_crypto_data(self, request: ExportCryptoRequest) -> dict[str, Any]:
-        """导出加密货币数据
 
-        Args:
-            request: 导出加密货币数据请求
-
-        Returns:
-            Dict[str, Any]: 包含导出结果的数据
-        """
-        logger.info(f"开始导出加密货币数据，请求参数: {request.model_dump()}")
-
-        try:
-            # 实例化导出工具（复用当前服务的数据库会话）
-            export_data = ExportData(db=self.db)
-
-            # 执行导出
-            result = export_data.export_kline_data(
-                symbols=request.symbols,
-                interval=request.interval,
-                start=request.start,
-                end=request.end,
-                exchange=request.exchange,
-                candle_type=request.candle_type,
-                save_dir=request.save_dir,
-                max_workers=request.max_workers,
-                auto_download=request.auto_download,
-            )
-
-            logger.info(f"加密货币数据导出完成，结果: {result}")
-            return {"success": True, "message": "加密货币数据导出成功", "data": result}
-        except Exception as e:
-            logger.error(f"导出加密货币数据失败: {e}")
-            logger.exception(e)
-            return {
-                "success": False,
-                "message": f"导出加密货币数据失败: {e!s}",
-                "data": {},
-            }
-
-
-class CryptoSymbolService:
+class CryptoInstrumentService:
     """加密货币对同步服务类
 
     提供加密货币对同步相关的业务逻辑

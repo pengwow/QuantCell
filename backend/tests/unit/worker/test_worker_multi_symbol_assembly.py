@@ -202,16 +202,12 @@ def test_paper_gateway_validation_and_public_config(monkeypatch):
         )
     with pytest.raises(ValueError, match="仅支持 binance"):
         manager._assemble_rule_paper_driver(
-            1, instances, base, "1m", [instrument_id], exchange="okx", market_type="swap"
+            1, instances, base, "1m", [instrument_id], exchange="okx", instrument_class="swap"
         )
     with pytest.raises(ValueError, match=r"仅支持.*永续"):
-        manager._assemble_rule_paper_driver(1, instances, base, "1m", [instrument_id], market_type="unknown")
+        manager._assemble_rule_paper_driver(1, instances, base, "1m", [instrument_id], instrument_class="spot")
 
-    # market_type 的历史 spot 默认值不再改变完整 ID 的合约类别。
-    for market_type in ("spot", "future", "futures", "swap"):
-        manager._assemble_rule_paper_driver(1, instances, base, "1m", [instrument_id], market_type=market_type)
-
-    driver, _ = manager._assemble_rule_paper_driver(1, instances, base, "1m", [instrument_id], market_type="swap")
+    driver, _ = manager._assemble_rule_paper_driver(1, instances, base, "1m", [instrument_id], instrument_class="swap")
     config = driver.kwargs["gateway_config"]
     assert config.api_key == ""
     assert config.testnet is True
@@ -227,17 +223,22 @@ def test_paper_gateway_validation_and_public_config(monkeypatch):
 
     spot_instances = {"BTCUSDT.BINANCE": _FakeStrategy("BTCUSDT.BINANCE")}
     with pytest.raises(ValueError, match="仅支持 USDT-M 永续"):
-        manager._assemble_rule_paper_driver(1, spot_instances, base, "1m", ["BTCUSDT.BINANCE"], market_type="spot")
+        manager._assemble_rule_paper_driver(1, spot_instances, base, "1m", ["BTCUSDT.BINANCE"], instrument_class="spot")
 
 
-def test_trading_config_default_spot_is_paper_swap_alias(monkeypatch):
-    """真实 API 缺省会被 TradingConfig 填成 spot；paper 历史 K 线本就走 USDT-M fapi。"""
+def test_worker_trading_config_paper_swap(monkeypatch):
+    """新契约：paper 也显式记录 crypto/swap，不再依赖 spot 默认别名。"""
     import strategy.models  # 注册 Worker.strategy 的 ORM relationship
     from worker.models import Worker
     from worker.schemas import TradingConfig
 
-    config = TradingConfig(exchange="binance")
-    assert config.market_type == "spot"
+    config = TradingConfig(
+        asset_class="crypto",
+        venue="BINANCE",
+        instrument_class="swap",
+        trading_mode="paper",
+    )
+    assert config.instrument_class == "swap"
     stored = Worker(id=1, name="default-market", strategy_id=1)
     stored.set_trading_config_dict(config.model_dump())
     worker = types.SimpleNamespace(
@@ -257,7 +258,7 @@ def test_trading_config_default_spot_is_paper_swap_alias(monkeypatch):
     monkeypatch.setattr(
         manager,
         "_assemble_rule_paper_driver",
-        lambda *args, **kwargs: captured.update(market_type=kwargs["market_type"]) or (object(), False),
+        lambda *args, **kwargs: captured.update(instrument_class=kwargs["instrument_class"]) or (object(), False),
     )
     monkeypatch.setattr(
         "backtest.strategy_loader_service.StrategyLoaderService.load_strategy",
@@ -279,7 +280,7 @@ def test_trading_config_default_spot_is_paper_swap_alias(monkeypatch):
 
     monkeypatch.setattr("worker.strategy_manager.threading.Thread", _ImmediateThread)
     assert asyncio.run(manager._do_start_strategy(1, worker)) is True
-    assert captured["market_type"] == "spot"
+    assert captured["instrument_class"] == "swap"
 
 
 def test_paper_gateway_connect_failure_marks_worker_error(monkeypatch):
@@ -565,7 +566,13 @@ def _startup_worker_stub(worker_id: int):
         exchange="binance",
         trading_mode="paper",
         strategy=types.SimpleNamespace(strategy_type="rule", name="dual_ma", parameters={}),
-        get_trading_config_dict=lambda: {"interval": "1m", "market_type": "spot", "trading_mode": "paper"},
+        get_trading_config_dict=lambda: {
+            "asset_class": "crypto",
+            "venue": "BINANCE",
+            "instrument_class": "swap",
+            "interval": "1m",
+            "trading_mode": "paper",
+        },
         get_instrument_ids=lambda: ["BTCUSDT-PERP.BINANCE"],
         get_config_dict=lambda: {},
     )

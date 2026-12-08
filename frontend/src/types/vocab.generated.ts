@@ -98,6 +98,11 @@ export const VOCAB_CATALOG =
           "note": "保证金配置语境专用词。"
         },
         {
+          "term": "margin_rate",
+          "kind": "reserved",
+          "note": "合约规格的交易所保证金率（futures_instruments.margin_rate / 前端 attributes.margin_rate）。描述合约参数，不是账户已用保证金；账户口径仍用 margin_used / margin_ratio。"
+        },
+        {
           "term": "margin",
           "kind": "banned",
           "note": "裸 margin 前缀仅保留上列保证金配置语境，其余组合禁止。"
@@ -115,7 +120,7 @@ export const VOCAB_CATALOG =
         {
           "term": "BASE/QUOTE",
           "kind": "reserved",
-          "note": "展开格式（expand_symbol），仅用于 Rust 引擎 instrument key、leverage 键与前端展示；计价币后缀表按长度匹配（_SYMBOL_QUOTES：USDT/USDC/USD/BTC/ETH），识别不出时原样返回不做猜测。"
+          "note": "展开格式（expand_symbol），仅用于 Rust 引擎 instrument key、leverage 键与前端展示；计价币后缀表按长度匹配（_SYMBOL_QUOTES：USDT/USDC/USD/BTC/ETH），识别不出报价币时不再猜测拆分；含 ':' 的跨市场命名空间标识直接透传。"
         }
       ]
     },

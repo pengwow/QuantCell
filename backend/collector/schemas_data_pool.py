@@ -30,7 +30,7 @@ class DataPoolBase(BaseModel):
         ...,
         description="数据池类型",
         examples=["crypto"],
-        pattern="^(stock|crypto)$",
+        pattern="^(stock|crypto|futures)$",
     )
     description: str | None = Field(
         default=None,
@@ -87,7 +87,7 @@ class DataPoolUpdate(BaseModel):
         default=None,
         description="数据池类型",
         examples=["crypto"],
-        pattern="^(stock|crypto)$",
+        pattern="^(stock|crypto|futures)$",
     )
     description: str | None = Field(
         default=None,
@@ -214,7 +214,7 @@ class DataPoolAssetAdd(BaseModel):
         ...,
         description="资产类型：stock 或 crypto",
         examples=["crypto"],
-        pattern="^(stock|crypto)$",
+        pattern="^(stock|crypto|futures)$",
     )
 
 

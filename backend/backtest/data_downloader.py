@@ -350,18 +350,32 @@ class BacktestDataDownloader:
 
             logger.info(f"创建下载任务: {normalized_symbol} {interval}, 范围: {earliest_start} ~ {latest_end}")
 
-            # 创建下载请求
+            # 创建下载请求：身份用 instrument_id；回测自下载写死 Binance，
+            # 所以这里能直接由 raw 反推 ID，不必查标的目录
+            from collector.services.instrument_resolver import CollectionInstrument
+            from instrument_ids import crypto_instrument_id
+
+            instrument_class = "swap" if crypto_type in ("futures", "future") else "spot"
+            instrument_id = str(crypto_instrument_id(normalized_symbol, "BINANCE", instrument_class))
             download_request = DownloadCryptoRequest(
-                exchange="binance",
-                symbols=[normalized_symbol],
+                instrument_ids=[instrument_id],
                 interval=[interval],
                 start=earliest_start.isoformat() if earliest_start else None,
                 end=latest_end.isoformat() if latest_end else None,
-                candle_type=crypto_type if crypto_type in ["spot", "futures"] else "spot",
+                data_type="kline",
             )
+            items = [
+                CollectionInstrument(
+                    instrument_id=instrument_id,
+                    asset_class="crypto",
+                    instrument_class=instrument_class,
+                    venue="BINANCE",
+                    raw_symbol=normalized_symbol,
+                )
+            ]
 
             # 创建下载任务
-            task_result = self.data_service.create_download_task(download_request)
+            task_result = self.data_service.create_download_task(download_request, items)
 
             if not task_result.get("success"):
                 logger.error(f"创建下载任务失败: {task_result.get('error')}")

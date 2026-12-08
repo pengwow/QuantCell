@@ -255,19 +255,23 @@ def build_config_rows(backtest_config: dict, view_instrument_id: str, capital_mo
     mode_label = {"shared": "共享资金池（单账户）", "per_symbol": "独立资金池（每品种各一份初始资金）"}.get(
         capital_mode, capital_mode or "—"
     )
+    asset_labels = {"crypto": "加密", "stock": "股票", "futures": "期货"}
+    instrument_labels = {"spot": "现货", "swap": "永续", "equity": "A 股", "futures": "期货"}
+    currency = cfg.get("base_currency") or (
+        "CNY" if cfg.get("asset_class") == "stock" else "USDT" if cfg.get("asset_class") == "crypto" else ""
+    )
     rows = [
+        ("资产类别", asset_labels.get(cfg.get("asset_class"), cfg.get("asset_class") or "—")),
+        ("交易所", cfg.get("venue") or "—"),
+        ("合约类别", instrument_labels.get(cfg.get("instrument_class"), cfg.get("instrument_class") or "—")),
         ("交易标的", "、".join(instrument_ids) or "—"),
         ("K线周期", cfg.get("interval") or "—"),
         ("时间范围", f"{cfg.get('start_time') or '—'} ~ {cfg.get('end_time') or '—'}"),
-        ("初始资金", f"{cfg.get('initial_cash', '—')} {cfg.get('base_currency') or ''}".strip()),
+        ("初始资金", f"{cfg.get('initial_cash', '—')} {currency}".strip()),
         ("资金使用方式", mode_label),
     ]
-    for extra in ("candle_type", "market_type"):
-        if cfg.get(extra):
-            rows.append((extra, cfg[extra]))
-    if cfg.get("trading_mode") == "equity":
-        rows.append(("市场", "cn_a（沪深主板 A 股）"))
-        rows.append(("币种", cfg.get("base_currency") or "CNY"))
+    if cfg.get("asset_class") == "stock":
+        rows.append(("币种", currency))
         rows.append(
             (
                 "佣金/印花税/过户费",

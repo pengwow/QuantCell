@@ -7,7 +7,9 @@ Worker API数据模型定义
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from markets.catalog import AssetClass, InstrumentClass
 
 from .vocab import PositionSide, Side
 
@@ -22,23 +24,38 @@ class InstrumentsConfig(BaseModel):
 
 
 class TradingConfig(BaseModel):
-    """交易配置"""
+    """交易配置：市场身份与执行环境分离。"""
 
-    exchange: str = Field(default="binance", description="交易所")
+    model_config = ConfigDict(extra="forbid")
+
+    asset_class: AssetClass = Field(..., description="资产类别: crypto/stock/futures")
+    venue: str = Field(..., description="交易所 Venue，如 BINANCE")
+    instrument_class: InstrumentClass = Field(..., description="合约类别: spot/swap/equity/futures")
     instruments_config: InstrumentsConfig = Field(
         default_factory=lambda: InstrumentsConfig(type="instruments", instrument_ids=[], pool_id=None, pool_name=None),
         description="统一标的配置",
     )
     interval: str = Field(default="1h", description="K线周期（canonical 键，旧名 timeframe 已废弃）")
-    market_type: str = Field(default="spot", description="市场类型: spot/future")
     trading_mode: str = Field(default="paper", description="交易模式: paper/testnet/live")
+    migration_status: str | None = Field(default=None, description="存量迁移标记；不参与执行")
+    migration_error: str | None = Field(default=None, description="存量迁移失败原因；不参与执行")
+
+    @field_validator("venue")
+    @classmethod
+    def _normalize_venue(cls, value: str) -> str:
+        normalized = str(value or "").strip().upper()
+        if not normalized:
+            raise ValueError("venue 不能为空")
+        return normalized
 
     @model_validator(mode="before")
     @classmethod
     def _accept_legacy_timeframe(cls, data):
         """API 双接受：旧客户端仍可发 timeframe，映射为 interval。双键期随迁移退役后移除。"""
-        if isinstance(data, dict) and "timeframe" in data and "interval" not in data:
-            data = {**data, "interval": data["timeframe"]}
+        if isinstance(data, dict) and "timeframe" in data:
+            data = dict(data)
+            timeframe = data.pop("timeframe")
+            data.setdefault("interval", timeframe)
         return data
 
 

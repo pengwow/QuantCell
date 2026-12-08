@@ -8,6 +8,8 @@ from backtest.schemas import BacktestConfig
 
 def _base_payload(**overrides):
     payload = {
+        "asset_class": "crypto",
+        "venue": "BINANCE",
         "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE"],
         "start_time": "2025-01-01 00:00:00",
         "end_time": "2025-01-31 23:59:59",

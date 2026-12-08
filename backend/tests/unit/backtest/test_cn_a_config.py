@@ -8,13 +8,12 @@ from backtest.schemas import BacktestConfig
 
 def _cn_config(**overrides):
     base = dict(
+        asset_class="stock",
+        venue="XSHG",
         instrument_ids=["600000.XSHG"],
         start_time="2025-12-01",
         end_time="2025-12-05",
-        trading_mode="equity",
-        market="cn_a",
         interval="1d",
-        base_currency="CNY",
         capital_mode="per_symbol",
     )
     base.update(overrides)
@@ -23,18 +22,16 @@ def _cn_config(**overrides):
 
 def test_valid_cn_a_config():
     cfg = _cn_config(commission_rate=0.00025, stamp_duty_rate=0.0005, transfer_fee_rate=0.00001)
-    assert cfg.trading_mode == "equity"
-    assert cfg.base_currency == "CNY"
+    assert cfg.asset_class == "stock"
+    assert cfg.venue == "XSHG"
     assert cfg.commission_rate == 0.00025
 
 
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"market": ""}, "market=cn_a"),
-        ({"market": "spot"}, "仅支持 market=cn_a"),
+        ({"venue": "XSHE"}, "venue"),
         ({"interval": "1h"}, "仅支持 interval=1d"),
-        ({"base_currency": "USDT"}, "CNY"),
         ({"capital_mode": "shared"}, "per_symbol"),
         ({"instrument_ids": ["688001.XSHG"]}, "不支持"),
         ({"instrument_ids": ["BTCUSDT.BINANCE"]}, "A 股市场标的"),
@@ -63,12 +60,24 @@ def test_cn_a_allows_multiple_symbols_on_same_venue():
     assert len(cfg.instrument_ids) == 2
 
 
-def test_crypto_defaults_unchanged():
+def test_crypto_requires_asset_class_and_venue():
     cfg = BacktestConfig(
+        asset_class="crypto",
+        venue="BINANCE",
         instrument_ids=["BTCUSDT.BINANCE"],
         start_time="2025-01-01",
         end_time="2025-01-02",
     )
-    assert cfg.trading_mode == "spot"
-    assert cfg.market == ""
-    assert cfg.base_currency == "USDT"
+    assert cfg.asset_class == "crypto"
+    assert cfg.venue == "BINANCE"
+
+
+@pytest.mark.parametrize("legacy", [{"trading_mode": "spot"}, {"market": "cn_a"}, {"base_currency": "USDT"}])
+def test_legacy_backtest_fields_are_rejected(legacy):
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        BacktestConfig(
+            instrument_ids=["BTCUSDT.BINANCE"],
+            start_time="2025-01-01",
+            end_time="2025-01-02",
+            **legacy,
+        )

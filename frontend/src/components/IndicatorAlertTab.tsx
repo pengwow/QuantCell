@@ -4,9 +4,10 @@
  * 在指标编辑器内展示/管理当前指标的信���提醒规则：
  * 规则列表（启停、测试发送、删除）+ 新建规则弹窗。
  * 条件语义与后端 indicators/alerts.py 对齐：gt/lt 比较最新值，cross_up/cross_down 比较最近两根。
+ * 标的身份走统一 instrument_id（市场三元组 + InstrumentSelect），raw symbol 只在数据层出现。
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BellOutlined,
   EyeOutlined,
@@ -32,7 +33,11 @@ import {
 } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { indicatorApi, notificationApi } from '../api';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import type { AssetClass, InstrumentClass } from '@/market/types';
+import { buildCryptoInstrumentId } from '@/utils/instrumentId';
+import { SYSTEM_CONFIG } from '@/pages/data/dataConfig';
 
 interface AlertRule {
   id: number;
@@ -40,6 +45,8 @@ interface AlertRule {
   /** 系统内置指标标识（builtin_alerts.py 的 key），indicator_id=0 时由它指向指标 */
   builtin_id?: string | null;
   name: string;
+  /** 统一标的身份；旧规则为 null，此时只能用派生 symbol 展示 */
+  instrument_id?: string | null;
   symbol: string;
   interval: string;
   market_type: string;
@@ -110,7 +117,7 @@ interface IndicatorAlertTabProps {
   indicatorName?: string;
   /** 内置指标的输出线列表，plot_name 变为下拉选择 */
   builtinPlots?: string[];
-  /** 图表当前交易对，作为新建规则的默认 symbol */
+  /** 图表当前标的（raw 或完整 ID），拼出新建规则的默认 instrument_id */
   defaultSymbol?: string;
   /** 图表当前周期，作为新建规则的默认 interval */
   defaultPeriod?: string;
@@ -134,6 +141,22 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
   const [form] = Form.useForm();
   // 提醒间隔单位（useWatch 保证改单位时校验规则立即使用新值换算）
   const frequencyUnit = (Form.useWatch('frequency_unit', form) as string | undefined) ?? 'minute';
+  // 市场三元组：标的身份由它决定；用户改市场时清空已选 instrument_id，避免旧身份残留
+  const alertAssetClass = (Form.useWatch('asset_class', form) as AssetClass | undefined) ?? 'crypto';
+  const alertVenue = Form.useWatch('venue', form) as string | undefined;
+  const alertClass = Form.useWatch('instrument_class', form) as InstrumentClass | undefined;
+  // 默认标的身份：图表当前 raw（或已是完整 ID）+ 系统交易所 + 现货；解析失败留空由用户自选
+  const defaultIdentity = useMemo(() => {
+    if (!defaultSymbol) return undefined;
+    try {
+      const instrumentId = buildCryptoInstrumentId(defaultSymbol, SYSTEM_CONFIG.exchange, 'spot');
+      const [compact, venue] = instrumentId.split('.');
+      const instrumentClass: InstrumentClass = compact.endsWith('-PERP') ? 'swap' : 'spot';
+      return { instrumentId, venue, instrumentClass };
+    } catch {
+      return undefined;
+    }
+  }, [defaultSymbol]);
   // 通知渠道可用性状态（无效项置灰 + 原因提示 + 去配置入口)
   const [channelStatuses, setChannelStatuses] = useState<ChannelStatus[]>([]);
   const [channelChecking, setChannelChecking] = useState(false);
@@ -248,8 +271,6 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
       // 换算结果由表单 validator 保证 >= 1 分钟；Math.round 只兜浮点误差
       frequency: minutes,
       indicator_id: builtinId ? 0 : indicatorId,
-      market_type: 'crypto',
-      crypto_type: 'spot',
       ...(builtinId ? { builtin_id: builtinId } : {}),
     };
   };
@@ -323,7 +344,18 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
     },
     {
       title: t('indicator.alertTarget'),
-      render: (_: unknown, rule: AlertRule) => `${rule.symbol} · ${rule.interval}`,
+      render: (_: unknown, rule: AlertRule) => (
+        <Space size={4} wrap>
+          <span>{`${rule.instrument_id || rule.symbol} · ${rule.interval}`}</span>
+          {!rule.instrument_id && (
+            <Tooltip title={t('indicator.alertLegacyHint')}>
+              <Tag color="warning" style={{ marginInlineEnd: 0 }}>
+                {t('indicator.alertLegacy')}
+              </Tag>
+            </Tooltip>
+          )}
+        </Space>
+      ),
     },
     {
       title: t('indicator.alertChannels'),
@@ -428,10 +460,13 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
           form={form}
           className="qc-form"
           layout="vertical"
-          // 默认值对齐弹窗外层：规则名=当前指标名、交易对/周期=图表当前值；间隔默认 30 分钟
+          // 默认值对齐弹窗外层：规则名=当前指标名、标的/周期=图表当前值；间隔默认 30 分钟
           initialValues={{
             name: indicatorName,
-            symbol: defaultSymbol ?? '',
+            instrument_id: defaultIdentity?.instrumentId,
+            asset_class: 'crypto',
+            venue: defaultIdentity?.venue ?? SYSTEM_CONFIG.exchange.toUpperCase(),
+            instrument_class: defaultIdentity?.instrumentClass ?? 'spot',
             interval: defaultPeriod || '1h',
             op: 'gt',
             threshold: 0,
@@ -443,17 +478,31 @@ const IndicatorAlertTab: React.FC<IndicatorAlertTabProps> = ({
           <Form.Item name="name" label={t('indicator.alertName')}>
             <Input placeholder={t('indicator.alertNamePlaceholder')} maxLength={100} />
           </Form.Item>
+          <MarketSelectionFields
+            feature="alert"
+            onSelectionChange={(_selection, reason) => {
+              // 市场变了就用旧 instrument_id 会指向别的交易所行情，直接清空重选
+              if (reason === 'user') form.setFieldValue('instrument_id', undefined);
+            }}
+          />
           <Space size="middle" style={{ display: 'flex' }}>
             <Form.Item
-              name="symbol"
+              name="instrument_id"
               label={t('indicator.alertSymbol')}
               rules={[{ required: true, message: t('indicator.alertSymbolRequired') }]}
-              style={{ width: 260 }}
+              style={{ width: 300 }}
             >
-              {/* 全站共用标的池（compact 口径 BTCUSDT），输入关键词实时匹配 */}
-              <SymbolSelect
-                valueFormat="compact"
+              {/* 只返回完整 InstrumentId（SYMBOL.VENUE），venue/类别由上面的市场字段显式给出 */}
+              <InstrumentSelect
+                assetClass={alertAssetClass}
+                venue={alertVenue}
+                instrumentClass={alertClass}
                 placeholder={t('indicator.alertSymbolPlaceholder')}
+                query={
+                  alertVenue
+                    ? { exchange: alertVenue, type: alertClass === 'swap' ? 'future' : 'spot' }
+                    : undefined
+                }
               />
             </Form.Item>
             <Form.Item name="interval" label={t('indicator.alertPeriod')} style={{ width: 120 }}>

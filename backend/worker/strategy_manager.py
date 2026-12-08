@@ -135,12 +135,9 @@ def _paper_gateway_enabled(params: dict[str, Any]) -> bool:
     return bool(params.get("book_gateway_enabled", False))
 
 
-def _normalize_paper_market_type(value: Any) -> str:
-    """paper 的 spot 是历史表单默认值，但 K 线一直走 USDT-M fapi，按永续别名处理。"""
-    market_type = str(value or "swap")
-    if market_type in ("spot", "future", "futures", "swap"):
-        return "swap"
-    raise ValueError("实时 gateway 簿当前仅支持 binance USDT-M 永续行情")
+def _price_plan_market_type(instrument_class: str) -> str:
+    """Price-plan/ticker API 仍用 spot/futures 口径；只在边界转换。"""
+    return "futures" if str(instrument_class or "").strip().lower() == "swap" else "spot"
 
 
 def _resolve_book_replay_path(raw_path: Any) -> Path:
@@ -570,7 +567,7 @@ class StrategyManager:
         strategy_name: str,
         ref_prices: dict[str, float | None],
         exchange: str,
-        market_type: str,
+        price_plan_market_type: str,
     ) -> None:
         """ref 缺失（None/<=0）的标的一律用启动实时价重锚，就地补齐 ref_prices。
 
@@ -594,9 +591,8 @@ class StrategyManager:
         if not plan_capable:
             return
 
-        # market_type 口径不统一（trading_config 可能给 future、RL 标 swap、
-        # ticker 端点认 futures）：别名归一后取价，仍不认识则 fetch 抛错兜 pending
-        mtype = {"future": "futures", "swap": "futures"}.get(market_type, market_type)
+        # 价格计划/ticker 端点认 spot/futures；调用方已从 instrument_class 转换。
+        mtype = {"future": "futures", "swap": "futures"}.get(price_plan_market_type, price_plan_market_type)
         from instrument_ids import to_raw_symbol
 
         for instrument_id, ref in ref_prices.items():
@@ -803,15 +799,13 @@ class StrategyManager:
             from instrument_ids import InstrumentId, raw_instrument_map
 
             trading_config = worker.get_trading_config_dict() if hasattr(worker, "get_trading_config_dict") else {}
-            config_exchange = trading_config.get("exchange")
-            if hasattr(config_exchange, "value"):
-                config_exchange = config_exchange.value
-            if config_exchange and worker_exchange and str(config_exchange).lower() != str(worker_exchange).lower():
+            config_venue = trading_config.get("venue")
+            if config_venue and worker_exchange and str(config_venue).lower() != str(worker_exchange).lower():
                 raise ValueError(
                     f"worker {worker_id} 的 exchange 属性 {worker_exchange} 与 "
-                    f"trading_config.exchange {config_exchange} 不一致，拒绝启动"
+                    f"trading_config.venue {config_venue} 不一致，拒绝启动"
                 )
-            exchange = config_exchange or worker_exchange or "binance"
+            exchange = config_venue or worker_exchange or "BINANCE"
             exchange = str(exchange).strip().lower()
             instrument_ids = [
                 str(InstrumentId(value))
@@ -865,11 +859,11 @@ class StrategyManager:
                     # 实盘闸门（设计文档 9.4）：testnet 对账通过前不放行主网
                     msg = f"worker {worker_id} 配置了 RL 主网实盘（live），主网闸门尚未开放，请先使用 testnet 模式"
                     raise ValueError(msg)
-                market_type = trading_config.get("market_type", "spot")
+                instrument_class = trading_config.get("instrument_class", "swap")
                 if rl_mode == "testnet":
-                    self.start_rl_live(worker_id, params, timeframe, instrument_ids, exchange, market_type)
+                    self.start_rl_live(worker_id, params, timeframe, instrument_ids, exchange, instrument_class)
                 elif rl_mode == "paper":
-                    self.start_rl_paper(worker_id, params, timeframe, instrument_ids, exchange, market_type)
+                    self.start_rl_paper(worker_id, params, timeframe, instrument_ids, exchange, instrument_class)
                 else:
                     msg = (
                         f"worker {worker_id} 的 RL 策略 trading_mode={rl_mode} 不支持，"
@@ -944,7 +938,11 @@ class StrategyManager:
         # 缺失标的一律用启动实时价重锚（旧固化价不保留）；失败仍落 pending 占位
         try:
             await self._anchor_missing_refs_with_spot(
-                worker_id, strategy.name, ref_prices, exchange, trading_config.get("market_type", "spot")
+                worker_id,
+                strategy.name,
+                ref_prices,
+                exchange,
+                _price_plan_market_type(trading_config.get("instrument_class", "spot")),
             )
         except Exception as exc:
             logger.warning(f"price plan spot anchor failed worker_id={worker_id} err={exc}")
@@ -962,7 +960,7 @@ class StrategyManager:
                 timeframe,
                 instrument_ids,
                 exchange,
-                trading_config.get("market_type", "spot"),
+                trading_config.get("instrument_class", "swap"),
             )
             await self._finalize_start(worker_id, runtime, db)
             logger.info(f"[StrategyManager] 规则/LLM testnet 驱动循环已启动: worker_id={worker_id}")
@@ -977,7 +975,7 @@ class StrategyManager:
             timeframe,
             instrument_ids,
             exchange=exchange,
-            market_type=trading_config.get("market_type", "swap"),
+            instrument_class=trading_config.get("instrument_class", "swap"),
         )
 
         raw_symbols = [to_raw_symbol(instrument_id) for instrument_id in instrument_ids]
@@ -1067,7 +1065,7 @@ class StrategyManager:
         timeframe: str,
         instrument_ids: list[str],
         exchange: str = "binance",
-        market_type: str = "swap",
+        instrument_class: str = "swap",
     ) -> tuple[Any, bool]:
         """装配规则/LLM 策略的 PaperDriver（不启动泵线程，可独立测试）。
 
@@ -1121,7 +1119,8 @@ class StrategyManager:
                 raise ValueError("book_gateway_enabled 不能与 book_replay_path 同时配置")
             if exchange.lower() != "binance":
                 raise ValueError("实时 gateway 簿当前仅支持 binance USDT-M 永续行情")
-            _normalize_paper_market_type(market_type)
+            if str(instrument_class).lower() != "swap":
+                raise ValueError("实时 gateway 簿当前仅支持 binance USDT-M 永续行情")
             from axon_quant.exchange import ExchangeConfig, ExchangeId
 
             driver_kwargs["gateway_config"] = ExchangeConfig(
@@ -1339,7 +1338,7 @@ class StrategyManager:
         timeframe: str,
         instrument_ids: list[str],
         exchange: str,
-        market_type: str,
+        instrument_class: str,
     ) -> dict[str, Any]:
         """装配 RL 实盘 LiveDriver 并启动逐 tick 驱动线程（testnet）。
 
@@ -1356,7 +1355,7 @@ class StrategyManager:
             timeframe: K 线周期（驱动 bar 闭合节奏）
             instrument_ids: 统一标的 ID 列表，RL host 只挂第一个
             exchange: 交易所标识（v1 仅 binance）
-            market_type: 市场类型（v1 仅 swap/futures）
+            instrument_class: 合约类别（v1 仅 swap）
 
         Returns:
             运行态 dict：{driver, stop_event, thread, journal_path}
@@ -1367,10 +1366,10 @@ class StrategyManager:
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} RL 实盘暂只支持 binance，当前配置: {exchange}"
             raise ValueError(msg)
-        if market_type not in ("swap", "futures"):
+        if str(instrument_class).lower() != "swap":
             msg = (
-                f"worker {worker_id} RL 实盘 v1 仅支持永续合约（swap/futures），"
-                f"当前 market_type={market_type}，spot 暂不支持"
+                f"worker {worker_id} RL 实盘 v1 仅支持永续合约（swap），"
+                f"当前 instrument_class={instrument_class}，spot 暂不支持"
             )
             raise ValueError(msg)
 
@@ -1460,7 +1459,7 @@ class StrategyManager:
         timeframe: str,
         instrument_ids: list[str],
         exchange: str,
-        market_type: str,
+        instrument_class: str,
     ) -> dict[str, Any]:
         """装配规则/LLM 策略的实盘 LiveDriver 并启动逐 tick 驱动线程（testnet）。
 
@@ -1481,7 +1480,7 @@ class StrategyManager:
             timeframe: K 线周期（驱动 bar 闭合节奏）
             instrument_ids: 统一标的 ID 列表，逐标的挂载（共享账户多实例）
             exchange: 交易所标识（v1 仅 binance）
-            market_type: 市场类型（v1 仅 swap/futures）
+            instrument_class: 合约类别（v1 仅 swap）
 
         Returns:
             运行态 dict：{driver, stop_event, thread, journal_path}
@@ -1494,10 +1493,10 @@ class StrategyManager:
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} 实盘暂只支持 binance，当前配置: {exchange}"
             raise ValueError(msg)
-        if market_type not in ("swap", "futures"):
+        if str(instrument_class).lower() != "swap":
             msg = (
-                f"worker {worker_id} 实盘 v1 仅支持永续合约（swap/futures），"
-                f"当前 market_type={market_type}，spot 暂不支持"
+                f"worker {worker_id} 实盘 v1 仅支持永续合约（swap），"
+                f"当前 instrument_class={instrument_class}，spot 暂不支持"
             )
             raise ValueError(msg)
 
@@ -2035,7 +2034,7 @@ class StrategyManager:
         timeframe: str,
         instrument_ids: list[str],
         exchange: str,
-        market_type: str,
+        instrument_class: str,
     ) -> dict[str, Any]:
         """装配 RL paper 模拟盘 PaperDriver 并启动逐 bar 驱动线程。
 
@@ -2049,7 +2048,7 @@ class StrategyManager:
             timeframe: K 线周期（决定轮询节拍与 REST interval 参数）
             instrument_ids: 统一标的 ID 列表，RL host 只挂第一个
             exchange: 交易所标识（v1 仅 binance）
-            market_type: 市场类型（v1 仅 swap/futures）
+            instrument_class: 合约类别（v1 仅 swap）
 
         Returns:
             运行态 dict：{driver, stop_event, thread}（paper 无 journal，不做崩溃恢复）
@@ -2059,10 +2058,10 @@ class StrategyManager:
         if exchange.lower() != "binance":
             msg = f"worker {worker_id} RL paper 暂只支持 binance，当前配置: {exchange}"
             raise ValueError(msg)
-        if market_type not in ("swap", "futures"):
+        if str(instrument_class).lower() != "swap":
             msg = (
-                f"worker {worker_id} RL paper v1 仅支持永续合约（swap/futures），"
-                f"当前 market_type={market_type}，spot 暂不支持"
+                f"worker {worker_id} RL paper v1 仅支持永续合约（swap），"
+                f"当前 instrument_class={instrument_class}，spot 暂不支持"
             )
             raise ValueError(msg)
         if timeframe not in _PAPER_INTERVAL_SECONDS:

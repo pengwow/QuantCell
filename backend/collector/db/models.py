@@ -249,120 +249,95 @@ class DataPoolSnapshot(TimezoneAwareBase):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
 
-class CryptoSymbol(TimezoneAwareBase):
-    """加密货币对SQLAlchemy模型
+class InstrumentBase(TimezoneAwareBase):
+    """标的目录公共列（三张 *_instruments 表共用）。
 
-    对应crypto_symbols表的SQLAlchemy模型定义，用于存储加密货币对信息
+    身份列 instrument_id = SYMBOL.VENUE，由 instrument_ids.InstrumentId 生成；
+    asset_class 与 instrument_class 正交：crypto 永续是 crypto + swap。
     """
 
-    __tablename__ = "crypto_symbols"
+    __abstract__ = True
 
-    # 使用autoincrement=True实现自增主键，兼容SQLite和DuckDB
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    symbol = Column(String, nullable=False, index=True)
-    base = Column(String, nullable=False, index=True)
-    quote = Column(String, nullable=False, index=True)
-    exchange = Column(String, nullable=False, index=True)
-    active = Column(Boolean, default=True)
-    is_deleted = Column(Boolean, default=False, index=True)  # 软删除标记
-    precision = Column(Text, nullable=True)  # JSON字符串，存储精度信息
-    limits = Column(Text, nullable=True)  # JSON字符串，存储限制信息
-    type = Column(String, nullable=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
-
-    # 设置唯一约束，确保symbol + exchange的组合唯一
-    __table_args__ = (sqlalchemy.UniqueConstraint("symbol", "exchange", name="unique_symbol_exchange"),)
+    instrument_id = Column(String, primary_key=True)
+    asset_class = Column(String, nullable=False, index=True)
+    instrument_class = Column(String, nullable=False, index=True)
+    venue = Column(String, nullable=False, index=True)
+    raw_symbol = Column(String, nullable=False)
+    name = Column(String, nullable=True)
+    status = Column(String, nullable=False, default="active", index=True)
+    listed_at = Column(sqlalchemy.Date, nullable=True)
+    delisted_at = Column(sqlalchemy.Date, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, onupdate=func.now(), server_default=func.now())
 
 
-def decimal_or_zero(value: Any) -> Decimal:
-    """字符串/数值 → Decimal；非法输入（None/'None'/空串等）归零，不阻断主写入。
+class CryptoInstrument(InstrumentBase):
+    """加密货币市场（spot / swap），对应 crypto_instruments。"""
 
-    K线 volume 列是 DECIMAL(40, 8)（nullable=False），三张K线表与所有写入点
-    （kline_factory / kline_persistence / standalone_downloader）共用此转换。
-    """
-    if value is None:
-        return Decimal(0)
-    try:
-        return Decimal(str(value))
-    except InvalidOperation, ValueError:
-        return Decimal(0)
+    __tablename__ = "crypto_instruments"
 
+    base = Column(String, nullable=True)
+    quote = Column(String, nullable=True)
+    precision = Column(Text, nullable=True)  # JSON 字符串
+    limits = Column(Text, nullable=True)  # JSON 字符串
 
-class CryptoSpotKline(TimezoneAwareBase):
-    """加密货币现货K线数据SQLAlchemy模型
-
-    对应crypto_spot_klines表的SQLAlchemy模型定义，用于存储加密货币现货K线数据
-    """
-
-    __tablename__ = "crypto_spot_klines"
-
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    symbol = Column(String, nullable=False, index=True)
-    interval = Column(String, nullable=False, index=True)
-    # timestamp 纳秒整型（P2-14 数值收口：迁移 update_kline_timestamp_to_bigint DROP+create，存量可重拉）
-    timestamp = Column(sqlalchemy.BigInteger, nullable=False, index=True)
-    # OHLC 四列 DECIMAL（P2-11 价格域收口）：与 volume 同款（迁移 update_kline_ohlc_to_decimal DROP+create，存量可重拉），
-    # 写入统一 decimal_or_zero()，读出统一 float()，API/前端零感知
-    open = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    high = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    low = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    close = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    volume = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    unique_kline = Column(String, nullable=False, unique=True, index=True)
-    data_source = Column(String(50), nullable=False, default="unknown", index=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint(
+            "venue", "raw_symbol", "instrument_class", name="uq_crypto_instrument"
+        ),
+        sqlalchemy.CheckConstraint("asset_class = 'crypto'", name="ck_crypto_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class IN ('spot', 'swap')", name="ck_crypto_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_crypto_status"
+        ),
+    )
 
 
-class CryptoFutureKline(TimezoneAwareBase):
-    """加密货币合约K线数据SQLAlchemy模型
+class StockInstrument(InstrumentBase):
+    """A 股上市证券，对应 stock_instruments。"""
 
-    对应crypto_future_klines表的SQLAlchemy模型定义，用于存储加密货币合约K线数据
-    """
+    __tablename__ = "stock_instruments"
 
-    __tablename__ = "crypto_future_klines"
+    board = Column(String, nullable=True)
+    lot_size = Column(Integer, nullable=False, default=100)
+    currency = Column(String, nullable=False, default="CNY")
 
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    symbol = Column(String, nullable=False, index=True)
-    interval = Column(String, nullable=False, index=True)
-    # timestamp 纳秒整型（P2-14 数值收口：迁移 update_kline_timestamp_to_bigint DROP+create，存量可重拉）
-    timestamp = Column(sqlalchemy.BigInteger, nullable=False, index=True)
-    # OHLC 四列 DECIMAL，口径同 CryptoSpotKline（P2-11 价格域收口，见上注释）
-    open = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    high = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    low = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    close = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    volume = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    unique_kline = Column(String, nullable=False, unique=True, index=True)
-    data_source = Column(String(50), nullable=False, default="unknown", index=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", name="uq_stock_instrument"),
+        sqlalchemy.CheckConstraint("asset_class = 'stock'", name="ck_stock_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class = 'equity'", name="ck_stock_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_stock_status"
+        ),
+    )
 
 
-class StockKline(TimezoneAwareBase):
-    """股票K线数据SQLAlchemy模型
+class FuturesInstrument(InstrumentBase):
+    """期货合约，对应 futures_instruments。"""
 
-    对应stock_klines表的SQLAlchemy模型定义，用于存储股票K线数据
-    """
+    __tablename__ = "futures_instruments"
 
-    __tablename__ = "stock_klines"
+    underlying = Column(String, nullable=True)
+    multiplier = Column(sqlalchemy.DECIMAL(20, 8), nullable=True)
+    tick_size = Column(sqlalchemy.DECIMAL(20, 8), nullable=True)
+    margin_rate = Column(sqlalchemy.DECIMAL(10, 6), nullable=True)
+    expiry = Column(sqlalchemy.Date, nullable=True)
+    is_main = Column(Boolean, nullable=False, default=False)
 
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    symbol = Column(String, nullable=False, index=True)
-    interval = Column(String, nullable=False, index=True)
-    # timestamp 纳秒整型（P2-14 数值收口：迁移 update_kline_timestamp_to_bigint DROP+create，存量可重拉）
-    timestamp = Column(sqlalchemy.BigInteger, nullable=False, index=True)
-    # OHLC 四列 DECIMAL，口径同 CryptoSpotKline / CryptoFutureKline（P2-11 价格域收口，见上注释）
-    open = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    high = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    low = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    close = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    volume = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    unique_kline = Column(String, nullable=False, unique=True, index=True)
-    data_source = Column(String(50), nullable=False, default="unknown", index=True)
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
+    __table_args__ = (
+        sqlalchemy.UniqueConstraint("venue", "raw_symbol", name="uq_futures_instrument"),
+        sqlalchemy.CheckConstraint("asset_class = 'futures'", name="ck_futures_asset_class"),
+        sqlalchemy.CheckConstraint(
+            "instrument_class = 'futures'", name="ck_futures_instrument_class"
+        ),
+        sqlalchemy.CheckConstraint(
+            "status IN ('active', 'suspended', 'delisted')", name="ck_futures_status"
+        ),
+    )
 
 
 class InstrumentSpecRecord(TimezoneAwareBase):
@@ -392,36 +367,6 @@ class InstrumentSpecRecord(TimezoneAwareBase):
 
     __table_args__ = (
         sqlalchemy.UniqueConstraint("venue", "raw_symbol", "instrument_class", name="unique_instrument_spec"),
-    )
-
-
-class CnADailyKline(TimezoneAwareBase):
-    """A 股日线行情（AKShare 下载落库，仅 raw 不复权）。
-
-    与旧 stock_klines 完全隔离：旧表无 venue/source 维度，不能证明来源，
-    不参与新 A 股回测。本表唯一键含 venue/source，同 raw 不同场所/来源的数据
-    不会互相覆盖；timestamp 为 UTC 纳秒整型。
-    """
-
-    __tablename__ = "cn_a_daily_klines"
-
-    id = Column(Integer, primary_key=True, autoincrement=True, index=True)
-    instrument_id = Column(String(120), nullable=False, index=True)
-    venue = Column(String(16), nullable=False, index=True)
-    raw_symbol = Column(String(32), nullable=False, index=True)
-    source = Column(String(32), nullable=False, index=True)  # akshare_tx / akshare_em
-    timestamp = Column(sqlalchemy.BigInteger, nullable=False, index=True)  # UTC 纳秒
-    open = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    high = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    low = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    close = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))
-    volume = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))  # 股
-    amount = Column(sqlalchemy.DECIMAL(40, 8), nullable=False, default=Decimal(0))  # 元
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
-    updated_at = Column(DateTime(timezone=True), onupdate=func.now(), server_default=func.now())
-
-    __table_args__ = (
-        sqlalchemy.UniqueConstraint("venue", "raw_symbol", "source", "timestamp", name="unique_cn_a_daily_kline"),
     )
 
 

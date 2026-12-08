@@ -441,7 +441,7 @@ VenueEventEnvelope
 
 ## 9. API 与前端调整方向
 
-1. **标的选择器**：按市场、venue、类别筛选，展示名称与完整 ID；选中值始终是 `instrument_id`。
+1. **标的选择器**：按市场、venue、类别筛选，展示名称与完整 ID；选中值始终是 `instrument_id`。已落地共享实现：`GET /markets/catalog` 提供资产类别/Venue/instrument class 与 feature 能力矩阵；前端 `src/market/` 的 `MarketSelectionFields` 负责三元组，交易/研究链路用 `InstrumentSelect`（只产出完整 ID），数据采集/提醒/因子/RL 等 raw 链路用 `RawSymbolSelect`。页面不再各自硬编码交易所或 `market_type` 选项。
 2. **动态能力表单**：根据 Instrument 显示交易时段、币种、乘数、到期日、T+1 等；不再由一个全局 `futures` 开关控制全部标的。
 3. **数据管理**：显示每个数据集的 venue、source、market type、覆盖区间和映射状态；未绑定数据不能被误选为某 ID。
 4. **回测配置**：显示复权方式、资金费完整性、公司行为和到期处理选项；不支持的组合在提交前说明原因。

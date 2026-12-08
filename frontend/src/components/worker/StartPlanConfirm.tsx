@@ -10,12 +10,13 @@ import { usePricePlan } from '../../hooks/usePricePlan';
 import PricePlanKlineChart from '../pricePlan/PricePlanKlineChart';
 import PricePlanSection from '../pricePlan/PricePlanSection';
 import { instrumentIdToRawSymbol, type InstrumentId } from '@/utils/instrumentId';
+import type { InstrumentClass } from '@/market/types';
 
 interface StartPlanConfirmProps {
   strategyName: string;
   instrumentIds: InstrumentId[];
-  exchange: string | null;
-  marketType: string | null;
+  venue: string | null;
+  instrumentClass: InstrumentClass | null;
   params: Record<string, unknown>;
   paramsByInstrument?: Record<InstrumentId, Record<string, unknown>>;
   refPricesRef: { current: Record<InstrumentId, number | null> };
@@ -34,8 +35,8 @@ function extractPriceError(err: unknown): string {
 const StartPlanConfirm: React.FC<StartPlanConfirmProps> = ({
   strategyName,
   instrumentIds,
-  exchange,
-  marketType,
+  venue,
+  instrumentClass,
   params,
   paramsByInstrument,
   refPricesRef,
@@ -46,6 +47,9 @@ const StartPlanConfirm: React.FC<StartPlanConfirmProps> = ({
     ? selected
     : (instrumentIds[0] ?? null);
 
+  // 行情接口沿用旧口径：exchange 小写、market_type=futures 表示永续。
+  const exchange = venue ? venue.toLowerCase() : null;
+  const marketType = instrumentClass === 'swap' ? 'futures' : instrumentClass === 'spot' ? 'spot' : null;
   const [prices, setPrices] = useState<Record<InstrumentId, number | null>>({});
   const [errors, setErrors] = useState<Record<InstrumentId, string>>({});
   const [loading, setLoading] = useState(false);

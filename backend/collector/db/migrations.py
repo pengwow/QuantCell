@@ -29,7 +29,7 @@ def add_missing_columns_from_models(session: Session, db_type: str) -> None:
 
     ponytail: 天花板=仅做「加列/加索引」这类可幂等叠加的变更；改名、删列、
     改类型、约束收紧无法自动推导，仍需专用迁移
-    （update_kline_volume_to_decimal、rename_kline_interval_columns 等）。
+    （rename_kline_interval_columns 等）。
     """
     from sqlalchemy import inspect as sa_inspect
 
@@ -535,114 +535,6 @@ def update_system_config_table(session: Session, db_type: str) -> None:
                 raise
 
     logger.info("system_config表结构更新完成")
-
-
-def update_kline_tables(session: Session, db_type: str) -> None:
-    """更新K线表结构，添加data_source字段
-
-    Args:
-        session: SQLAlchemy会话对象
-        db_type: 数据库类型（sqlite或duckdb）
-    """
-    logger.info("开始更新K线表结构...")
-
-    # 更新crypto_future_klines表
-    logger.info("更新crypto_future_klines表...")
-    try:
-        # 检查表是否存在
-        table_exists = False
-        if db_type == "sqlite":
-            table_exists = session.execute(
-                text("SELECT name FROM sqlite_master WHERE type='table' AND name='crypto_future_klines'")
-            ).fetchone()
-        elif db_type == "duckdb":
-            table_exists = session.execute(
-                text("SELECT table_name FROM information_schema.tables WHERE table_name='crypto_future_klines'")
-            ).fetchone()
-
-        if table_exists:
-            # 检查data_source列是否存在
-            column_exists = False
-            if db_type == "sqlite":
-                column_exists = session.execute(
-                    text("SELECT name FROM pragma_table_info('crypto_future_klines') WHERE name='data_source'")
-                ).fetchone()
-            elif db_type == "duckdb":
-                column_exists = session.execute(
-                    text(
-                        "SELECT column_name FROM information_schema.columns WHERE table_name='crypto_future_klines' AND column_name='data_source'"
-                    )
-                ).fetchone()
-
-            if not column_exists:
-                logger.info("为crypto_future_klines表添加data_source列...")
-                # 添加data_source列
-                session.execute(
-                    text(
-                        "ALTER TABLE crypto_future_klines ADD COLUMN data_source VARCHAR(50) NOT NULL DEFAULT 'unknown'"
-                    )
-                )
-                # 创建索引
-                session.execute(
-                    text(
-                        "CREATE INDEX IF NOT EXISTS ix_crypto_future_klines_data_source ON crypto_future_klines(data_source)"
-                    )
-                )
-                logger.info("crypto_future_klines表data_source列添加成功")
-            else:
-                logger.info("crypto_future_klines表data_source列已存在，跳过")
-        else:
-            logger.info("crypto_future_klines表不存在，跳过")
-    except Exception as e:
-        logger.error(f"更新crypto_future_klines表失败: {e}")
-
-    # 更新stock_klines表
-    logger.info("更新stock_klines表...")
-    try:
-        # 检查表是否存在
-        table_exists = False
-        if db_type == "sqlite":
-            table_exists = session.execute(
-                text("SELECT name FROM sqlite_master WHERE type='table' AND name='stock_klines'")
-            ).fetchone()
-        elif db_type == "duckdb":
-            table_exists = session.execute(
-                text("SELECT table_name FROM information_schema.tables WHERE table_name='stock_klines'")
-            ).fetchone()
-
-        if table_exists:
-            # 检查data_source列是否存在
-            column_exists = False
-            if db_type == "sqlite":
-                column_exists = session.execute(
-                    text("SELECT name FROM pragma_table_info('stock_klines') WHERE name='data_source'")
-                ).fetchone()
-            elif db_type == "duckdb":
-                column_exists = session.execute(
-                    text(
-                        "SELECT column_name FROM information_schema.columns WHERE table_name='stock_klines' AND column_name='data_source'"
-                    )
-                ).fetchone()
-
-            if not column_exists:
-                logger.info("为stock_klines表添加data_source列...")
-                # 添加data_source列
-                session.execute(
-                    text("ALTER TABLE stock_klines ADD COLUMN data_source VARCHAR(50) NOT NULL DEFAULT 'unknown'")
-                )
-                # 创建索引
-                session.execute(
-                    text("CREATE INDEX IF NOT EXISTS ix_stock_klines_data_source ON stock_klines(data_source)")
-                )
-                logger.info("stock_klines表data_source列添加成功")
-            else:
-                logger.info("stock_klines表data_source列已存在，跳过")
-        else:
-            logger.info("stock_klines表不存在，跳过")
-    except Exception as e:
-        logger.error(f"更新stock_klines表失败: {e}")
-
-    logger.info("K线表结构更新完成")
 
 
 def update_share_tokens_table(session: Session, db_type: str) -> None:
@@ -1171,126 +1063,6 @@ def rename_kline_interval_columns(session: Session, db_type: str) -> None:
             raise
 
 
-def update_kline_volume_to_decimal(session: Session, db_type: str) -> None:
-    """K线三表 volume 列从 String 重建为 DECIMAL(40, 8)（P2-4 B-11）。
-
-    SQLite/DuckDB 均不支持 ALTER COLUMN TYPE，且旧 String 列的存量 K 线数据
-    允许丢弃（可由交易所 REST/websocket 重新拉取），因此直接 DROP 后按当前
-    ORM 定义重建。新库的表已由 create_all 按 DECIMAL 建好，此处自动跳过（幂等）。
-
-    models 在函数内导入：迁移模块先于全量模型注册执行，顶部导入会拉起
-    worker 全模型链导致 mapper 过早 configure。
-    """
-    from sqlalchemy import Numeric
-    from sqlalchemy import inspect as sa_inspect
-
-    from . import models
-
-    kline_tables = [
-        ("crypto_spot_klines", models.CryptoSpotKline),
-        ("crypto_future_klines", models.CryptoFutureKline),
-        ("stock_klines", models.StockKline),
-    ]
-    bind = session.get_bind()
-    inspector = sa_inspect(bind)
-    for table_name, model in kline_tables:
-        if not inspector.has_table(table_name):
-            logger.info(f"{table_name} 表不存在（首次建库由 create_all 负责），跳过 volume 类型迁移")
-            continue
-        cols = {c["name"]: c["type"] for c in inspector.get_columns(table_name)}
-        if isinstance(cols.get("volume"), Numeric):
-            logger.info(f"{table_name}.volume 已是 DECIMAL，跳过")
-            continue
-        logger.warning(f"{table_name}.volume 为 {cols.get('volume')!r}，删除旧表并按新模型重建（存量K线数据丢弃）")
-        session.execute(text(f"DROP TABLE {table_name}"))
-        # SQLite 的 DDL 参与事务：先提交 DROP，create() 在新连接上才看得到旧表已删除
-        session.commit()
-        model.__table__.create(bind=bind)
-        logger.info(f"{table_name} 重建完成（volume DECIMAL(40, 8)）")
-
-
-def update_kline_ohlc_to_decimal(session: Session, db_type: str) -> None:
-    """K线三表 OHLC 四列从 String 重建为 DECIMAL(40, 8)（P2-11 价格域收口）。
-
-    策略与 update_kline_volume_to_decimal（P2-4 B-11）一致：旧 String 列的存量
-    K线允许丢弃（可由交易所/数据源重新拉取），直接 DROP 后按当前 ORM 重建；
-    新库已由 create_all 按 DECIMAL 建好，此处自动跳过（幂等）。timestamp 列
-    仍为纳秒字符串，不在价格域范围内，不动。
-
-    models 在函数内导入：迁移模块先于全量模型注册执行，顶部导入会拉起
-    worker 全模型链导致 mapper 过早 configure。
-    """
-    from sqlalchemy import Numeric
-    from sqlalchemy import inspect as sa_inspect
-
-    from . import models
-
-    kline_tables = [
-        ("crypto_spot_klines", models.CryptoSpotKline),
-        ("crypto_future_klines", models.CryptoFutureKline),
-        ("stock_klines", models.StockKline),
-    ]
-    ohlc_cols = ("open", "high", "low", "close")
-    bind = session.get_bind()
-    inspector = sa_inspect(bind)
-    for table_name, model in kline_tables:
-        if not inspector.has_table(table_name):
-            logger.info(f"{table_name} 表不存在（首次建库由 create_all 负责），跳过 OHLC 类型迁移")
-            continue
-        cols = {c["name"]: c["type"] for c in inspector.get_columns(table_name)}
-        if all(isinstance(cols.get(c), Numeric) for c in ohlc_cols):
-            logger.info(f"{table_name}.OHLC 已是 DECIMAL，跳过")
-            continue
-        logger.warning(f"{table_name} OHLC 存在非 DECIMAL 列，删除旧表并按新模型重建（存量K线数据丢弃）")
-        session.execute(text(f"DROP TABLE {table_name}"))
-        # SQLite 的 DDL 参与事务：先提交 DROP，create() 在新连接上才看得到旧表已删除
-        session.commit()
-        model.__table__.create(bind=bind)
-        logger.info(f"{table_name} 重建完成（OHLC DECIMAL(40, 8)）")
-
-
-def update_kline_timestamp_to_bigint(session: Session, db_type: str) -> None:
-    """K线三表 timestamp 列从 String 重建为 BigInteger 纳秒整型（P2-14 数值收口）。
-
-    策略与 update_kline_ohlc_to_decimal（P2-11）一致：旧 String 列的存量 K线
-    允许丢弃（可由交易所/数据源重新拉取），直接 DROP 后按当前 ORM 重建；
-    新库已由 create_all 按 BigInteger 建好，此处自动跳过（幂等）。唯一键
-    unique_kline 内嵌的时间戳文本随 DataAdapter 一并按纳秒重新生成，不在
-    本迁移中做数据搬迁。
-
-    models 在函数内导入：迁移模块先于全量模型注册执行，顶部导入会拉起
-    worker 全模型链导致 mapper 过早 configure。
-    """
-    from sqlalchemy import BigInteger
-    from sqlalchemy import inspect as sa_inspect
-
-    from . import models
-
-    kline_tables = [
-        ("crypto_spot_klines", models.CryptoSpotKline),
-        ("crypto_future_klines", models.CryptoFutureKline),
-        ("stock_klines", models.StockKline),
-    ]
-    bind = session.get_bind()
-    inspector = sa_inspect(bind)
-    for table_name, model in kline_tables:
-        if not inspector.has_table(table_name):
-            logger.info(f"{table_name} 表不存在（首次建库由 create_all 负责），跳过 timestamp 类型迁移")
-            continue
-        cols = {c["name"]: c["type"] for c in inspector.get_columns(table_name)}
-        if isinstance(cols.get("timestamp"), BigInteger):
-            logger.info(f"{table_name}.timestamp 已是 BIGINT，跳过")
-            continue
-        logger.warning(
-            f"{table_name}.timestamp 为 {cols.get('timestamp')!r}，删除旧表并按新模型重建（存量K线数据丢弃）"
-        )
-        session.execute(text(f"DROP TABLE {table_name}"))
-        # SQLite 的 DDL 参与事务：先提交 DROP，create() 在新连接上才看得到旧表已删除
-        session.commit()
-        model.__table__.create(bind=bind)
-        logger.info(f"{table_name} 重建完成（timestamp BIGINT 纳秒整型）")
-
-
 def run_migrations() -> None:
     """运行所有迁移脚本
 
@@ -1330,18 +1102,6 @@ def run_migrations() -> None:
 
             # 更新system_config表结构，添加name列
             update_system_config_table(session, db_type)
-
-            # 更新K线表结构，添加data_source列
-            update_kline_tables(session, db_type)
-
-            # K线三表 volume 列 String→DECIMAL 重建（P2-4 B-11，旧数据可删）
-            update_kline_volume_to_decimal(session, db_type)
-
-            # K线三表 OHLC 四列 String→DECIMAL 重建（P2-11 价格域收口，旧数据可删）
-            update_kline_ohlc_to_decimal(session, db_type)
-
-            # K线三表 timestamp 列 String→BIGINT 纳秒整型重建（P2-14 数值收口，旧数据可删）
-            update_kline_timestamp_to_bigint(session, db_type)
 
             # 更新 share_tokens 表结构，补齐远端分发相关列
             update_share_tokens_table(session, db_type)

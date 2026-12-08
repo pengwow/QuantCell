@@ -23,6 +23,8 @@ class TestBacktestE2E:
                 "params": {"fast": 10, "slow": 30},
             },
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
@@ -68,6 +70,8 @@ class TestBacktestE2E:
             request_data = {
                 "strategy_config": {"strategy_name": strategy_name, "params": {}},
                 "backtest_config": {
+                    "asset_class": "crypto",
+                    "venue": "BINANCE",
                     "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": "1h",
                     "start_time": "2024-01-01 00:00:00",
@@ -94,6 +98,8 @@ class TestBacktestE2E:
         request_data = {
             "strategy_config": {"strategy_name": "nonexistent_strategy", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
@@ -120,6 +126,8 @@ class TestBacktestE2E:
         request_data = {
             "strategy_config": {"strategy_name": "dual_ma", "params": {"window": 10}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",
@@ -153,6 +161,8 @@ class TestBacktestE2E:
                 },
             },
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2024-01-01 00:00:00",

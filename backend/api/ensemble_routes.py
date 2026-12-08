@@ -6,6 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from common.schemas import ApiResponse
+from instrument_ids import InstrumentId
+from markets.capabilities import ensure_supported
+from markets.catalog import MarketSelectionError, infer_asset_class
+from markets.selection import instrument_class_for
 from services.ensemble_service import get_ensemble_service
 from services.rl_service import RLService
 from utils.auth import get_current_user
@@ -42,6 +46,15 @@ async def backtest_ensemble(
     current_user: dict = Depends(get_current_user),
 ):
     try:
+        instrument = InstrumentId(req.instrument_id)
+        is_perp = instrument.symbol.endswith("-PERP")
+        if is_perp != (req.candle_type == "future"):
+            raise MarketSelectionError(
+                "instrument_class_mismatch",
+                f"{req.instrument_id} 与 candle_type={req.candle_type} 的合约类别不一致",
+            )
+        asset = infer_asset_class(instrument.venue)
+        ensure_supported("ensemble", asset, instrument.venue, instrument_class_for(asset, req.candle_type))
         # run_backtest 内部在行情边界反解 raw；对外只接受完整 instrument_id。
         result = RLService().run_backtest(
             model_path="",

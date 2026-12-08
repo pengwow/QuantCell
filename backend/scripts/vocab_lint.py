@@ -80,7 +80,7 @@ TERM_RULES: dict[str, dict] = {
         "regex": r"\bmargin\w*",
         "case_sensitive": False,
         # erase：词形本身合法的 term（snake canonical/reserved + TS camel 镜像），扫描前从违规检查层挖掉
-        "erase": r"\bmargin(?:_used|_mode|_applied|_ratio|_specs\w*|_asset|_equity|_by_instrument|_balance|(?:(?:usd|coin)_)?margin|(?:(?:initial|maint)_margin))\b|[Mm]argin(?:Used|Mode|Applied|Ratio|Specs?\w*|Asset|Equity|Initial|Maint|Balance)\b",
+        "erase": r"\bmargin(?:_used|_mode|_applied|_ratio|_rate|_specs\w*|_asset|_equity|_by_instrument|_balance|(?:(?:usd|coin)_)?margin|(?:(?:initial|maint)_margin))\b|[Mm]argin(?:Used|Mode|Applied|Ratio|Rate|Specs?\w*|Asset|Equity|Initial|Maint|Balance)\b",
         "context_allow": [
             r"margin(?:[A-Z]\w*)?\s*[:=]\s*[\"'0-9(.\[-]",  # CSS：margin: 8 / marginBottom: 16
             r"\.margins\(",  # matplotlib/empyrical 的_ax.margins 轴边距 API
@@ -99,6 +99,8 @@ TERM_RULES: dict[str, dict] = {
             r"asset_type, base, quote, margin",  # axon_bridge instrument 元组的文档注释
             r"Column\([\"']margin_ratio",  # alembic 历史迁移里的 DB 列（列保留，ORM 层已删）
             r"\.get\([\"']margin_(?:shortfall_count|settings)[\"']\)",  # 旧结果 JSON/任务行的兼容回退键
+            r"market_type\s*=\s*margin\b",  # 迁移脚本/测试里的遗留值 prose（market_type=margin 无等价执行路径）
+            r"crypto_instrument_class\(\s*[\"']margin[\"']\)",  # 遗留 ccxt market type "margin" → spot 的迁移映射测试
         ],
     },
     # interval 域：period 禁用于 K线频率；_period 后缀参数（bb_period 等）天然不命中

@@ -75,7 +75,8 @@ def evaluate_trial_payload(payload: dict[str, Any]) -> dict[str, Any]:
     # 不应该为了 import 本模块就把 pandas/axon_quant 拉起来
     from backtest.backtest_loop import BacktestLoop
     from backtest.data_provider import BacktestDataProvider
-    from instrument_ids import InstrumentId, to_raw_symbol, validate_instrument_ids_for_trading_mode
+    from backtest.markets import infer_asset_class, resolve_selection
+    from instrument_ids import InstrumentId, to_raw_symbol
     from strategy.base import StrategyConfig
     from strategy.templates.dual_ma import DualMA
 
@@ -85,12 +86,13 @@ def evaluate_trial_payload(payload: dict[str, Any]) -> dict[str, Any]:
         if fast >= slow:
             raise ValueError(f"fast({fast}) 必须小于 slow({slow})")
         instrument_id = str(InstrumentId(payload["instrument_id"]))
-        trading_mode = str(payload.get("trading_mode") or "spot")
-        validate_instrument_ids_for_trading_mode([instrument_id], trading_mode)
+        instrument_class = str(payload.get("instrument_class") or "spot")
+        venue = InstrumentId(instrument_id).venue
+        resolve_selection(infer_asset_class(venue), venue, [instrument_id])
         # 只有本地行情加载仍使用 raw symbol；策略配置与回测入口均保留完整 ID。
         symbol = to_raw_symbol(instrument_id)
-        candle_type = "future" if trading_mode == "futures" else "spot"
-        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]), candle_type)
+        candle_type = "future" if instrument_class == "swap" else "spot"
+        data = BacktestDataProvider().load_klines(symbol, str(payload["interval"]), candle_type, venue=venue)
         strategy = DualMA(
             StrategyConfig(
                 name="dual_ma",
@@ -102,7 +104,7 @@ def evaluate_trial_payload(payload: dict[str, Any]) -> dict[str, Any]:
             strategy=strategy,
             data=data,
             instrument_id=instrument_id,
-            trading_mode=trading_mode,
+            instrument_class=instrument_class,
             settle=str(payload.get("settle") or "usd_margin"),
             contract_size=float(payload.get("contract_size") or 1.0),
         )

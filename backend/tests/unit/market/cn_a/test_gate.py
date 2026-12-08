@@ -19,7 +19,7 @@ from market.cn_a.gate import (
     load_cn_trading_calendar,
 )
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "akshare"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "akshare"
 
 
 @pytest.fixture

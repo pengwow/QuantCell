@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session
 import strategy.models
 import worker.models
 from collector.db.database import Base
-from collector.db.models import CnADailyKline, MarketDataDataset
+from collector.db.models import MarketDataDataset
+from market.cn_a import parquet_store
 from market.cn_a.akshare_provider import cn_trade_date_to_utc_ns
 from market.cn_a.data import load_cn_a_backtest_data
 from market.cn_a.gate import CnDataGateError
 from market.cn_a.share import cn_a_share_spec, register_cn_a_spec
 
-FIXTURES = Path(__file__).resolve().parents[2] / "fixtures" / "akshare"
+FIXTURES = Path(__file__).resolve().parents[3] / "fixtures" / "akshare"
 
 
 @pytest.fixture
@@ -64,23 +65,22 @@ def _share_changes_empty() -> pd.DataFrame:
 
 
 def _seed_bars(db: Session, days: list[str], instrument_id: str = "600000.XSHG"):
-    for day in days:
-        ts = int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1e9)
-        db.add(
-            CnADailyKline(
-                instrument_id=instrument_id,
-                venue="XSHG",
-                raw_symbol="600000",
-                source="akshare_tx",
-                timestamp=ts,
-                open=Decimal(10),
-                high=Decimal(11),
-                low=Decimal("9.5"),
-                close=Decimal("10.5"),
-                volume=Decimal(1000000),
-                amount=Decimal(10500000),
-            )
-        )
+    frame = pd.DataFrame(
+        [
+            {
+                "timestamp": int(datetime.fromisoformat(day).replace(tzinfo=UTC).timestamp() * 1e9),
+                "open": 10.0,
+                "high": 11.0,
+                "low": 9.5,
+                "close": 10.5,
+                "volume": 1_000_000,
+                "amount": 10_500_000,
+                "source": "akshare_tx",
+            }
+            for day in days
+        ]
+    )
+    parquet_store.save_bars(instrument_id, frame)
     db.commit()
 
 
@@ -249,9 +249,11 @@ def test_invalid_ohlcv_in_stored_row_blocks_backtest(db_session):
     days = ["2025-12-01", "2025-12-02", "2025-12-03", "2025-12-04", "2025-12-05"]
     _seed_bars(db_session, days)
     _seed_dataset(db_session)
-    broken = db_session.scalars(select(CnADailyKline).where(CnADailyKline.instrument_id == "600000.XSHG")).first()
-    broken.high = Decimal("9.0")  # high < low，绕过下载校验直接改库也必须被读取门禁拦截
-    db_session.commit()
+    # 绕过下载校验直接改 parquet（high < low），读取门禁仍必须拦截
+    path = parquet_store.instrument_path("600000.XSHG")
+    broken = pd.read_parquet(path)
+    broken.loc[0, "high"] = 9.0
+    broken.to_parquet(path, engine="pyarrow", index=False)
     dividend = pd.DataFrame(
         json.loads((FIXTURES / "stock_history_dividend_detail_600000.json").read_text(encoding="utf-8"))["rows"]
     )

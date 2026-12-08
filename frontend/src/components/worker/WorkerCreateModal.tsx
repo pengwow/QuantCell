@@ -47,7 +47,11 @@ import type { CreateWorkerRequest, StrategyInfo } from '../../types/worker';
 import type { StrategyParam } from '../../types/backtest';
 import { renderStrategyParamInput } from '../strategyParams/paramInput';
 import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import type { MarketSelection } from '@/market/types';
+import { isSelectionReady } from '@/market/selection';
+import { fetchMarketCatalog } from '@/market/catalog';
 import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
@@ -69,14 +73,6 @@ const TIMEFRAMES = [
   { value: '1h', label: 'period_1h' },
   { value: '4h', label: 'period_4h' },
   { value: '1d', label: 'period_1d' },
-];
-
-// 市场类型
-// label 存 i18n key，渲染处经 t() 翻译
-const MARKET_TYPES = [
-  { value: 'spot', label: 'spot' },
-  { value: 'futures', label: 'futures' },
-  { value: 'margin', label: 'margin' },
 ];
 
 // 交易模式（与后端 worker/config.py 保持一致：live/testnet/paper）
@@ -108,7 +104,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
   const [loadingStrategies, setLoadingStrategies] = useState(false);
   // 交易所相关
   const [exchanges, setExchanges] = useState<{ value: string; label: string }[]>([]);
-  const [loadingExchanges, setLoadingExchanges] = useState(false);
 
   // 交易相关
 
@@ -129,17 +124,27 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
   // setFieldValue 不触发，正好用作"是否手输"的判定标志）
   const nameTouchedByUserRef = useRef(false);
 
-  // 价格计划自动预览所需表单直读：symbol/exchange/market_type 任一变化都会触发重新取价。
+  // 价格计划自动预览所需表单直读：symbol/venue/instrument_class 任一变化都会触发重新取价。
   // Form.useWatch 是 hook，必须无条件在组件顶层调用（不能放在条件里）
   const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
-  const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
-  const watchedMarketType = Form.useWatch('market_type', form) as string | undefined;
+  const watchedAssetClass = Form.useWatch('asset_class', form) as MarketSelection['assetClass'] | undefined;
+  const watchedVenue = Form.useWatch('venue', form) as string | undefined;
+  const watchedInstrumentClass = Form.useWatch('instrument_class', form) as
+    | MarketSelection['instrumentClass']
+    | undefined;
   const pricePlanStrategy =
     strategies.find((s) => s.id === selectedStrategyId && s.has_price_plan) ?? null;
   // 当前选中策略（RL 判定用：strategy_type === 'rl' 且多标的时提示只跑首标的）
   const selectedStrategyInfo = strategies.find((s) => s.id === selectedStrategyId) ?? null;
   // 预览与提交均使用完整 instrument_id，精确去重。
   const previewInstrumentIds = Array.from(new Set(watchedInstrumentIds ?? []));
+
+  // 用户改市场组合后旧的完整 ID 可能跨 Venue/品种，不做静默改写。
+  const handleMarketSelectionChange = (_selection: Partial<MarketSelection>, reason: 'user' | 'catalog') => {
+    if (reason !== 'user') return;
+    form.setFieldValue('instrumentIds', []);
+    setParamsByInstrument({});
+  };
 
   // 获取所有数据
   useEffect(() => {
@@ -194,7 +199,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
 
   // 获取已启用的交易所列表
   const fetchExchanges = async () => {
-    setLoadingExchanges(true);
     try {
       // GET /config/ 返回按 name 分组的配置：
       // { exchange: { 'exchange.binance.is_enabled': 'true', 'exchange.binance.name': 'Binance', ... } }
@@ -211,16 +215,16 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         if (parts[0] === 'exchange' && parts[2] === 'is_enabled' && value === 'true') {
           const scope = parts[1];
           const name = exchangeGroup[`exchange.${scope}.name`] || scope;
-          enabledExchanges.push({ value: scope, label: name });
+          enabledExchanges.push({ value: scope.toUpperCase(), label: name });
         }
       }
 
       // 如果没有从配置获取到，使用默认列表
       if (enabledExchanges.length === 0) {
         setExchanges([
-          { value: 'binance', label: 'Binance' },
-          { value: 'okx', label: 'OKX' },
-          { value: 'bybit', label: 'Bybit' },
+          { value: 'BINANCE', label: 'Binance' },
+          { value: 'OKX', label: 'OKX' },
+          { value: 'BYBIT', label: 'Bybit' },
         ]);
       } else {
         setExchanges(enabledExchanges);
@@ -229,12 +233,10 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       console.error('获取交易所列表失败:', error);
       // 使用默认列表
       setExchanges([
-        { value: 'binance', label: 'Binance' },
-        { value: 'okx', label: 'OKX' },
-        { value: 'bybit', label: 'Bybit' },
+        { value: 'BINANCE', label: 'Binance' },
+        { value: 'OKX', label: 'OKX' },
+        { value: 'BYBIT', label: 'Bybit' },
       ]);
-    } finally {
-      setLoadingExchanges(false);
     }
   };
 
@@ -244,7 +246,18 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       const values = await form.validateFields();
       setLoading(true);
 
-      // 自选组已由 SymbolSelect 按当前 exchange/market_type 展开为完整 ID。
+      const catalog = await fetchMarketCatalog();
+      if (
+        !isSelectionReady(catalog, 'worker', {
+          assetClass: values.asset_class,
+          venue: values.venue,
+          instrumentClass: values.instrument_class,
+        })
+      ) {
+        message.error(t('market_not_ready'));
+        return;
+      }
+      // 自选组已由 InstrumentSelect 按当前市场三元组展开为完整 ID。
       const instrumentIds = Array.from(new Set((values.instrumentIds as InstrumentId[] | undefined) ?? []));
       if (instrumentIds.length === 0) {
         message.error(t('worker_select_valid_trading_target'));
@@ -281,10 +294,11 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         strategy_name: selectedStrategy?.name || null,  // 策略名称（冗余存储）
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
         trading_config: {
-          exchange: values.exchange,
+          asset_class: values.asset_class,
+          venue: values.venue,
+          instrument_class: values.instrument_class,
           instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
           interval: values.interval,
-          market_type: values.market_type,
           trading_mode: values.trading_mode,
         },
         config: {
@@ -384,7 +398,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         className="qc-form"
         layout="vertical"
         initialValues={{
-          market_type: 'futures',
           trading_mode: 'paper',
           interval: '1h',
           initial_capital: 10000,
@@ -531,30 +544,13 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         {/* 交易配置 */}
         <Divider>{t('trading_config')}</Divider>
 
+        <MarketSelectionFields
+          feature="worker"
+          venueFilter={(venue) => exchanges.some((item) => item.value === venue)}
+          onSelectionChange={handleMarketSelectionChange}
+        />
+
         <Row gutter={16}>
-          <Col span={12}>
-            <Form.Item
-              name="exchange"
-              label={t('exchange')}
-              rules={[{ required: true, message: t('worker_please_select_exchange') }]}
-            >
-              <Select
-                placeholder={t('worker_select_exchange')}
-                loading={loadingExchanges}
-                showSearch
-                onChange={() => {
-                  form.setFieldValue('instrumentIds', []);
-                  setParamsByInstrument({});
-                }}
-              >
-                {exchanges.map((exchange) => (
-                  <Option key={exchange.value} value={exchange.value}>
-                    {exchange.label}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-          </Col>
           <Col span={12}>
             <Form.Item
               name="instrumentIds"
@@ -568,24 +564,20 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
               }
               rules={[{ required: true, message: t('please_select_trading_target') }]}
             >
-              <SymbolSelect
+              <InstrumentSelect
                 mode="multiple"
+                assetClass={watchedAssetClass ?? 'crypto'}
+                venue={watchedVenue}
+                instrumentClass={watchedInstrumentClass}
                 placeholder={t('select_trading_target')}
                 notFoundContent={t('no_trading_target')}
-                query={watchedExchange ? {
-                  exchange: watchedExchange,
-                  type: watchedMarketType === 'futures' ? 'future' : 'spot',
+                query={watchedVenue ? {
+                  exchange: watchedVenue,
+                  type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
                 } : undefined}
-                instrumentMode={{
-                  exchange: watchedExchange,
-                  marketType: watchedMarketType,
-                }}
               />
             </Form.Item>
           </Col>
-        </Row>
-
-        <Row gutter={16}>
           <Col span={12}>
             <Form.Item
               name="interval"
@@ -596,27 +588,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
                 {TIMEFRAMES.map((tf) => (
                   <Option key={tf.value} value={tf.value}>
                     {t(tf.label)}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item
-              name="market_type"
-              label={t('market_type')}
-              rules={[{ required: true, message: t('worker_please_select_market_type') }]}
-            >
-              <Select
-                placeholder={t('worker_select_market_type')}
-                onChange={() => {
-                  form.setFieldValue('instrumentIds', []);
-                  setParamsByInstrument({});
-                }}
-              >
-                {MARKET_TYPES.map((type) => (
-                  <Option key={type.value} value={type.value}>
-                    {t(type.label)}
                   </Option>
                 ))}
               </Select>
@@ -762,8 +733,8 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
           <PricePlanAutoPreview
             strategyName={pricePlanStrategy.name}
             instrumentIds={previewInstrumentIds}
-            exchange={watchedExchange}
-            marketType={watchedMarketType}
+            venue={watchedVenue}
+            instrumentClass={watchedInstrumentClass}
             params={previewParams}
             paramsByInstrument={paramsByInstrument}
           />

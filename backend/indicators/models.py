@@ -226,6 +226,10 @@ class IndicatorAlertRule(TimezoneAwareBase):
     # 系统内置指标标识（builtin_alerts.py 的 key，如 "sma"），与 indicator_id 二选一
     builtin_id = Column(String(50), nullable=True, index=True)
     name = Column(String(100), nullable=False, default="")
+    # 身份：SYMBOL.VENUE；旧行 NULL = 未迁移（raw 推不出 Venue，不猜）
+    instrument_id = Column(String(64), nullable=True, index=True)
+    # 派生字段（symbol/market_type/crypto_type）：深链与旧客户端展示用，
+    # instrument_id 非空时由服务端从 ID 反解写入，不参与评估口径
     symbol = Column(String(50), nullable=False)
     # K线周期，历史列名 period 已由迁移统一改名 interval（见 vocab.py 与 db.migrations）
     interval = Column(String(20), nullable=False, default="1h")

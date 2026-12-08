@@ -23,6 +23,7 @@ import {
   Spin,
   Typography,
   Flex,
+  Alert,
 } from 'antd';
 import {
   EditOutlined,
@@ -44,7 +45,11 @@ import RiskControlForm, {
 } from './RiskControlForm';
 import type { StrategyInfo, StrategyParameter, TradingConfig, UpdateWorkerRequest, Worker as WorkerModel } from '../../types/worker';
 import InstrumentParamOverrides from '../strategyParams/InstrumentParamOverrides';
-import SymbolSelect from '@/components/SymbolSelect';
+import InstrumentSelect from '@/components/InstrumentSelect';
+import MarketSelectionFields from '@/market/MarketSelectionFields';
+import type { MarketSelection } from '@/market/types';
+import { isSelectionReady } from '@/market/selection';
+import { fetchMarketCatalog } from '@/market/catalog';
 import type { InstrumentId } from '@/utils/instrumentId';
 
 const { Option } = Select;
@@ -110,14 +115,6 @@ const TIMEFRAMES = [
   { value: '1d', label: 'period_1d' },
 ];
 
-// 市场类型
-// label 存 i18n key，渲染处经 t() 翻译
-const MARKET_TYPES = [
-  { value: 'spot', label: 'spot' },
-  { value: 'futures', label: 'futures' },
-  { value: 'margin', label: 'margin' },
-];
-
 // 交易模式（与后端 worker/config.py 保持一致：live/testnet/paper）
 // label 存 i18n key，渲染处经 t() 翻译
 const TRADING_MODES = [
@@ -157,7 +154,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
 
   // 交易所相关
   const [exchanges, setExchanges] = useState<{ value: string; label: string }[]>([]);
-  const [loadingExchanges, setLoadingExchanges] = useState(false);
 
   // 交易相关
 
@@ -176,8 +172,27 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
   >({});
   const watchedInstrumentIds = Form.useWatch('instrumentIds', form) as InstrumentId[] | undefined;
   const instrumentIds = Array.from(new Set(watchedInstrumentIds ?? []));
-  const watchedExchange = Form.useWatch('exchange', form) as string | undefined;
-  const watchedMarketType = Form.useWatch('market_type', form) as string | undefined;
+  const watchedAssetClass = Form.useWatch('asset_class', form) as MarketSelection['assetClass'] | undefined;
+  const watchedVenue = Form.useWatch('venue', form) as string | undefined;
+  const watchedInstrumentClass = Form.useWatch('instrument_class', form) as
+    | MarketSelection['instrumentClass']
+    | undefined;
+  // 迁移脚本 unresolved 的 Worker：不自动回填默认市场，必须用户显式重选后才能保存。
+  // 初值直接从 worker prop 算，避免 500ms 表单回填前 autoFill 先猜出默认市场。
+  const [marketUnresolved, setMarketUnresolved] = useState(() => {
+    const tc = typeof worker?.trading_config === 'string'
+      ? JSON.parse(worker.trading_config || '{}')
+      : worker?.trading_config;
+    return tc?.migration_status === 'unresolved';
+  });
+  const [marketMigrationError, setMarketMigrationError] = useState<string | undefined>(undefined);
+  const handleMarketSelectionChange = (_selection: Partial<MarketSelection>, reason: 'user' | 'catalog') => {
+    if (reason !== 'user') return;
+    setMarketUnresolved(false);
+    setMarketMigrationError(undefined);
+    form.setFieldValue('instrumentIds', []);
+    setParamsByInstrument({});
+  };
   // 公共参数表单当前值：覆盖 Popover 里 string/json 占位显示「继承自公共值」
   const watchedAll = Form.useWatch([], form) as Record<string, unknown> | undefined;
   const baseValues = useMemo(() => {
@@ -198,6 +213,11 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     paramsRequestRef.current += 1;
     setParamOverridesReady(false);
     if (visible && worker) {
+      const tc = typeof worker.trading_config === 'string'
+        ? JSON.parse(worker.trading_config || '{}')
+        : worker.trading_config;
+      setMarketUnresolved(tc?.migration_status === 'unresolved');
+      setMarketMigrationError(tc?.migration_error);
       fetchStrategies();
       fetchExchanges();
       fetchRiskControl();
@@ -360,15 +380,19 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     // 获取当前策略 ID
     const currentStrategyId = worker.strategy_info?.id || worker.strategy_id;
 
+    const unresolved = tradingConfig.migration_status === 'unresolved';
+    setMarketUnresolved(unresolved);
+    setMarketMigrationError(tradingConfig.migration_error);
     form.setFieldsValue({
       name: worker.name,
       description: worker.description,
       strategy_id: currentStrategyId,
-      // 旧 symbols_config 不做别名兼容；缺失新字段时要求重新选择标的。
-      exchange: tradingConfig.exchange,
+      // unresolved 时三个市场字段留空；不自动回填看似可用的默认值。
+      asset_class: unresolved ? undefined : tradingConfig.asset_class,
+      venue: unresolved ? undefined : tradingConfig.venue,
+      instrument_class: unresolved ? undefined : tradingConfig.instrument_class,
       instrumentIds: instrumentsConfig?.instrument_ids ?? [],
       interval: tradingConfig.interval || '1h',
-      market_type: tradingConfig.market_type || 'futures',
       trading_mode: tradingConfig.trading_mode || 'paper',
       initial_capital: config.initial_capital || 10000,
       max_position_size: config.max_position_size || 0.1,
@@ -462,7 +486,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
 
   // 获取已启用的交易所列表
   const fetchExchanges = async () => {
-    setLoadingExchanges(true);
     try {
       // GET /config/ 返回按 name 分组的配置：
       // { exchange: { 'exchange.binance.is_enabled': 'true', 'exchange.binance.name': 'Binance', ... } }
@@ -479,15 +502,15 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         if (parts[0] === 'exchange' && parts[2] === 'is_enabled' && value === 'true') {
           const scope = parts[1];
           const name = exchangeGroup[`exchange.${scope}.name`] || scope;
-          enabledExchanges.push({ value: scope, label: name });
+          enabledExchanges.push({ value: scope.toUpperCase(), label: name });
         }
       }
 
       if (enabledExchanges.length === 0) {
         setExchanges([
-          { value: 'binance', label: 'Binance' },
-          { value: 'okx', label: 'OKX' },
-          { value: 'bybit', label: 'Bybit' },
+          { value: 'BINANCE', label: 'Binance' },
+          { value: 'OKX', label: 'OKX' },
+          { value: 'BYBIT', label: 'Bybit' },
         ]);
       } else {
         setExchanges(enabledExchanges);
@@ -495,12 +518,10 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     } catch (error) {
       console.error('获取交易所列表失败:', error);
       setExchanges([
-        { value: 'binance', label: 'Binance' },
-        { value: 'okx', label: 'OKX' },
-        { value: 'bybit', label: 'Bybit' },
+        { value: 'BINANCE', label: 'Binance' },
+        { value: 'OKX', label: 'OKX' },
+        { value: 'BYBIT', label: 'Bybit' },
       ]);
-    } finally {
-      setLoadingExchanges(false);
     }
   };
 
@@ -514,9 +535,24 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
 
     try {
       const values = await form.validateFields();
+      if (marketUnresolved) {
+        message.warning(t('worker_market_migration_unresolved'));
+        return;
+      }
       setLoading(true);
 
       // 自选组已展开为完整 instrument_id；旧 raw symbol 不会在本地补 venue。
+      const catalog = await fetchMarketCatalog();
+      if (
+        !isSelectionReady(catalog, 'worker', {
+          assetClass: values.asset_class,
+          venue: values.venue,
+          instrumentClass: values.instrument_class,
+        })
+      ) {
+        message.error(t('market_not_ready'));
+        return;
+      }
       const instrumentIds = Array.from(new Set(
         (values.instrumentIds as InstrumentId[] | undefined) ?? [],
       ));
@@ -576,10 +612,11 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         strategy_name: strategyName,
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
         trading_config: {
-          exchange: values.exchange,
+          asset_class: values.asset_class,
+          venue: values.venue,
+          instrument_class: values.instrument_class,
           instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
           interval: values.interval,
-          market_type: values.market_type,
           trading_mode: values.trading_mode,
         },
         config: {
@@ -672,7 +709,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
             type="primary"
             onClick={handleSubmit}
             loading={loading || loadingParams}
-            disabled={!paramOverridesReady}
+            disabled={!paramOverridesReady || marketUnresolved}
             icon={<EditOutlined />}
           >
             {t('save')}
@@ -788,30 +825,23 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         {/* 交易配置 */}
         <Divider>{t('trading_config')}</Divider>
 
+        {marketUnresolved && (
+          <Alert
+            type="warning"
+            showIcon
+            message={t('worker_market_migration_unresolved')}
+            description={marketMigrationError}
+            style={{ marginBottom: 12 }}
+          />
+        )}
+        <MarketSelectionFields
+          feature="worker"
+          venueFilter={(venue) => exchanges.some((item) => item.value === venue)}
+          autoFill={!marketUnresolved}
+          onSelectionChange={handleMarketSelectionChange}
+        />
+
         <Row gutter={16}>
-          <Col span={12}>
-            <Form.Item
-              name="exchange"
-              label={t('exchange')}
-              rules={[{ required: true, message: t('worker_please_select_exchange') }]}
-            >
-              <Select
-                placeholder={t('worker_select_exchange')}
-                loading={loadingExchanges}
-                showSearch
-                onChange={() => {
-                  form.setFieldValue('instrumentIds', []);
-                  setParamsByInstrument({});
-                }}
-              >
-                {exchanges.map((exchange) => (
-                  <Option key={exchange.value} value={exchange.value}>
-                    {exchange.label}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-          </Col>
           <Col span={12}>
             <Form.Item
               name="instrumentIds"
@@ -825,24 +855,20 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
               }
               rules={[{ required: true, message: t('please_select_trading_target') }]}
             >
-              <SymbolSelect
+              <InstrumentSelect
                 mode="multiple"
+                assetClass={watchedAssetClass ?? 'crypto'}
+                venue={watchedVenue}
+                instrumentClass={watchedInstrumentClass}
                 placeholder={t('select_trading_target')}
                 notFoundContent={t('no_trading_target')}
-                query={watchedExchange ? {
-                  exchange: watchedExchange,
-                  type: watchedMarketType === 'futures' ? 'future' : 'spot',
+                query={watchedVenue ? {
+                  exchange: watchedVenue,
+                  type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
                 } : undefined}
-                instrumentMode={{
-                  exchange: watchedExchange,
-                  marketType: watchedMarketType,
-                }}
               />
             </Form.Item>
           </Col>
-        </Row>
-
-        <Row gutter={16}>
           <Col span={12}>
             <Form.Item
               name="interval"
@@ -853,27 +879,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
                 {TIMEFRAMES.map((tf) => (
                   <Option key={tf.value} value={tf.value}>
                     {t(tf.label)}
-                  </Option>
-                ))}
-              </Select>
-            </Form.Item>
-          </Col>
-          <Col span={12}>
-            <Form.Item
-              name="market_type"
-              label={t('market_type')}
-              rules={[{ required: true, message: t('worker_please_select_market_type') }]}
-            >
-              <Select
-                placeholder={t('worker_select_market_type')}
-                onChange={() => {
-                  form.setFieldValue('instrumentIds', []);
-                  setParamsByInstrument({});
-                }}
-              >
-                {MARKET_TYPES.map((type) => (
-                  <Option key={type.value} value={type.value}>
-                    {t(type.label)}
                   </Option>
                 ))}
               </Select>

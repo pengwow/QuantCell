@@ -292,56 +292,46 @@ def fetch_cn_corporate_actions(raw_symbol: str) -> tuple[pd.DataFrame, pd.DataFr
 
 
 def save_daily_bars(db, bars: list[CnADailyBar], *, provider_version: str | None = PROVIDER_VERSION) -> int:
-    """按 (venue, raw, source, timestamp) 幂等写入日线并 upsert 数据集元数据。
+    """把日线写入 parquet（K 线不落 SQLite），并 upsert 数据集元数据。
+
+    K 线文件：`{data}/source/stock/{venue}/klines/1d/{raw_symbol}.parquet`，
+    按 timestamp 幂等（同一交易日重下覆盖为最新值）。`MarketDataDataset` 只登记
+    「已下载区间」供回测预检使用，不存行情行。
 
     Returns:
-        新增行数（全部命中已有键时返回 0，不产生重复行）。
-
-    数据集元数据按 (venue, raw, source, kline, 1d, raw) 唯一，区间取
-    min/max 合并；同 raw 不同 venue/source 互不覆盖。
+        新增行数（全部命中已有交易日时返回 0，不产生重复行）。
     """
-    from collector.db.models import CnADailyKline, MarketDataDataset
+    from collector.db.models import MarketDataDataset
+    from market.cn_a import parquet_store
 
     if not bars:
         return 0
-    existing_keys = set(
-        db.execute(
-            select(
-                CnADailyKline.venue,
-                CnADailyKline.raw_symbol,
-                CnADailyKline.source,
-                CnADailyKline.timestamp,
-            ).where(
-                CnADailyKline.raw_symbol.in_({bar.raw_symbol for bar in bars}),
-                CnADailyKline.source.in_({bar.source for bar in bars}),
-            )
-        ).all()
-    )
-    new_bars = [bar for bar in bars if (bar.venue, bar.raw_symbol, bar.source, bar.timestamp_ns) not in existing_keys]
-    if new_bars:
-        db.add_all(
-            [
-                CnADailyKline(
-                    instrument_id=bar.instrument_id,
-                    venue=bar.venue,
-                    raw_symbol=bar.raw_symbol,
-                    source=bar.source,
-                    timestamp=bar.timestamp_ns,
-                    open=bar.open,
-                    high=bar.high,
-                    low=bar.low,
-                    close=bar.close,
-                    volume=bar.volume,
-                    amount=bar.amount,
-                )
-                for bar in new_bars
-            ]
-        )
 
-    # 数据集元数据：按来源/venue/raw 范围合并区间，重复下载不翻倍
     scopes: dict[tuple[str, str, str], list[CnADailyBar]] = {}
     for bar in bars:
         scopes.setdefault((bar.venue, bar.raw_symbol, bar.source), []).append(bar)
+
+    added = 0
+    for scoped_bars in scopes.values():
+        instrument_id = scoped_bars[0].instrument_id
+        frame = pd.DataFrame(
+            [
+                {
+                    "timestamp": bar.timestamp_ns,
+                    "open": bar.open,
+                    "high": bar.high,
+                    "low": bar.low,
+                    "close": bar.close,
+                    "volume": bar.volume,
+                    "amount": bar.amount,
+                    "source": bar.source,
+                }
+                for bar in scoped_bars
+            ]
+        )
+        added += parquet_store.save_bars(instrument_id, frame, interval="1d")
+
+    # 数据集元数据：按来源/venue/raw 范围合并区间，重复下载不翻倍
     for (venue, raw_symbol, source), scoped_bars in scopes.items():
         start_ts = min(bar.timestamp_ns for bar in scoped_bars)
         end_ts = max(bar.timestamp_ns for bar in scoped_bars)
@@ -376,4 +366,4 @@ def save_daily_bars(db, bars: list[CnADailyBar], *, provider_version: str | None
             if provider_version:
                 row.provider_version = provider_version
     db.commit()
-    return len(new_bars)
+    return added

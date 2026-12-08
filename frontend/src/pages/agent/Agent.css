@@ -1142,7 +1142,8 @@
   display: flex;
   align-items: center;
   /* 卡头永不换行：右侧动作组放不下时由 Worker 选择器让宽 + 标题省略，
-     第二行会把输入区/卡面推出可视区（1280 窄侧栏下实测过） */
+     第二行会把输入区/卡面推出可视区（1280 窄侧栏下实测过）；仅 ≤430px 手机宽度
+     例外（见文末 media query，动作组整体换行） */
   flex-wrap: nowrap;
   gap: 10px;
   padding: 12px 14px 0;
@@ -1213,11 +1214,14 @@
   background: var(--agent-header-bg);
   transition: border-color 160ms ease-out;
   /* 视口定宽：宽度只由视口决定（320px 基准，窄视口 42vw 平滑收缩），与 worker
-     名字长短、状态 chip 完全无关。勿改回 flex-basis 方案——flex: 0 1 <basis> 在
+     名字长短、状态 chip 完全无关。勿用 flex-basis 定宽——flex: 0 1 <basis> 在
      父容器空间紧张时会走收缩分配，分配量受内容尺寸影响，实测同屏宽下 320px 会
      跳变回 216px（flex-basis 只是「期望值」，width 才是「定值」）；
-     名字长短由单行省略兜底，压缩让位次序不变：标题先省略 → 选择器让宽 → 永不换行 */
-  flex: 0 0 auto;
+     名字长短由单行省略兜底，压缩让位次序不变：标题先省略 → 选择器让宽 → 永不换行。
+     flex-shrink 必须为 1：卡头 nowrap + 动作组 min-width:0，动作组先被压到比内容窄，
+     再按 justify-content: flex-end 整体左溢，压住标题/「实时」chip（侧栏展开、视口
+     ~780–860 与 1081–1300 实测，2026-12-07 修）；让选择器按需让宽、min-width 兜底 */
+  flex: 0 1 auto;
   width: min(320px, 42vw);
   /* 极窄视口（<314px）保底，避免选择器缩没 */
   min-width: 132px;
@@ -1288,6 +1292,22 @@
     min-width: 0;
     max-width: none;
     height: auto;
+  }
+}
+
+/* 手机宽度（≤430px）：单行连「标题 + 实时 chip」和右侧动作组都放不下，动作组整体
+   换到第二行，避免 nowrap 时左溢盖住 chip；「Worker」小标签一并收起给选中名让宽 */
+@media (max-width: 430px) {
+  .agent-chat-head {
+    flex-wrap: wrap;
+  }
+
+  .agent-chat-head-right {
+    flex: 1 1 100%;
+  }
+
+  .wb-worker-label {
+    display: none;
   }
 }
 

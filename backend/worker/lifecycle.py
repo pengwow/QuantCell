@@ -22,7 +22,7 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass
 
-from instrument_ids import to_raw_symbol
+from instrument_ids import InstrumentId, to_raw_symbol
 from utils.logger import LogType, get_logger
 
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -166,11 +166,16 @@ class WorkerLifecycle:
         return self._should_retrain(metrics)
 
     @staticmethod
-    def _load_market_data(symbol: str = "BTCUSDT", interval: str = "1h", candle_type: str = "spot"):
-        """加载本地K线数据；调用方传 raw symbol，合约类别必须与 worker 一致。"""
+    def _load_market_data(
+        symbol: str = "BTCUSDT",
+        interval: str = "1h",
+        candle_type: str = "spot",
+        venue: str | None = None,
+    ):
+        """加载本地K线数据；调用方传 raw symbol，合约类别/交易所必须与 worker 一致。"""
         from backtest.data_provider import BacktestDataProvider
 
-        return BacktestDataProvider().load_klines(symbol, interval, candle_type)
+        return BacktestDataProvider().load_klines(symbol, interval, candle_type, venue=venue)
 
     def _run_rule_backtest(self, df, params: dict) -> dict:
         """跑一次 DualMA 规则策略回测,返回指标字典。
@@ -202,7 +207,7 @@ class WorkerLifecycle:
             strategy=strategy,
             data=df,
             instrument_id=self.config.instrument_id,
-            trading_mode="futures" if self.config.candle_type == "future" else "spot",
+            instrument_class="swap" if self.config.candle_type == "future" else "spot",
         )
         return {
             "_valid": True,
@@ -263,14 +268,19 @@ class WorkerLifecycle:
                 {
                     "instrument_id": self.config.instrument_id,
                     "interval": self.config.interval,
-                    "trading_mode": "futures" if self.config.candle_type == "future" else "spot",
+                    "instrument_class": "swap" if self.config.candle_type == "future" else "spot",
                     "initial_cash": self.config.initial_capital,
                     "metric": "total_pnl",
                 }
             )
         else:
             raw_symbol = to_raw_symbol(self.config.instrument_id)
-            df = self._load_market_data(raw_symbol, self.config.interval, self.config.candle_type)
+            df = self._load_market_data(
+                raw_symbol,
+                self.config.interval,
+                self.config.candle_type,
+                venue=InstrumentId(self.config.instrument_id).venue,
+            )
 
             def build_strategy(params: dict):
                 fast, slow = int(params["fast"]), int(params["slow"])
@@ -291,7 +301,7 @@ class WorkerLifecycle:
                 param_space=param_space,
                 initial_cash=self.config.initial_capital,
                 metric="total_pnl",
-                trading_mode="futures" if self.config.candle_type == "future" else "spot",
+                instrument_class="swap" if self.config.candle_type == "future" else "spot",
             ).evaluate
 
         result = HPORunner().optimize(
@@ -336,7 +346,12 @@ class WorkerLifecycle:
         (BacktestResult.max_drawdown_pct 的绝对值),和 config.max_drawdown_pct 一致。
         """
         raw_symbol = to_raw_symbol(self.config.instrument_id)
-        df = self._load_market_data(raw_symbol, self.config.interval, self.config.candle_type)
+        df = self._load_market_data(
+            raw_symbol,
+            self.config.interval,
+            self.config.candle_type,
+            venue=InstrumentId(self.config.instrument_id).venue,
+        )
         result = self._run_rule_backtest(df, params)
 
         if not result.get("_valid"):

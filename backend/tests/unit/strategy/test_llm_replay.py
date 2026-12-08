@@ -137,6 +137,8 @@ def test_llm_backtest_without_replay_file_is_rejected_4xx(tmp_path: Path, monkey
             params={"mode": "llm", "llm_replay_path": str(missing)},
         ),
         backtest_config=BacktestConfig(
+            asset_class="crypto",
+            venue="BINANCE",
             instrument_ids=["BTCUSDT.BINANCE"],
             start_time="2024-07-01 00:00:00",
             end_time="2024-07-02 00:00:00",

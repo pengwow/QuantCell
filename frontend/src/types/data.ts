@@ -18,6 +18,11 @@ export interface TaskProgressInfo {
   failed: number;
   current: string;
   message?: string;
+  /** 后端 update_progress 写入的当前文件/标的说明（如「600519.XSHG: +7 行」） */
+  status?: string;
+  /** 逐标的进度时的标的与周期（download_stock / download_crypto 共用） */
+  symbol?: string;
+  interval?: string;
 }
 
 /**
@@ -376,4 +381,8 @@ export interface ArchiveMeta {
   file_count: number;
   corrupt_dates: string[];
   updated_at: string;
+  /** 归档存储介质：股票已统一 parquet */
+  storage_type?: 'parquet' | 'sqlite';
+  /** 该标的文件字节数（parquet） */
+  bytes?: number;
 }

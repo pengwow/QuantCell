@@ -1,12 +1,29 @@
 name: Backend Tests
 
 # 后端 pytest（回测引擎 parity / 上游契约 / 集成 API）。
-# 引擎依赖 axon-quant 自 0.27.0 起走 PyPI registry（wheel 矩阵齐全），不再需要
-# sibling checkout 上游仓库与 Rust 工具链现场编译；引擎契约断言由
-# tests/conformance/ 实跑 PyPI wheel 里的 Rust .so 把关。
+#
+# 为什么需要 sibling checkout：backend/pyproject.toml 当前把引擎钉在本地 path 依赖
+# （[tool.uv.sources] axon-quant = { path = "../../axon_quant" }）——PyPI 上最新的
+# 0.28.0 wheel（2026-12-04 发布）不含 QuantCell 在用的上游增量（InstrumentId 贯通、
+# A 股 Equity/订单资金门禁，即 axon_quant 的 v0.28.0..b4acae8 这 14 个提交）。
+# CI runner 上没有那个目录，所以这里把 axon_quant checkout 到 `<workspace>/axon_quant`，
+# 与 `<workspace>/QuantCell/backend` 正好构成 ../../axon_quant 的相对关系。
+#
+# 上游把 0.29.0（含上述增量）发到 PyPI 后：删掉 pyproject 的 [tool.uv.sources] path 覆盖
+# + `uv lock` + 删本文件的 sibling checkout/Rust 工具链三段，回归 registry 形态。
+# 不要指向已删除的历史分支/被 GC 的游离提交：0.25.0 分支远程已删（仅剩 tag），
+# checkout fetch 会 exit 1 直接挂掉。当前 ref = b4acae8e4f…（完整 40 位 SHA，
+# 即 origin/feature/strategy-event-foundation 头，2026-12-07 推送）。必须写全 40 位：
+# 短 SHA 会被 actions/checkout 当分支名去 fetch refs/heads/<short> 并重试三次后失败。
+# 紧急换 ref 可用 workflow_dispatch 的 axon_quant_ref 覆盖。
 
 on:
   workflow_dispatch:
+    inputs:
+      axon_quant_ref:
+        description: "axon_quant 仓库 ref（默认 b4acae8e4f，含 InstrumentId 贯通 / A 股 Equity）"
+        required: false
+        default: "b4acae8e4f7256ffdf9237744c6974e82aad9993"
   pull_request:
     branches: [main, develop]
     paths:
@@ -18,6 +35,9 @@ on:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   backend-tests:
     name: pytest (backtest / conformance / integration / db)
@@ -28,6 +48,19 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: QuantCell
+
+      - name: Checkout axon_quant（sibling，供 path 依赖构建）
+        uses: actions/checkout@v4
+        with:
+          repository: pengwow/axon_quant
+          ref: ${{ inputs.axon_quant_ref || 'b4acae8e4f7256ffdf9237744c6974e82aad9993' }}
+          path: axon_quant
+
+      # uv 会就地构建 axon-quant 扩展（其 pyproject 用 maturin），故需要 Rust 工具链
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: axon_quant
 
       - uses: astral-sh/setup-uv@v5
         with:

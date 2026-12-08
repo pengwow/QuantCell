@@ -8,8 +8,8 @@ P2-7 已把 worker 域 6 个价格列迁移 DECIMAL(30, 8)（PriceAsFloat 收口
 （open/high/low/close）。数量（quantity）/盈亏（pnl）/费用（fee）属资金数量域，
 不是价格，价格列族不强收；资金数量域自身由 P2-12 的账务列精确名单收口（见下）。
 
-P2-11 补充：K线三表 OHLC 四列额外禁 String（已迁移 DECIMAL(40, 8)，
-作为「价格字符串列」的最后收口——字符串价格同样绕开数值语义）。
+P2-11 补充：K 线 OHLC 曾额外禁 String；K 线已改为 parquet 存储、ORM 表与
+模型全部退役，这项约束随之由 parquet 写入侧（float64）承担。
 
 P2-12 补充：worker 域 17 个数量/资金账务列（quantity/notional/fee/pnl/capital 族，
 迁移 47 DECIMAL(30, 8)，PriceAsFloat 收口 float 读出）禁 Float。名单精确到
@@ -26,9 +26,6 @@ from collector.db.database import Base, _import_all_models
 KNOWN_FLOAT_PRICE_COLUMNS: frozenset = frozenset()
 
 _PRICE_EXACT_NAMES = {"open", "high", "low", "close"}
-
-# P2-11 后 OHLC 必须落在 K线三表且为 DECIMAL
-KLINE_TABLES = ("crypto_spot_klines", "crypto_future_klines", "stock_klines")
 
 # P2-12 账务列精确名单：与迁移 47 _MONEY_COLUMNS 一致
 MONEY_COLUMNS: frozenset = frozenset(
@@ -92,18 +89,3 @@ def test_money_columns_no_float() -> None:
             float_back.append((table_name, col_name))
     assert not missing, f"账务列被删除/改名（名单须同步迁移 47）: {missing}"
     assert not float_back, f"账务列回退 Float（迁移 47 语义漂移）: {float_back}"
-
-
-def test_kline_ohlc_columns_are_decimal() -> None:
-    """K线三表 OHLC 四列必须存在且为 NUMERIC 家族（禁 String/Float 回退）。"""
-    _import_all_models()
-    for table_name in KLINE_TABLES:
-        table = Base.metadata.tables.get(table_name)
-        assert table is not None, f"K线表 {table_name} 未在 metadata 注册"
-        for col_name in ("open", "high", "low", "close"):
-            col = table.columns.get(col_name)
-            assert col is not None, f"{table_name}.{col_name} 缺失"
-            assert isinstance(col.type, Numeric), (
-                f"{table_name}.{col_name} 应为 DECIMAL/NUMERIC，实际 {col.type!r}（String/Float 价格列是被禁止的历史形态）"
-            )
-            assert not isinstance(col.type, String)

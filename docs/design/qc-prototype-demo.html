@@ -529,7 +529,7 @@
   .plan-chart { position:relative; border:1px solid var(--bd); border-radius:10px; overflow:hidden; background:color-mix(in srgb, var(--fg) 2%, transparent); }
   #plSvg { display:block; width:100%; height:340px; cursor:crosshair; }
   .pl-tip { position:absolute; z-index:5; pointer-events:none; max-width:280px; padding:6px 9px; border-radius:8px;
-    background:var(--bg-2); border:1px solid var(--bd-2); box-shadow:0 8px 22px rgba(0,0,0,.16); font-size:11px; line-height:1.55; color:var(--fg); }
+    background:var(--bgc); border:1px solid var(--bd-2); box-shadow:0 8px 22px rgba(0,0,0,.16); font-size:11px; line-height:1.55; color:var(--fg); }
   .pl-tip .t { font-weight:700; }
   .pl-tip .mono { color:var(--fg-3); }
   .lv-line { transition:opacity .12s; }
@@ -2230,6 +2230,7 @@
       </section>
 
       <section class="view" id="view-data" aria-label="数据管理">
+        <div class="noticew" style="margin:0 2px 12px"><b>多资产版已拆分：</b>股票 / 期货 / 加密的数据管理重设计在 <a href="./qc-data-management-demo.html" target="_blank" rel="noopener" style="color:var(--info)">qc-data-management-demo.html</a>（独立静态页，资产类别为一级维度）。本页保留旧版加密口径，仅作对照，不再叠加股票 / 期货逻辑。</div>
         <div class="page-head">
           <div>
             <h2 class="page-title">数据管理</h2>

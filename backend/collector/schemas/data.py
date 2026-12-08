@@ -1,9 +1,9 @@
 # 数据相关的Pydantic模型定义
 
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 if TYPE_CHECKING:
     from datetime import datetime
@@ -117,59 +117,57 @@ class DataResponse(BaseModel):
 
 
 class DownloadCryptoRequest(BaseModel):
-    """下载加密货币数据请求模型
+    """统一采集请求：只认 ``instrument_id``，Venue / 市场 / raw 由标的目录反解。
 
-    Attributes:
-        symbols: 品种列表
-        interval: 时间间隔列表
-        start: 开始时间
-        end: 结束时间
-        exchange: 交易所
-        max_workers: 最大工作线程数
-        candle_type: 蜡烛图类型
-        save_dir: 保存目录
-        mode: 下载模式，可选'inc'（增量）或'full'（全量）
-        data_type: 数据类型
-        market: 市场类型
+    旧字段（``symbols`` / ``exchange`` / ``market`` / ``candle_type`` /
+    ``asset_class`` / ``save_dir``）一律 422：同时接受两套口径会出现「ID 说
+    OKX、exchange 说 BINANCE」的自相矛盾请求，宁可让调用方改一次。
     """
 
-    symbols: list[str] = Field(..., description="品种列表")
+    model_config = ConfigDict(extra="forbid")
+
+    instrument_ids: list[str] = Field(
+        ...,
+        min_length=1,
+        description="标的 ID 列表，如 BTCUSDT.BINANCE / BTCUSDT-PERP.OKX / 600519.XSHG",
+    )
     interval: list[str] = Field(default_factory=list, description="时间间隔列表（仅 K 线类必填）")
     start: str | None = Field(None, description="开始时间")
     end: str | None = Field(None, description="结束时间")
-    exchange: str = Field(default="binance", description="交易所")
     max_workers: int = Field(
         default=4,
         ge=1,
         le=8,
         description="最大并发数：同时驱动 symbol 层线程数与单 symbol 内日期分片并行数（1-8）",
     )
-    candle_type: str = Field(default="spot", description="蜡烛图类型")
-    save_dir: str | None = Field(None, description="保存目录（内部参数，忽略）")
     mode: str = Field(default="inc", description="下载模式，可选'inc'（增量）或'full'（全量）")
     data_type: str = Field(
         default="kline",
         description="数据类型：kline/aggTrades/trades/bookDepth/bookTicker/markPriceKlines/indexPriceKlines/premiumIndexKlines/fundingRate/openInterest",
     )
-    market: str = Field(default="spot", description="市场类型：spot/um/cm")
+    settle: Literal["um", "cm"] | None = Field(
+        default=None,
+        description=(
+            "衍生数据的结算口径提示：instrument_id 只能区分 spot/swap，"
+            "无法区分 USDT 本位（um）与币本位（cm）；缺省 um。仅 fundingRate/openInterest 有效。"
+        ),
+    )
 
     @model_validator(mode="after")
-    def validate_data_type_market(self):
-        if not self.symbols:
-            # 空品种列表会创建一个没有任何下载内容的空任务，必须在入口拒绝
-            raise ValueError("symbols 不能为空，至少指定一个品种")
+    def validate_data_request(self):
+        if not self.instrument_ids:
+            # 空标的会创建一个没有任何下载内容的空任务，必须在入口拒绝
+            raise ValueError("instrument_ids 不能为空，至少指定一个标的")
         if self.data_type not in VALID_DATA_TYPES:
             msg = f"无效的 data_type: {self.data_type}，可选值：{', '.join(sorted(VALID_DATA_TYPES))}"
-            raise ValueError(msg)
-        if self.market not in VALID_MARKETS:
-            msg = f"无效的 market: {self.market}，可选值：{', '.join(sorted(VALID_MARKETS))}"
-            raise ValueError(msg)
-        if self.market == "spot" and self.data_type in _FUTURES_ONLY_TYPES:
-            msg = f"data_type '{self.data_type}' 仅支持 market=um 或 cm"
             raise ValueError(msg)
         # K 线类必须传 interval
         if self.data_type in _KLINE_TYPES and not self.interval:
             msg = f"data_type '{self.data_type}' 必须指定 interval (例如 ['15m'])"
+            raise ValueError(msg)
+        # 结算口径只对衍生数据有意义；K 线带 settle 说明调用方在猜市场，直接拒绝
+        if self.settle is not None and self.data_type not in _DERIV_TYPES:
+            msg = f"settle 只对 {', '.join(sorted(_DERIV_TYPES))} 生效，{self.data_type} 不需要"
             raise ValueError(msg)
         return self
 
@@ -234,43 +232,3 @@ class TaskResponse(BaseModel):
     task_id: str = Field(..., description="任务ID")
     status: str = Field(..., description="任务状态")
     message: str = Field(..., description="任务创建消息")
-
-
-class ExportCryptoRequest(BaseModel):
-    """导出加密货币数据请求模型
-
-    Attributes:
-        symbols: 品种列表
-        interval: 时间间隔
-        start: 开始时间
-        end: 结束时间
-        exchange: 交易所
-        candle_type: 蜡烛图类型
-        save_dir: 保存目录
-        max_workers: 最大工作线程数
-        auto_download: 是否自动下载缺失数据
-    """
-
-    symbols: list[str] = Field(..., description="品种列表")
-    interval: str = Field(..., description="时间间隔")
-    start: str = Field(..., description="开始时间")
-    end: str = Field(..., description="结束时间")
-    exchange: str = Field(default="binance", description="交易所")
-    candle_type: str = Field(default="spot", description="蜡烛图类型")
-    save_dir: str | None = Field(None, description="保存目录，如果不提供则使用默认值")
-    max_workers: int = Field(default=1, description="最大工作线程数")
-    auto_download: bool = Field(default=True, description="是否自动下载缺失数据")
-
-
-class ExportCryptoResponse(BaseModel):
-    """导出加密货币数据响应模型
-
-    Attributes:
-        success: 导出是否成功
-        exported_files: 成功导出的文件列表
-        missing_ranges: 缺失的数据范围
-    """
-
-    success: bool = Field(..., description="导出是否成功")
-    exported_files: list[str] = Field(default_factory=list, description="成功导出的文件列表")
-    missing_ranges: dict[str, list[dict[str, str]]] = Field(default_factory=dict, description="缺失的数据范围")

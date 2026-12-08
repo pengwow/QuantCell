@@ -41,15 +41,15 @@ export function isInstrumentId(value: unknown): value is InstrumentId {
 }
 
 /**
- * 当前加密市场的显式边界映射。market_type=futures 表示加密永续，canonical
- * symbol 追加 -PERP；现货/其他非永续市场保持 raw symbol。
+ * 当前加密市场的显式边界映射。instrument_class=swap 表示加密永续，canonical
+ * symbol 追加 -PERP；spot 保持 raw symbol。
  *
  * 已经是完整 ID 的输入只做规范化，不用当前交易所覆盖其原有 venue。
  */
 export function buildCryptoInstrumentId(
   rawSymbol: string,
   exchange: string | undefined | null,
-  marketType: string | undefined | null,
+  instrumentClass: 'spot' | 'swap',
 ): InstrumentId {
   const raw = String(rawSymbol ?? '').trim().toUpperCase();
   if (raw.includes('.')) return normalizeInstrumentId(raw);
@@ -61,8 +61,33 @@ export function buildCryptoInstrumentId(
   const alreadyPerp = raw.endsWith('-PERP');
   const compact = alreadyPerp ? raw.slice(0, -'-PERP'.length) : raw.replace(/[/_-]/g, '');
   if (!compact) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
-  const suffix = alreadyPerp || marketType === 'futures' ? '-PERP' : '';
+  const suffix = alreadyPerp || instrumentClass === 'swap' ? '-PERP' : '';
   return `${compact}${suffix}.${venue}`;
+}
+
+/** 按市场三元组的显式边界把 raw 转成完整 ID；市场参数不足时抛错，不猜 venue。 */
+export function buildInstrumentIdForMarket(
+  rawSymbol: string,
+  assetClass: 'crypto' | 'stock' | 'futures',
+  venue: string | undefined,
+  instrumentClass: 'spot' | 'swap' | 'equity' | 'futures' | undefined,
+): InstrumentId {
+  const raw = String(rawSymbol ?? '').trim();
+  if (!raw) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', rawSymbol);
+  if (assetClass === 'stock') {
+    const id = buildCnAInstrumentId(raw);
+    if (venue && instrumentIdVenue(id) !== venue.toUpperCase()) {
+      throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    }
+    return id;
+  }
+  if (assetClass === 'crypto') {
+    if (instrumentClass !== 'spot' && instrumentClass !== 'swap') {
+      throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    }
+    return buildCryptoInstrumentId(raw, venue, instrumentClass);
+  }
+  throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
 }
 
 const CN_A_SSE_PREFIXES = ['600', '601', '603', '605'] as const;

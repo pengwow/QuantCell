@@ -13,7 +13,8 @@ import { useNavigate } from 'react-router-dom';
 import dayjs, { type Dayjs } from 'dayjs';
 import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
-import { isInstrumentId } from '@/utils/instrumentId';
+import type { AssetClass } from '@/market/types';
+import { buildCryptoInstrumentId, instrumentIdToRawSymbol, isInstrumentId } from '@/utils/instrumentId';
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -42,7 +43,15 @@ export const parseMissingDataMsg = (msg: string): MissingItem | null => {
   return m ? { symbol: m[1], interval: m[2] } : null;
 };
 
-export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
+/** 完整 ID 预检必须配套的市场口径（后端 instrument_ids 分支要求 asset_class + venue）。 */
+export interface FactorMarket {
+  assetClass: AssetClass;
+  venue: string;
+}
+
+export function useFactorDataGuard(
+  options: { onContinue?: () => void; market?: FactorMarket } = {},
+) {
   const { t } = useTranslation();
   const { message } = AntApp.useApp();
   const navigate = useNavigate();
@@ -63,13 +72,28 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
   // 市场类型：因子页固定 spot，研究抽屉按表单的 spot/future 传进来（下载与预检必须同口径）
   const candleRef = useRef<'spot' | 'future'>('spot');
   const cancelRef = useRef<{ aborted: boolean } | null>(null);
+  // 本次预检用的完整 ID 列表：后端缺数据清单按 raw 返回，下载时必须反查回带 Venue 的 ID
+  const requestedIdsRef = useRef<string[]>([]);
+  const marketRef = useRef(options.market);
+  marketRef.current = options.market;
 
   // 卸载时中止前端轮询；后台下载任务不受影响
   useEffect(() => () => {
     if (cancelRef.current) cancelRef.current.aborted = true;
   }, []);
 
-  const show = useCallback((items: MissingItem[], range: RangeVal, candleType: 'spot' | 'future') => {
+  const marketParams = useCallback(() => {
+    const market = marketRef.current;
+    return market ? { asset_class: market.assetClass, venue: market.venue } : {};
+  }, []);
+
+  const show = useCallback((
+    items: MissingItem[],
+    range: RangeVal,
+    candleType: 'spot' | 'future',
+    requestedIds: string[] = [],
+  ) => {
+    requestedIdsRef.current = requestedIds;
     rangeRef.current = range ?? null;
     candleRef.current = candleType;
     setDefaultRange(!range || !range.length);
@@ -93,19 +117,20 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
           [identityKey]: symbols,
           intervals,
           candle_type: candleType,
+          ...(identityKey === 'instrument_ids' ? marketParams() : {}),
         });
         if (pre.all_available || !pre.missing?.length) return true;
         show(pre.missing.map((item) => ({
           symbol: item.symbol,
           interval: item.interval,
-        })), range, candleType);
+        })), range, candleType, symbols);
         return false;
       } catch (e) {
         console.warn('[useFactorDataGuard] data precheck failed, skip guard:', e);
         return true;
       }
     },
-    [show],
+    [show, marketParams],
   );
 
   /** job 报错命中「未找到 … Parquet」时调用：按表单参数补全缺失清单（预检失败退回报错解析到的一对） */
@@ -125,6 +150,7 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
           [identityKey]: candidates,
           intervals: intervals.length ? intervals : [found.interval],
           candle_type: candleType,
+          ...(identityKey === 'instrument_ids' ? marketParams() : {}),
         });
         if (!pre.all_available && pre.missing?.length) {
           items = pre.missing.map((item) => ({
@@ -135,9 +161,9 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
       } catch {
         /* 保留报错解析结果 */
       }
-      show(items, range, candleType);
+      show(items, range, candleType, symbols);
     },
-    [show],
+    [show, marketParams],
   );
 
   /** 弹窗确认：创建下载任务并轮询。取消只中止前端轮询，后台任务继续 */
@@ -157,14 +183,26 @@ export function useFactorDataGuard(options: { onContinue?: () => void } = {}) {
     cancelRef.current = { aborted: false };
 
     try {
-      const res: any = await dataApi.downloadCryptoData({
-        symbols,
+      // 采集入口只收完整 instrument_ids。预检缺数据清单按 raw 返回，先按本次 ID 列表
+      // 精确反查（保住 OKX 等非 Binance 的 Venue）；历史 raw 入口才退回显式 Binance 映射
+      const requestedIds = requestedIdsRef.current;
+      const missingRaws = new Set(missing.map((item) => item.symbol));
+      const matchedIds = requestedIds.filter((id) => missingRaws.has(instrumentIdToRawSymbol(id)));
+      const useRequested = requestedIds.length > 0 && requestedIds.every(isInstrumentId);
+      const instrumentIds = useRequested
+        ? matchedIds.length > 0
+          ? matchedIds
+          : requestedIds
+        : [...missingRaws].map((raw) =>
+            buildCryptoInstrumentId(raw, 'binance', candleRef.current === 'future' ? 'swap' : 'spot'),
+          );
+      const res: any = await dataApi.downloadData({
+        instrument_ids: instrumentIds,
         interval: intervals,
         start,
         end,
-        candle_type: candleRef.current,
+        data_type: 'kline',
         mode: 'inc',
-        exchange: 'binance',
       });
       const taskId = res?.task_id || res?.data?.task_id;
       if (!taskId) throw new Error(t('factor_download_task_no_id'));

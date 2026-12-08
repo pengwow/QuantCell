@@ -1,0 +1,135 @@
+/**
+ * InstrumentSelect — 交易/研究身份选择器，只返回完整 InstrumentId。
+ *
+ * raw symbol 只存在于数据源边界；crypto 必须已有 venue + instrument_class，
+ * stock 由六位代码推导 XSHG/XSHE，futures 本阶段没有可选项。自选组展开后
+ * 同样按当前市场映射，绝不根据 raw 猜 venue。
+ */
+import { useCallback, useMemo } from 'react';
+import { message, Select, Spin } from 'antd';
+import type { SelectProps } from 'antd';
+import { useTranslation } from 'react-i18next';
+import type { AssetClass, InstrumentClass } from '@/market/types';
+import { buildInstrumentIdForMarket, InstrumentIdError } from '@/utils/instrumentId';
+import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
+import type { QcSymbolOption } from '@/utils/symbolOptions';
+import { useSymbolSource } from './useSymbolSource';
+import type { SymbolSource } from './useSymbolSource';
+
+export interface InstrumentSelectProps extends Omit<SelectProps, 'options' | 'mode'> {
+  assetClass: AssetClass;
+  venue?: string;
+  instrumentClass?: InstrumentClass;
+  mode?: 'multiple';
+  /** 外部数据源（页面已取到标的列表时传，省一次请求） */
+  source?: SymbolSource;
+  /** getCollectionSymbols 查询参数；缺省 = 全部有效交易所标的 */
+  query?: Record<string, string>;
+  /** 多选默认列自选组；单选只列组内标的 */
+  allowPools?: boolean;
+}
+
+export default function InstrumentSelect({
+  assetClass,
+  venue,
+  instrumentClass,
+  mode,
+  source,
+  query,
+  allowPools,
+  disabled,
+  placeholder,
+  onChange,
+  showSearch = true,
+  allowClear = true,
+  ...rest
+}: InstrumentSelectProps) {
+  const { t } = useTranslation();
+  const { loaded, loading } = useSymbolSource({ source, query });
+
+  const canResolve =
+    assetClass === 'stock' ||
+    (assetClass === 'crypto' && Boolean(venue) && (instrumentClass === 'spot' || instrumentClass === 'swap'));
+
+  const mapRaw = useCallback(
+    (raw: string) => buildInstrumentIdForMarket(raw, assetClass, venue, instrumentClass),
+    [assetClass, venue, instrumentClass],
+  );
+
+  const options = useMemo<QcSymbolOption[]>(() => {
+    const dataPools = loaded?.dataPools ?? [];
+    const withPools = allowPools ?? mode === 'multiple';
+    const directSymbols = loaded?.directSymbols ?? [];
+    const seen = new Set<string>();
+    const directOptions: QcSymbolOption[] = [];
+    const addDirect = (raw: string) => {
+      try {
+        const value = mapRaw(raw);
+        if (seen.has(value)) return;
+        seen.add(value);
+        directOptions.push({ value, type: 'direct_symbol', name: value, label: value });
+      } catch {
+        // 单个脏 symbol 不拖垮整个下拉；缺失市场参数时下拉本就 disabled。
+      }
+    };
+
+    if (withPools) {
+      directSymbols.forEach(addDirect);
+    } else {
+      // 单选不列「自选组」本身，但组内标的仍要可选。
+      for (const pool of dataPools) for (const symbol of pool.symbols ?? []) addDirect(symbol);
+      directSymbols.forEach(addDirect);
+    }
+
+    if (!withPools) return directOptions;
+    const poolOptions = buildSymbolOptions({
+      dataPools,
+      poolMeta: (count) => t('symbol_pool_meta', { count }),
+    }).filter((option) => option.type === 'data_pool');
+    return [...poolOptions, ...directOptions];
+  }, [loaded, allowPools, mode, mapRaw, t]);
+
+  const handleChange: SelectProps['onChange'] = (value, option) => {
+    try {
+      if (mode === 'multiple' && Array.isArray(value)) {
+        const expanded = expandPoolSelection(value as string[], loaded?.dataPools, mapRaw).filter(
+          (item) => !item.startsWith('pool_'),
+        );
+        onChange?.(expanded as never, option);
+        return;
+      }
+      const next = typeof value === 'string' ? mapRaw(value) : value;
+      onChange?.(next as never, option);
+    } catch (error) {
+      if (error instanceof InstrumentIdError && error.code === 'VENUE_REQUIRED') {
+        message.warning(t('instrument_venue_required'));
+        return;
+      }
+      if (error instanceof InstrumentIdError) {
+        message.warning(t('instrument_id_invalid', { value: error.value ?? '' }));
+        return;
+      }
+      throw error;
+    }
+  };
+
+  return (
+    <Select
+      {...rest}
+      mode={mode}
+      showSearch={showSearch}
+      allowClear={allowClear}
+      disabled={disabled || !canResolve}
+      placeholder={placeholder ?? t('instrument_select_placeholder')}
+      loading={loading}
+      options={options}
+      onChange={handleChange}
+      notFoundContent={loading ? <Spin size="small" /> : rest.notFoundContent}
+      filterOption={(input, option) => {
+        if (!input) return true;
+        const name: string = (option as { name?: string } | undefined)?.name ?? '';
+        return name.toLowerCase().includes(input.toLowerCase());
+      }}
+    />
+  );
+}

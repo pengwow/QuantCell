@@ -1,4 +1,4 @@
-"""A 股市场数据服务：参数校验 → 在线获取 → 幂等入库。路由只做参数接收与本层调用。"""
+"""A 股市场数据服务：参数校验 → 在线获取 → 幂等写 parquet。路由只做参数接收与本层调用。"""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _validate_date_range(start_date: str, end_date: str) -> tuple[str, str]:
 
 
 def download_cn_a_daily(db, instrument_id: str, start_date: str, end_date: str) -> dict:
-    """下载 A 股日线（AKShare 腾讯源，raw 不复权）并幂等入库。
+    """下载 A 股日线（AKShare 腾讯源，raw 不复权）并幂等写入 parquet。
 
     Raises:
         ValueError: 非法/不支持板块的标的或非法日期区间。

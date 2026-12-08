@@ -28,6 +28,7 @@ export type WorkerStatus = typeof WorkerStatus[keyof typeof WorkerStatus];
 // 此处 re-export 保持既有 `from './worker'` 的调用方不变
 import type { PositionSide, Side } from './vocab.generated';
 import type { InstrumentId } from '@/utils/instrumentId';
+import type { AssetClass, InstrumentClass } from '@/market/types';
 export type { PositionSide, Side };
 
 // Worker状态文本映射：值为 i18n key（铁律3 展示一律 i18n），调用方用 t(WorkerStatusText[...])
@@ -70,13 +71,17 @@ export interface InstrumentsConfig {
   pool_name?: string;
 }
 
-// 交易配置
+// 交易配置（市场三元组 + 执行环境；旧 exchange/market_type 已删除）
 export interface TradingConfig {
-  exchange: string;
+  asset_class: AssetClass;
+  venue: string;
+  instrument_class: InstrumentClass;
   instruments_config: InstrumentsConfig;
   interval: string;  // K线周期（canonical 键，旧名 timeframe 已废弃）
-  market_type: string;
   trading_mode: string;
+  /** 迁移脚本无法判定时的标记：编辑页强制用户重选市场 */
+  migration_status?: string;
+  migration_error?: string;
 }
 
 // 策略信息

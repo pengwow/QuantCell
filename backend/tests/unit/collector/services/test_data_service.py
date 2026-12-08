@@ -6,9 +6,9 @@
   锁冲突重试、失败返回结构
 - DataService: get_features / get_symbol_features / create_download_task /
   get_task_status / fetch_symbols_from_exchange / get_crypto_symbols /
-  get_all_tasks / get_kline_data / get_product_list / async_download_crypto /
-  _async_download_kline / _async_download_other / export_crypto_data
-- CryptoSymbolService: sync_symbols / sync_all_exchanges 委托
+  get_all_tasks / get_product_list / async_download_crypto /
+  _async_download_kline / _async_download_other
+- CryptoInstrumentService: sync_symbols / sync_all_exchanges 委托
 """
 
 from __future__ import annotations
@@ -19,13 +19,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 # Worker.relationship("Strategy") 是字符串引用，两个 mapper 模块都注册后 configure 才能通过，
-# 否则在真实构造 CryptoSymbol 时触发 SQLAlchemy mapper 配置失败
+# 否则在真实构造 CryptoInstrument 时触发 SQLAlchemy mapper 配置失败
 import strategy.models
 import worker.models
 from collector.services.data_service import (
-    CryptoSymbolService,
+    CryptoInstrumentService,
     DataService,
-    ExportData,
     GetData,
     sync_crypto_symbols,
 )
@@ -95,7 +94,7 @@ class TestGetData:
 
         mock_cls.assert_called_once()
         kwargs = mock_cls.call_args.kwargs
-        assert kwargs["save_dir"] == Path(tmp_path) / "crypto/spot/klines/1d"
+        assert kwargs["save_dir"] == Path(tmp_path) / "crypto/BINANCE/spot/klines/1d"
         assert kwargs["symbols"] == ["BTCUSDT", "ETHUSDT"]
         assert kwargs["candle_type"] == "spot"
         assert kwargs["mode"] == "inc"
@@ -107,12 +106,12 @@ class TestGetData:
             gd.run()
         assert mock_cls.call_args.kwargs["symbols"] == ["BTCUSDT", "ETHUSDT"]
 
-    def test_run_future_candle_type_uses_future_dir(self):
+    def test_run_future_candle_type_uses_venue_and_future_dir(self):
         gd = GetData(symbols=["BTCUSDT"], exchange="binance_futures", candle_type="future")
         with patch("collector.services.data_service.BinanceCollector") as mock_cls:
             gd.run()
         save_dir = mock_cls.call_args.kwargs["save_dir"]
-        assert save_dir.parts[-4:] == ("crypto", "future", "klines", "1d")
+        assert save_dir.parts[-5:] == ("crypto", "BINANCE", "future", "klines", "1d")
 
     def test_run_okx_branch(self):
         gd = GetData(symbols=["BTCUSDT"], exchange="okx")
@@ -157,9 +156,9 @@ class TestGetData:
 # =================== sync_crypto_symbols ===================
 
 
-class TestSyncCryptoSymbols:
+class TestSyncCryptoInstruments:
     def test_sync_upserts_new_deactivates_missing(self):
-        existing = [MagicMock(symbol="BTCUSDT"), MagicMock(symbol="OLDUSDT")]
+        existing = [MagicMock(instrument_id="BTCUSDT.BINANCE"), MagicMock(instrument_id="OLDUSDT.BINANCE")]
         ex_patch, db_patch, _mock_exchange, mock_db = patch_ccxt_and_db(make_markets(), existing)
         with ex_patch, db_patch, patch("collector.services.data_service.init_database_config"):
             result = sync_crypto_symbols(exchange="binance")
@@ -169,9 +168,8 @@ class TestSyncCryptoSymbols:
         assert result["updated_count"] == 1  # BTCUSDT 走更新
         assert result["inserted_count"] == 1  # ETHUSDT 走插入
         assert result["deleted_count"] == 1  # OLDUSDT 标记删除
-        # 旧 symbol 被标记失效
-        assert existing[1].is_deleted is True
-        assert existing[1].active is False
+        # 旧标的被标记 delisted
+        assert existing[1].status == "delisted"
         # 新 symbol 入库并提交
         mock_db.add.assert_called_once()
         mock_db.commit.assert_called_once()
@@ -222,7 +220,7 @@ class TestSyncCryptoSymbols:
         ctx1 = MagicMock()
         ctx1.__enter__.return_value = first_db
 
-        second_symbols = [MagicMock(symbol="BTCUSDT")]
+        second_symbols = [MagicMock(instrument_id="BTCUSDT.BINANCE")]
         second_db = MagicMock()
         second_db.query.return_value.filter_by.return_value.all.return_value = second_symbols
         ctx2 = MagicMock()
@@ -271,22 +269,6 @@ class TestSyncCryptoSymbols:
         assert "network down" in result["message"]
 
 
-# =================== ExportData (会话边界) ===================
-
-
-class TestExportData:
-    def test_export_accepts_injected_session(self):
-        mock_db = MagicMock()
-        mock_db.query.return_value.filter.return_value.all.return_value = []
-        exporter = ExportData(db=mock_db)
-        result = exporter.export_kline_data(["BTCUSDT"], candle_type="spot", save_dir="/tmp")
-
-        assert result["success"] is True
-        assert "BTCUSDT" in result["missing_ranges"]
-        # 外部注入的会话不应被关闭
-        mock_db.close.assert_not_called()
-
-
 # =================== DataService ===================
 
 
@@ -333,32 +315,37 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.model_dump.return_value = {}
-        req.exchange = "binance"
         req.start = None
         req.end = None
         req.interval = ["1h"]
         req.max_workers = 1
-        req.candle_type = "spot"
-        req.symbols = ["BTCUSDT"]
-        req.save_dir = None
+        req.data_type = "kline"
+        req.settle = None
+        req.mode = "inc"
+        items = _items(
+            ("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"),
+            ("BTCUSDT.OKX", "OKX", "BTCUSDT", "spot"),
+        )
         with patch("collector.services.data_service.task_manager") as mock_tm:
             mock_tm.create_task.return_value = "task-1"
-            result = svc.create_download_task(req)
+            result = svc.create_download_task(req, items)
 
         assert result["success"] is True
         assert result["task_id"] == "task-1"
         mock_tm.create_task.assert_called_once_with(
             task_type="download_crypto",
-            exchange="binance",
+            instrument_ids=["BTCUSDT.BINANCE", "BTCUSDT.OKX"],
+            symbols=["BTCUSDT", "BTCUSDT"],
+            venues=["BINANCE", "OKX"],
+            markets=["spot"],
             start=None,
             end=None,
             interval=["1h"],
             max_workers=1,
-            candle_type="spot",
-            symbols=["BTCUSDT"],
-            save_dir=None,
-            data_type=req.data_type,
-            market=req.market,
+            data_type="kline",
+            settle=None,
+            mode="inc",
+            asset_class="crypto",
         )
 
     def test_get_task_status_found(self):
@@ -414,13 +401,14 @@ class TestDataService:
         mock_q.filter.return_value = mock_q  # 允许多次 filter 链式调用
         mock_q.offset.return_value.limit.return_value.all.return_value = [
             MagicMock(
-                symbol="BTCUSDT",
+                instrument_id="BTCUSDT.BINANCE",
+                raw_symbol="BTCUSDT",
                 base="BTC",
                 quote="USDT",
-                active=True,
+                status="active",
+                instrument_class="spot",
                 precision='{"amount": 8}',
                 limits='{"min": 0.001}',
-                type="spot",
             )
         ]
         mock_db = MagicMock()
@@ -463,12 +451,12 @@ class TestDataService:
 
     def test_get_crypto_symbols_quote_specific_filters_that_quote(self):
         conds = self._collect_quote_filters(quote="btc")
-        assert any("crypto_symbols.quote" in c for c in conds), conds
+        assert any("crypto_instruments.quote" in c for c in conds), conds
 
     def test_get_crypto_symbols_quote_absent_keeps_config_quote(self):
         """不传 quote 时保持旧口径（系统配置计价货币），其它调用方依赖此行为。"""
         conds = self._collect_quote_filters()
-        assert any("crypto_symbols.quote" in c for c in conds), conds
+        assert any("crypto_instruments.quote" in c for c in conds), conds
 
     def test_get_crypto_symbols_failure(self):
         svc = DataService(db=MagicMock())
@@ -523,25 +511,6 @@ class TestDataService:
         assert kwargs["start_time"] is None
         assert kwargs["end_time"] is not None
 
-    def test_get_kline_data(self):
-        svc = DataService(db=MagicMock())
-        with patch("collector.services.kline_factory.KlineDataFactory") as mock_factory:
-            mock_fetcher = mock_factory.create_fetcher.return_value
-            mock_fetcher.fetch_kline_data.return_value = {"success": True, "kline_data": [1]}
-            result = svc.get_kline_data("BTCUSDT", "1d")
-
-        assert result["success"] is True
-        mock_factory.create_fetcher.assert_called_once_with("crypto", "spot")
-
-    def test_get_kline_data_fetcher_error(self):
-        svc = DataService(db=MagicMock())
-        with patch("collector.services.kline_factory.KlineDataFactory") as mock_factory:
-            mock_factory.create_fetcher.side_effect = RuntimeError("bad fetcher")
-            result = svc.get_kline_data("BTCUSDT", "1d")
-
-        assert result["success"] is False
-        assert result["kline_data"] == []
-
     def test_get_product_list(self):
         svc = DataService(db=MagicMock())
         with patch("collector.services.product_factory.ProductListFactory") as mock_factory:
@@ -568,14 +537,15 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "kline"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"))
         with (
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_kline") as mock_inner,
         ):
-            svc.async_download_crypto("task-1", req)
+            svc.async_download_crypto("task-1", req, items)
 
         mock_tm.start_task.assert_called_once_with("task-1")
-        mock_inner.assert_called_once_with("task-1", req)
+        mock_inner.assert_called_once_with("task-1", req, items)
         mock_tm.complete_task.assert_called_once_with("task-1")
         mock_tm.fail_task.assert_not_called()
 
@@ -584,13 +554,14 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "fundingRate"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT-PERP.BINANCE", "BINANCE", "BTCUSDT", "swap"))
         with (
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_other") as mock_inner,
         ):
-            svc.async_download_crypto("task-2", req)
+            svc.async_download_crypto("task-2", req, items)
 
-        mock_inner.assert_called_once_with("task-2", req)
+        mock_inner.assert_called_once_with("task-2", req, items)
         mock_tm.complete_task.assert_called_once_with("task-2")
 
     def test_async_download_crypto_failure_marks_failed(self):
@@ -598,6 +569,7 @@ class TestDataService:
         req = MagicMock()
         req.data_type = "kline"
         req.model_dump.return_value = {}
+        items = _items(("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"))
 
         def boom(*_args):
             raise RuntimeError("broken")
@@ -606,7 +578,7 @@ class TestDataService:
             patch("collector.services.data_service.task_manager") as mock_tm,
             patch.object(svc, "_async_download_kline", side_effect=boom),
         ):
-            svc.async_download_crypto("task-3", req)
+            svc.async_download_crypto("task-3", req, items)
 
         mock_tm.fail_task.assert_called_once_with("task-3", error_message="broken")
         mock_tm.complete_task.assert_not_called()
@@ -617,22 +589,25 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.interval = ["1h", "1d"]
-        req.symbols = ["BTCUSDT", "ETHUSDT"]
-        req.exchange = "binance"
-        req.candle_type = "spot"
         req.start = None
         req.end = None
         req.mode = "inc"
+        req.max_workers = 2
+        items = _items(
+            ("BTCUSDT.BINANCE", "BINANCE", "BTCUSDT", "spot"),
+            ("ETHUSDT.BINANCE", "BINANCE", "ETHUSDT", "spot"),
+        )
 
         with (
             patch("collector.services.data_service.GetData") as mock_get,
             patch("collector.services.data_service.task_manager") as mock_tm,
         ):
-            svc._async_download_kline("t", req)
+            svc._async_download_kline("t", req, items)
 
-        assert mock_get.call_count == 2  # 每个 interval 一次
+        assert mock_get.call_count == 2  # 单 Venue × 2 个 interval
         first_kwargs = mock_get.call_args_list[0].kwargs
         assert first_kwargs["symbols"] == "BTCUSDT,ETHUSDT"
+        assert first_kwargs["exchange"] == "BINANCE"
         mock_tm.update_progress.assert_called()
         # 结束时的"全部下载完成"
         assert any(c.kwargs.get("status") == "全部下载完成" for c in mock_tm.update_progress.call_args_list)
@@ -641,66 +616,48 @@ class TestDataService:
         svc = DataService(db=MagicMock())
         req = MagicMock()
         req.data_type = "fundingRate"
-        req.market = "um"
-        req.symbols = ["BTCUSDT"]
+        req.settle = None
         req.interval = ["1h"]
         req.start = None
         req.end = None
+        items = _items(("BTCUSDT-PERP.OKX", "OKX", "BTC-USDT-SWAP", "swap"))
         with (
             patch("collector.services.data_collector.DataCollector") as mock_collector,
             patch("collector.services.data_service.task_manager"),
         ):
-            svc._async_download_other("t", req)
+            svc._async_download_other("t", req, items)
 
         mock_collector.return_value.collect.assert_called_once()
         kwargs = mock_collector.return_value.collect.call_args.kwargs
         assert kwargs["data_type"] == "fundingRate"
         assert kwargs["market"] == "um"
-        assert kwargs["symbols"] == ["BTCUSDT"]
-
-    def test_export_crypto_data_success(self):
-        svc = DataService(db=MagicMock())
-        req = MagicMock()
-        req.model_dump.return_value = {}
-        req.symbols = ["BTCUSDT"]
-        req.interval = "1d"
-        req.start = None
-        req.end = None
-        req.exchange = "binance"
-        req.candle_type = "spot"
-        req.save_dir = None
-        req.max_workers = 1
-        req.auto_download = True
-        with patch("collector.services.data_service.ExportData") as mock_export:
-            mock_export.return_value.export_kline_data.return_value = {
-                "success": True,
-                "exported_files": [],
-            }
-            result = svc.export_crypto_data(req)
-
-        assert result["success"] is True
-        mock_export.return_value.export_kline_data.assert_called_once()
-
-    def test_export_crypto_data_failure(self):
-        svc = DataService(db=MagicMock())
-        req = MagicMock()
-        req.model_dump.return_value = {}
-        with patch("collector.services.data_service.ExportData") as mock_export:
-            mock_export.return_value.export_kline_data.side_effect = RuntimeError("disk full")
-            result = svc.export_crypto_data(req)
-
-        assert result["success"] is False
-        assert "disk full" in result["message"]
+        assert kwargs["symbols"] == ["BTC-USDT-SWAP"]
 
 
-# =================== CryptoSymbolService ===================
+def _items(*specs) -> list:
+    """(instrument_id, venue, raw, class) → CollectionInstrument 列表。"""
+    from collector.services.instrument_resolver import CollectionInstrument
+
+    return [
+        CollectionInstrument(
+            instrument_id=instrument_id,
+            asset_class="crypto",
+            instrument_class=instrument_class,
+            venue=venue,
+            raw_symbol=raw,
+        )
+        for instrument_id, venue, raw, instrument_class in specs
+    ]
 
 
-class TestCryptoSymbolService:
+# =================== CryptoInstrumentService ===================
+
+
+class TestCryptoInstrumentService:
     def test_sync_symbols_delegates(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.return_value = {"success": True}
-            result = CryptoSymbolService.sync_symbols(exchange="binance")
+            result = CryptoInstrumentService.sync_symbols(exchange="binance")
 
         assert result == {"success": True}
         mock_sync.assert_called_once_with(
@@ -714,7 +671,7 @@ class TestCryptoSymbolService:
     def test_sync_all_exchanges_aggregates_partial_failure(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.side_effect = [{"success": True, "symbol_count": 1}, {"success": False}]
-            result = CryptoSymbolService.sync_all_exchanges(["binance", "okx"])
+            result = CryptoInstrumentService.sync_all_exchanges(["binance", "okx"])
 
         assert result["success"] is False  # 一个成功一个失败
         assert set(result["results"]) == {"binance", "okx"}
@@ -722,5 +679,5 @@ class TestCryptoSymbolService:
     def test_sync_all_exchanges_defaults_binance(self):
         with patch("collector.services.data_service.sync_crypto_symbols") as mock_sync:
             mock_sync.return_value = {"success": True}
-            CryptoSymbolService.sync_all_exchanges()
+            CryptoInstrumentService.sync_all_exchanges()
         mock_sync.assert_called_once()

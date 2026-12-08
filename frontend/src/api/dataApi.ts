@@ -25,6 +25,56 @@ export interface CryptoSymbol {
   quote?: string;
 }
 
+// 标的目录条目（GET /data/instruments，三张 *_instruments 的公共列 + 类型专属 attributes）
+export interface InstrumentAttributes {
+  board?: string | null;
+  lot_size?: number | null;
+  currency?: string | null;
+  base?: string | null;
+  quote?: string | null;
+  precision?: Record<string, unknown> | null;
+  limits?: Record<string, unknown> | null;
+  underlying?: string | null;
+  multiplier?: number | null;
+  tick_size?: number | null;
+  margin_rate?: number | null;
+  expiry?: string | null;
+  is_main?: boolean | null;
+}
+
+export interface InstrumentItem {
+  instrument_id: string;
+  asset_class: 'crypto' | 'stock' | 'futures';
+  instrument_class: string;
+  venue: string;
+  raw_symbol: string;
+  name?: string | null;
+  status: 'active' | 'suspended' | 'delisted';
+  listed_at?: string | null;
+  delisted_at?: string | null;
+  attributes?: InstrumentAttributes | null;
+}
+
+export interface InstrumentListData {
+  items: InstrumentItem[];
+  total: number;
+}
+
+export interface InstrumentQuery {
+  asset_class?: 'crypto' | 'stock' | 'futures';
+  venue?: string;
+  status?: InstrumentItem['status'];
+  q?: string;
+  instrument_class?: string;
+  board?: string;
+  product?: string;
+  quote?: string;
+  /** 逗号分隔的 instrument_id 白名单（自选组过滤） */
+  instrument_ids?: string;
+  limit?: number;
+  offset?: number;
+}
+
 // 任务子任务详情条目（任务详情列表元素）
 export interface TaskDetailItem {
   task_key?: string;
@@ -42,6 +92,8 @@ export interface ArchiveWatermarkItem {
   earliest_date: string | null;
   latest_date: string | null;
   updated_at: string | null;
+  /** 股票水位同样来自 parquet 文件（与加密同口径） */
+  storage_type?: 'sqlite';
 }
 
 // 归档存储占用（storage[] 元素，bytes 为 parquet 文件大小之和）
@@ -74,15 +126,34 @@ export interface SymbolCoverageResponse {
 
 export interface ArchiveWatermarkResponse {
   success?: boolean;
+  /** false = 该类别的归档根还没接（股票 / 期货），空集不代表「没数据」 */
+  supported?: boolean;
+  asset_class?: 'crypto' | 'stock' | 'futures';
   watermarks: ArchiveWatermarkItem[];
   storage: ArchiveStorageItem[];
   total_bytes: number;
+  /** false = 该类别没有按 kind 可统计的字节数（当前仅未接入的 futures） */
+  storage_supported?: boolean;
 }
 
 // K线质量检查结果（对应后端 /data/quality/kline 的返回结构）
 export interface KlineQualityReport {
+  supported?: boolean;
+  status?: string;
+  message?: string;
+  asset_class?: string;
+  symbol?: string;
+  interval?: string;
+  time_range?: { start?: string | null; end?: string | null };
   total_records?: number;
-  summary?: { status?: string; score?: number };
+  summary?: {
+    status?: string;
+    score?: number;
+    grade?: string;
+    checks_passed?: number;
+    checks_total?: number;
+    skipped?: string[];
+  };
   details?: {
     integrity?: {
       status?: string;
@@ -97,10 +168,16 @@ export interface KlineQualityReport {
       missing_records?: number;
       coverage_ratio?: number;
       missing_time_ranges?: Array<{ start?: string; end?: string; count?: number }>;
+      // A 股：工作日近似口径 + 缺失交易日明细
+      calendar?: string;
+      holidays_excluded?: boolean;
+      missing_dates?: string[];
     };
     uniqueness?: {
       status?: string;
       duplicate_records?: number;
+      duplicate_count?: number;
+      duplicate_timestamps?: Array<string | number>;
       duplicate_periods?: string[];
       duplicate_details?: Array<{
         key?: string;
@@ -111,6 +188,8 @@ export interface KlineQualityReport {
     validity?: {
       status?: string;
       total_invalid_records?: number;
+      // A 股：后端只给计数，明细不上页（避免把逐行数据搬进前端）
+      issues?: Record<string, number>;
       negative_prices?: unknown[];
       negative_volumes?: unknown[];
       invalid_high_low?: unknown[];
@@ -121,6 +200,7 @@ export interface KlineQualityReport {
     };
     consistency?: {
       status?: string;
+      reason?: string;
       time_format_issues?: string[];
       duplicate_codes?: string[];
       code_name_mismatches?: string[];
@@ -224,12 +304,17 @@ export const dataApi = {
    * @param data 下载参数
    * @returns 下载结果
    */
-  downloadCryptoData: (data: Record<string, unknown>): Promise<{
+  // 统一采集入口：asset_class 决定路由；股票 / 期货适配器未接时后端回 501 adapter_not_ready
+  /**
+   * 统一采集入口。只收 `instrument_ids`：Venue/市场/raw 由后端按标的目录反解，
+   * 传 symbols / exchange / market / candle_type 会 422。
+   */
+  downloadData: (data: Record<string, unknown>): Promise<{
     task_id?: string;
     status?: string;
     message?: string;
   }> => {
-    return apiRequest.post('/data/download/crypto', data);
+    return apiRequest.post('/data/download', data);
   },
 
   /**
@@ -271,6 +356,15 @@ export const dataApi = {
     exchange?: string;
   }> => {
     return apiRequest.get('/data/crypto/symbols', params);
+  },
+
+  /**
+   * 获取标的目录（加密 / 股票 / 期货通用）
+   * @param params 资产类别、交易所、板块、状态、搜索词、分页等
+   * @returns 标的列表 + 总数（服务端分页）
+   */
+  getInstruments: (params?: InstrumentQuery): Promise<InstrumentListData> => {
+    return apiRequest.get('/data/instruments', params);
   },
 
   /**
@@ -334,8 +428,8 @@ export const dataApi = {
    * 归档水位 + 存储用量聚合（按 kind 求和 `_meta.json` 与 parquet 体积）
    * 只返回真实存在的 kind：缺失的 kind 不在数组里，调用方按「无数据」处理
    */
-  getArchiveWatermark: (): Promise<ArchiveWatermarkResponse> => {
-    return apiRequest.get('/data/archive/watermark');
+  getArchiveWatermark: (params?: { asset_class?: 'crypto' | 'stock' | 'futures' }): Promise<ArchiveWatermarkResponse> => {
+    return apiRequest.get('/data/archive/watermark', params);
   },
 
   /**
@@ -462,28 +556,5 @@ export const dataApi = {
    */
   getTaskDetails: (taskId: string): Promise<{ details?: TaskDetailItem[] }> => {
     return apiRequest.get(`/data/tasks/${taskId}/details`);
-  },
-
-  /**
-   * 清理K线数据
-   * @param params 清理参数，包括symbol、interval、start、end、clean_type等
-   * @returns 清理结果
-   */
-  cleanKlineData: (params: {
-    symbol: string;
-    interval?: string;
-    start?: string;
-    end?: string;
-    clean_type?: 'all' | 'duplicates' | 'invalid';
-    market_type?: string;
-    crypto_type?: string;
-  }): Promise<{
-    deleted_count?: number;
-    symbol?: string;
-    interval?: string;
-    clean_type?: string;
-    total_before?: number;
-  }> => {
-    return apiRequest.post<{ deleted_count?: number }>('/data/clean', undefined, { params });
   },
 };

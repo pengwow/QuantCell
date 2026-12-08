@@ -110,21 +110,51 @@ export interface CnAFeeModel {
   scope: string;
 }
 
+export type AssetClass = 'crypto' | 'stock' | 'futures';
+export type InstrumentClass = 'spot' | 'swap' | 'equity' | 'futures';
+
+export interface InstrumentClassCapability {
+  key: InstrumentClass;
+  intervals: string[];
+  capital_modes: Array<'per_symbol' | 'shared'>;
+  currency: string;
+  supports_margin: boolean;
+  settle?: string;
+  requires_active_spec?: boolean;
+  requires_daily_settlement?: boolean;
+}
+
+export interface AssetClassCapability {
+  key: AssetClass;
+  label: string;
+  status: 'ready' | 'disabled';
+  disabled_reason?: string;
+  venues: string[];
+  instrument_classes: InstrumentClassCapability[];
+}
+
+export interface MarketCapabilities {
+  asset_classes: AssetClassCapability[];
+}
+
 // 回测配置接口
 export interface BacktestConfig {
+  asset_class: AssetClass;
+  venue: string;
   instrument_ids: InstrumentId[];
   start_time: string;
   end_time: string;
   interval: string;
   initial_cash: number;
   commission: number;
-  trading_mode?: 'spot' | 'futures' | 'equity' | string;
-  market?: string;
-  base_currency?: string;
   commission_rate?: number | null;
   stamp_duty_rate?: number;
   transfer_fee_rate?: number;
   capital_mode?: 'per_symbol' | 'shared';   // 资金使用方式：各品种独立资金池 / 组合共享资金池
+  // 后端按 asset_class/venue/instrument_ids 推导后回写的只读字段（旧请求不接受）
+  instrument_class?: InstrumentClass;
+  base_currency?: string;
+  settle?: string;
 }
 
 // 策略参数接口
