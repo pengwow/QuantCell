@@ -86,6 +86,8 @@ class TestBacktestRunAPI:
                 "params": {"n1": 10, "n2": 20},
             },
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -109,6 +111,8 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "InvalidStrategy", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -137,6 +141,8 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "", "params": "invalid"},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -152,6 +158,8 @@ class TestBacktestRunAPI:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "invalid-date",
@@ -177,6 +185,8 @@ class TestBacktestRunAPI:
                 "params": {"n1": 10, "n2": 20},
             },
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT.BINANCE", "ADAUSDT.BINANCE"],
                 "interval": "1h",
                 "start_time": "2023-01-01 00:00:00",
@@ -199,6 +209,8 @@ class TestBacktestRunAPI:
             request_data = {
                 "strategy_config": {"strategy_name": "SmaCross", "params": {}},
                 "backtest_config": {
+                    "asset_class": "crypto",
+                    "venue": "BINANCE",
                     "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": interval,
                     "start_time": "2023-01-01 00:00:00",
@@ -570,7 +582,12 @@ class TestDataPrecheckAPI:
         )
         response = client.get(
             "/api/v1/backtest/precheck-data",
-            params={"instrument_ids": "BTCUSDT-PERP.BINANCE", "intervals": "1h"},
+            params={
+                "instrument_ids": "BTCUSDT-PERP.BINANCE",
+                "intervals": "1h",
+                "asset_class": "crypto",
+                "venue": "BINANCE",
+            },
         )
         assert response.status_code == 200
         assert check.call_args.kwargs["symbols"] == ["BTCUSDT"]
@@ -735,6 +752,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -754,6 +773,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -773,6 +794,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -806,6 +829,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2010-01-01 00:00:00",
@@ -824,6 +849,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "策略_中文", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -848,6 +875,8 @@ class TestBacktestEdgeCases:
                 },
             },
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "1d",
                 "start_time": "2023-01-01 00:00:00",
@@ -878,6 +907,8 @@ class TestBacktestEdgeCases:
         request_data = {
             "strategy_config": {"strategy_name": "SmaCross", "params": {}},
             "backtest_config": {
+                "asset_class": "crypto",
+                "venue": "BINANCE",
                 "instrument_ids": ["BTCUSDT.BINANCE"],
                 "interval": "invalid",
                 "start_time": "2023-01-01 00:00:00",
@@ -906,6 +937,8 @@ class TestBacktestEdgeCases:
             request_data = {
                 "strategy_config": {"strategy_name": "SmaCross", "params": {}},
                 "backtest_config": {
+                    "asset_class": "crypto",
+                    "venue": "BINANCE",
                     "instrument_ids": ["BTCUSDT.BINANCE"],
                     "interval": "1d",
                     "start_time": "2023-01-01 00:00:00",
