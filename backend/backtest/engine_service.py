@@ -447,6 +447,10 @@ class EventDrivenBacktestService:
             fee_cfg = market_profile.fee_config(engine_cfg)
             sell_extra_fee_rate = fee_cfg["sell_extra"]
             buy_extra_fee_rate = fee_cfg["buy_extra"]
+            # 佣金默认值按市场对齐：内核 fee_rate 回退与 fee_model 披露必须同源，
+            # 否则未显式配佣金时美股会出现"披露 0 实收 0.001"。cn_a 默认 0.001 不变。
+            if engine_cfg.get("commission_rate") is None and engine_cfg.get("commission") is None:
+                engine_cfg["commission_rate"] = fee_cfg["assumptions"]["commission_rate"]
         # equity 规格透传给内核：从 profile 取币种/整手/T+1；crypto（profile=None）
         # 走 equity=False 分支，这些值不被使用，给默认即可。
         equity_currency = market_profile.currency if market_profile else "CNY"
