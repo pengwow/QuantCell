@@ -93,7 +93,7 @@ def migrate_worker_config(
     """返回 ``(新配置, unresolved_reason)``；reason 为 None 表示成功/无需迁移。
 
     已有完整新字段时原样返回（幂等）。unresolved 时返回保留旧字段并带 marker 的
-    配置，绝不把 margin 或股票/期货猜成可用市场。
+    配置，绝不把 market_type=margin 或股票/期货猜成可用市场。
     """
     source = json.loads(json.dumps(config, ensure_ascii=False))
     if _has_new_fields(source) and not any(field in source for field in _LEGACY_FIELDS):

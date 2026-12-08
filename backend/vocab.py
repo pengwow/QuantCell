@@ -131,6 +131,12 @@ VOCAB_DOMAINS: tuple[VocabDomain, ...] = (
             VocabTerm("margin_mode", "reserved", "保证金配置语境专用词。"),
             VocabTerm("margin_applied", "reserved", "保证金配置语境专用词。"),
             VocabTerm("margin_specs_effective", "reserved", "保证金配置语境专用词。"),
+            VocabTerm(
+                "margin_rate",
+                "reserved",
+                "合约规格的交易所保证金率（futures_instruments.margin_rate / 前端 attributes.margin_rate）。"
+                "描述合约参数，不是账户已用保证金；账户口径仍用 margin_used / margin_ratio。",
+            ),
             VocabTerm("margin", "banned", "裸 margin 前缀仅保留上列保证金配置语境，其余组合禁止。"),
         ),
     ),

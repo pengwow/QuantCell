@@ -49,7 +49,7 @@ def test_worker_start_rejects_unresolved_config():
             "market_type": "spot",
             "trading_mode": "paper",
             "migration_status": "unresolved",
-            "migration_error": "margin 无等价执行路径",
+            "migration_error": "market_type=margin 无等价执行路径",
         }
     )
     with pytest.raises(HTTPException) as exc:
