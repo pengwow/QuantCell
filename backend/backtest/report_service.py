@@ -138,11 +138,19 @@ def _collect_report_data(backtest_id: str, instrument_id: str | None) -> dict:
         "trades_truncated": len(contract_trades) > _TRADES_LIMIT,
         "instruments_summary": instruments_summary if is_multi else [],
         "skipped_instrument_ids": results.get("skipped_instrument_ids") or {},
-        # A 股可解释性：报告导出同样保留来源、费用和限制，不能只在页面可见。
-        "cn_a_metadata": (
-            {instrument_id: e.get("cn_a_metadata") for instrument_id, e in entries.items() if e.get("cn_a_metadata")}
+        # 证券可解释性：报告导出同样保留来源、费用和限制，不能只在页面可见。
+        # 历史结果兼容：旧落库键名 cn_a_metadata 归一到 market_metadata。
+        "market_metadata": (
+            {
+                instrument_id: (e.get("market_metadata") or e.get("cn_a_metadata"))
+                for instrument_id, e in entries.items()
+                if e.get("market_metadata") or e.get("cn_a_metadata")
+            }
             if use_portfolio
-            else (entries.get(view_instrument_id) or {}).get("cn_a_metadata")
+            else (
+                (entries.get(view_instrument_id) or {}).get("market_metadata")
+                or (entries.get(view_instrument_id) or {}).get("cn_a_metadata")
+            )
         ),
         "fee_model": results.get("fee_model"),
         "currency": results.get("currency") or (view.get("currency") if use_portfolio else entry.get("currency")),

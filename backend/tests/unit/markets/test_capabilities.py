@@ -25,7 +25,7 @@ def test_matrix_is_complete_cartesian_product(feature):
 
 def test_ready_combo_counts():
     for feature, expected in (
-        ("backtest", 6),
+        ("backtest", 8),  # crypto 4 + stock 4（XSHG/XSHE/XNYS/XNAS）
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),

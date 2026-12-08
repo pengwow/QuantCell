@@ -184,8 +184,8 @@ def load_cn_a_backtest_batch(
     """批量准备 A 股回测数据（日历 + 公司行为 + 逐标的门禁）。
 
     返回 (loaded_by_id, metadata_by_id)：
-    - loaded_by_id[iid] = 统一 payload（data/features/.../cn_metadata）
-    - metadata_by_id[iid] = cn_meta（与 payload["cn_metadata"] 同一对象）
+    - loaded_by_id[iid] = 统一 payload（data/features/.../market_metadata）
+    - metadata_by_id[iid] = cn_meta（与 payload["market_metadata"] 同一对象）
 
     通过 ``akshare_provider`` / 本模块的模块属性调用外部依赖，保留测试对
     ``market.cn_a.akshare_provider.fetch_*`` 与 ``load_cn_a_backtest_data``
@@ -222,7 +222,7 @@ def load_cn_a_backtest_batch(
             "data_type": "kline",
             "instrument_id": instrument_id,
             "raw_symbol": raw_symbol,
-            "cn_metadata": cn_meta,
+            "market_metadata": cn_meta,
         }
         metadata[instrument_id] = cn_meta
     return loaded, metadata

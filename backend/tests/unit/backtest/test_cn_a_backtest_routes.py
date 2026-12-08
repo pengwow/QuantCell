@@ -342,7 +342,7 @@ def test_real_service_kernel_result_end_to_end(client, db_session, monkeypatch, 
     assert result["positions"][0]["quantity"] > 0
     assert result["positions"][0]["currency"] == "CNY"
     assert result["equity_curve"], "真实 Kernel 权益曲线必须进入格式化结果"
-    assert result["cn_a_metadata"]["spec_version"] == "cn_a_main_board.v1"
+    assert result["market_metadata"]["spec_version"] == "cn_a_main_board.v1"
     metrics = {item["key"]: item["value"] for item in result["metrics"]}
     assert metrics["total_commission"] > 0
     assert metrics["final_equity"] > 0
@@ -370,7 +370,7 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
             f"{CN_ID}_1d": {
                 "instrument_id": CN_ID,
                 "currency": "CNY",
-                "cn_a_metadata": META,
+                "market_metadata": META,
                 "metrics": [],
                 "trades": [],
                 "equity_curve": [],
@@ -398,8 +398,8 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
     assert data["selected_instrument_id"] == CN_ID
     assert data["currency"] == "CNY"
     assert data["fee_model"]["stamp_duty_sides"] == "sell_only"
-    assert data["cn_a_metadata"]["source"] == "akshare_tx"
-    assert data["cn_a_metadata"]["spec_version"] == "cn_a_main_board.v1"
+    assert data["market_metadata"]["source"] == "akshare_tx"
+    assert data["market_metadata"]["spec_version"] == "cn_a_main_board.v1"
 
     from backtest import report_service
 
@@ -409,3 +409,51 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
     assert "cn_a_main_board.v1" in report
     assert "仅卖出" in report
     assert "不代表已完整处理公司行为" in report
+
+
+def test_detail_normalizes_legacy_cn_a_metadata(client, db_session):
+    """历史结果兼容：旧落库结果用 cn_a_metadata 键，详情读取侧归一为 market_metadata。"""
+    from backtest.models import BacktestTask
+    from backtest.routes import backtest_service
+
+    task_id = "cn-legacy-meta"
+    backtest_service.create_task(
+        strategy_name="fake",
+        strategy_params={},
+        instrument_ids=[CN_ID],
+        timeframes=["1d"],
+        engine_type="event",
+        config={},
+        task_id=task_id,
+    )
+    backtest_service._save_result(
+        task_id,
+        {
+            "status": "completed",
+            "results": {
+                "currency": "CNY",
+                f"{CN_ID}_1d": {
+                    "instrument_id": CN_ID,
+                    "currency": "CNY",
+                    "cn_a_metadata": META,  # 旧键名（历史落库结果）
+                    "metrics": [],
+                    "trades": [],
+                    "equity_curve": [],
+                },
+            },
+        },
+    )
+    with db_session.begin():
+        db_session.add(
+            BacktestTask(
+                id=task_id,
+                strategy_name="fake",
+                backtest_config=json.dumps(_payload()["backtest_config"]),
+                status="completed",
+            )
+        )
+    response = client.get(f"/api/v1/backtest/{task_id}")
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert data["market_metadata"]["spec_version"] == "cn_a_main_board.v1"
+    assert data["market_metadata"]["source"] == "akshare_tx"

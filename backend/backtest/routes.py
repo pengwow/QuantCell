@@ -1022,8 +1022,8 @@ def get_backtest_detail(
             equity_curve: list = []
             positions: list = []
             factors: dict = {}
-            # A 股来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
-            cn_a_metadata = None
+            # 证券来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
+            market_metadata = None
             fee_model = None
             currency = None
             skipped_instrument_ids: dict = {}
@@ -1064,10 +1064,11 @@ def get_backtest_detail(
                     equity_curve = view["equity_curve"]
                     positions = view["positions"]
                     factors = {}
-                    cn_a_metadata = {
-                        entry_id: entry["cn_a_metadata"]
+                    # 历史结果兼容：旧落库结果键名是 cn_a_metadata，归一到 market_metadata。
+                    market_metadata = {
+                        entry_id: (entry.get("market_metadata") or entry.get("cn_a_metadata"))
                         for entry_id, entry in entries.items()
-                        if isinstance(entry, dict) and entry.get("cn_a_metadata")
+                        if isinstance(entry, dict) and (entry.get("market_metadata") or entry.get("cn_a_metadata"))
                     } or None
                     currency = currency or view.get("currency")
                     liquidation_events = view.get("liquidation_events") or []
@@ -1096,7 +1097,13 @@ def get_backtest_detail(
                     equity_curve = entry.get("equity_curve") or []
                     positions = entry.get("positions") or []
                     factors = entry.get("factors") or {}
-                    cn_a_metadata = entry.get("cn_a_metadata") or results.get("cn_a_metadata")
+                    # 历史结果兼容：旧落库结果键名是 cn_a_metadata，归一到 market_metadata。
+                    market_metadata = (
+                        entry.get("market_metadata")
+                        or entry.get("cn_a_metadata")
+                        or results.get("market_metadata")
+                        or results.get("cn_a_metadata")
+                    )
                     currency = entry.get("currency") or currency
                     # 强平事件随品种条目走；旧结果无该键时保持空列表
                     liquidation_events = entry.get("liquidation_events") or []
@@ -1120,9 +1127,9 @@ def get_backtest_detail(
                 "unclosed_fills": unclosed_fills,
                 "positions": positions,
                 "factors": factors,
-                # A 股可解释性元数据：单品种为 dict，组合视图为 {ID: metadata}；
+                # 证券可解释性元数据：单品种为 dict，组合视图为 {ID: metadata}；
                 # 旧结果无这些键时为 null，不影响加密详情。
-                "cn_a_metadata": cn_a_metadata,
+                "market_metadata": market_metadata,
                 "fee_model": fee_model,
                 "currency": currency,
                 # 保证金模拟结果（逐档强平审计视图 + 穿仓损失），前端据此渲染强平卡片

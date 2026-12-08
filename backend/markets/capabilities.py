@@ -36,7 +36,7 @@ FEATURE_LABELS: dict[Feature, str] = {
 _READY: dict[Feature, set[tuple[str, str, str]]] = {
     "backtest": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
-        *(("stock", venue, "equity") for venue in ("XSHG", "XSHE")),
+        *(("stock", venue, "equity") for venue in ("XSHG", "XSHE", "XNYS", "XNAS")),
     },
     "worker": {("crypto", "BINANCE", "swap")},
     "research": {

@@ -784,6 +784,8 @@ class ResultFormatterService:
                 }
             )
 
+        # 证券元数据：新结果用 market_metadata，旧落库结果用 cn_a_metadata（历史兼容）。
+        _market_meta = results.get("market_metadata") or results.get("cn_a_metadata")
         formatted = {
             key: {
                 "instrument_id": instrument_id,
@@ -808,8 +810,8 @@ class ResultFormatterService:
                 "margin_specs_effective": margin_specs_effective,
                 "liquidation_count": liquidation_count,
                 "shortfall_count": shortfall_count,
-                **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
-                **({"cn_a_metadata": results["cn_a_metadata"]} if results.get("cn_a_metadata") else {}),
+                **({"currency": _market_meta.get("currency")} if _market_meta else {}),
+                **({"market_metadata": _market_meta} if _market_meta else {}),
                 # 稳健性指标组（P1-04 起；值为 None 表示数据不足或内核缺位）
                 "robustness": {
                     "deflated_sharpe": robustness_value,
@@ -824,7 +826,7 @@ class ResultFormatterService:
         # 全局账户信息
         formatted["account"] = {
             "starting_balance": initial_capital,
-            **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
+            **({"currency": _market_meta.get("currency")} if _market_meta else {}),
             "final_nav": final_nav,
             "total_pnl": total_pnl,
             "liquidation_events": liquidation_events,
@@ -839,7 +841,7 @@ class ResultFormatterService:
         # 投资组合汇总
         formatted["portfolio"] = {
             "metrics": metrics_list,
-            **({"currency": "CNY"} if results.get("cn_a_metadata") else {}),
+            **({"currency": _market_meta.get("currency")} if _market_meta else {}),
             "trades": trades,
             "equity_curve": results.get("equity_curve", []),
             "liquidation_events": liquidation_events,

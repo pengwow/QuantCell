@@ -22,7 +22,7 @@ ASSET_CLASS_LABELS: dict[str, str] = {
 }
 
 CRYPTO_VENUES: tuple[str, ...] = ("BINANCE", "OKX")
-STOCK_VENUES: tuple[str, ...] = ("XSHG", "XSHE")
+STOCK_VENUES: tuple[str, ...] = ("XSHG", "XSHE", "XNYS", "XNAS")
 FUTURES_VENUES: tuple[str, ...] = ("CFFEX", "SHFE", "DCE", "CZCE", "INE")
 
 VENUE_LABELS: dict[str, str] = {
@@ -30,6 +30,8 @@ VENUE_LABELS: dict[str, str] = {
     "OKX": "OKX",
     "XSHG": "上海证券交易所",
     "XSHE": "深圳证券交易所",
+    "XNYS": "纽约证券交易所",
+    "XNAS": "纳斯达克",
     "CFFEX": "中国金融期货交易所",
     "SHFE": "上海期货交易所",
     "DCE": "大连商品交易所",

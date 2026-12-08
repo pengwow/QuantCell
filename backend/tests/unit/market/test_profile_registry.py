@@ -12,12 +12,15 @@ def test_cn_a_profile_registered_for_both_venues():
 
 
 def test_unknown_venue_is_rejected_explicitly():
-    from market.cn_a.profile import CN_A_PROFILE
+    from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+    from market.us.profile import US_PROFILE  # 触发注册
 
+    # XNYS/XNAS 已接入美股；真正未接入的 venue 仍须明确拒绝，不默认 crypto。
+    assert profile_for_venue("XNYS").market == "us"
     with pytest.raises(ValueError, match="尚未接入"):
-        profile_for_venue("XNYS")
+        profile_for_venue("XBER")
     with pytest.raises(ValueError, match="尚未接入"):
-        profile_for_instrument("AAPL.XNAS")
+        profile_for_instrument("AAPL.XBER")
 
 
 def test_duplicate_market_registration_rejected():

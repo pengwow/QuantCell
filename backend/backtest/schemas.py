@@ -241,6 +241,7 @@ class BacktestConfig(BaseSchema):
             # 在模块加载时拉起 market 的 pandas/akshare 重依赖。
             from market.base import profile_for_venue
             from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+            from market.us.profile import US_PROFILE  # 触发注册
 
             profile = profile_for_venue(self.venue)
             profile.validate_request_dates(self.start_time, self.end_time)

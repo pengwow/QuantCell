@@ -239,7 +239,7 @@ def test_cn_result_contains_identity_fees_and_data_metadata(monkeypatch, db_scop
     entry = result[f"{CN_ID}_1d"]
     assert entry["instrument_id"] == CN_ID
     assert entry["currency"] == "CNY"
-    assert entry["cn_a_metadata"]["spec_version"] == "cn_a_main_board.v1"
+    assert entry["market_metadata"]["spec_version"] == "cn_a_main_board.v1"
     assert result["fee_model"]["stamp_duty_sides"] == "sell_only"
     assert result["account"]["currency"] == "CNY"
     assert result["portfolio"]["currency"] == "CNY"

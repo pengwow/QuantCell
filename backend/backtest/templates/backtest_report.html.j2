@@ -101,10 +101,10 @@
     </p>
   </section>
 
-  {% if cn_a_metadata %}
+  {% if market_metadata %}
   <section>
     <h2>A 股数据与费用</h2>
-    {% set cn_items = cn_a_metadata.values() if cn_a_metadata is mapping and 'instrument_id' not in cn_a_metadata else [cn_a_metadata] %}
+    {% set cn_items = market_metadata.values() if market_metadata is mapping and 'instrument_id' not in market_metadata else [market_metadata] %}
     {% for item in cn_items %}
       {% if item %}
       <table class="kv" style="margin-bottom: 12px">

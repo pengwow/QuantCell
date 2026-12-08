@@ -55,6 +55,7 @@ class PrecheckService:
             # 所有标的必须属于同一市场，避免把不同市场拼进一次日历/数据集查询。
             from market.base import profile_for_instrument
             from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+            from market.us.profile import US_PROFILE  # 触发注册
 
             profile = profile_for_instrument(instrument_ids[0])
             for instrument_id in instrument_ids[1:]:
