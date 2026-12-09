@@ -39,25 +39,35 @@ def _registered(db, instrument_id="IF2512.CFFEX", **overrides):
     return spec
 
 
-@pytest.mark.parametrize("value", ["IF2512.CFFEX", "IF2601.CFFEX", "if2512.cffex"])
-def test_valid_identity_has_fixed_if_rules(value):
+@pytest.mark.parametrize(
+    ("value", "multiplier"),
+    [
+        ("IF2512.CFFEX", Decimal(300)),
+        ("IH2512.CFFEX", Decimal(300)),
+        ("IC2512.CFFEX", Decimal(200)),
+        ("IM2512.CFFEX", Decimal(200)),
+    ],
+)
+def test_index_future_prefix_selects_multiplier(value, multiplier):
     spec = cffex_if_spec(value, listed_at="2025-01-02", last_trade_date="2025-12-19")
-    assert spec.instrument_id == value.upper()
+    assert spec.instrument_id == value
     assert spec.market == "cffex_if"
     assert spec.currency == spec.settlement_currency == "CNY"
-    assert spec.multiplier == Decimal(300)
+    assert spec.multiplier == multiplier
     assert spec.price_tick == Decimal("0.2")
     assert spec.lot_size == 1
     assert spec.t_plus_one is False
     assert spec.cash_settlement is True
 
 
+def test_lowercase_identity_normalized():
+    assert cffex_if_spec("if2512.cffex").instrument_id == "IF2512.CFFEX"
+
+
 @pytest.mark.parametrize(
     ("value", "venue"),
     [
-        ("IH2512.CFFEX", None),
-        ("IC2512.CFFEX", None),
-        ("IM2512.CFFEX", None),
+        ("T2512.CFFEX", None),
         ("IF0.CFFEX", None),
         ("IF888.CFFEX", None),
         ("IF2512.SHFE", None),
@@ -89,6 +99,27 @@ def test_registration_updates_both_tables_and_is_idempotent(db):
     assert future.expiry == date(2025, 12, 19)
     assert future.listed_at == date(2025, 4, 21)
     require_active_cffex_if_spec(db, spec)
+
+
+@pytest.mark.parametrize(
+    ("instrument_id", "underlying", "multiplier"),
+    [
+        ("IH2512.CFFEX", "IH", Decimal(300)),
+        ("IC2512.CFFEX", "IC", Decimal(200)),
+        ("IM2512.CFFEX", "IM", Decimal(200)),
+    ],
+)
+def test_non_if_registration_and_admission_use_own_multiplier(db, instrument_id, underlying, multiplier):
+    spec = _registered(db, instrument_id)
+    future = db.get(FuturesInstrument, instrument_id)
+    assert future.underlying == underlying
+    assert future.multiplier == multiplier
+    require_active_cffex_if_spec(db, spec)
+
+    future.multiplier = Decimal(300) if multiplier == Decimal(200) else Decimal(200)
+    db.commit()
+    with pytest.raises(ValueError, match="multiplier"):
+        require_active_cffex_if_spec(db, spec)
 
 
 def test_download_does_not_reactivate_disabled_spec_or_change_future_status(db):

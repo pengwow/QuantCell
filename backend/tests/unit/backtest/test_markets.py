@@ -48,14 +48,18 @@ def test_stock_rejects_venue_mismatch():
         resolve_selection("stock", "XSHE", ["600000.XSHG"])
 
 
-def test_cffex_if_resolves_with_futures_rules():
-    selection = resolve_selection("futures", "CFFEX", ["IF2512.CFFEX", "IF2601.CFFEX"])
+def test_cffex_index_futures_resolve_with_futures_rules():
+    selection = resolve_selection(
+        "futures",
+        "CFFEX",
+        ["IF2512.CFFEX", "IH2512.CFFEX", "IC2512.CFFEX", "IM2512.CFFEX"],
+    )
     assert selection.market == "cffex_if"
     assert selection.currency == "CNY"
     assert selection.instrument_class == "futures"
 
 
-@pytest.mark.parametrize("instrument_id", ["IH2512.CFFEX", "IF0.CFFEX", "IF888.CFFEX", "IF2512.SHFE"])
+@pytest.mark.parametrize("instrument_id", ["T2512.CFFEX", "IF0.CFFEX", "IF888.CFFEX", "IF2512.SHFE"])
 def test_unsupported_futures_identities_rejected(instrument_id):
     venue = instrument_id.rsplit(".", 1)[1]
     with pytest.raises(MarketSelectionError):

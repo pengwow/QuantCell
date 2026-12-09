@@ -127,7 +127,7 @@ describe('BacktestConfig CFFEX IF conditional controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'choose-if' }));
 
     expect(await screen.findByText('固定保证金与费率假设')).toBeTruthy();
-    expect(screen.getByText('下载 IF 日线')).toBeTruthy();
+    expect(screen.getByText('下载股指期货日线')).toBeTruthy();
     expect(screen.getByText(/每个合约独立 CNY 资金池/)).toBeTruthy();
     for (const id of [
       'marginRate',

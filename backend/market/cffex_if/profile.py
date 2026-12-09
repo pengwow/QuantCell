@@ -9,8 +9,8 @@ from __future__ import annotations
 from market.base import MarketProfile, register_profile
 from market.cffex_if.share import (
     DATASET_SOURCE,
+    INDEX_FUTURE_RULES,
     MARKET,
-    MULTIPLIER,
     PRICE_TICK,
     SPEC_VERSION,
     cffex_if_spec,
@@ -52,13 +52,13 @@ def precheck_cffex_if(
     from utils.db_session import get_db_session as default_session_factory
 
     if not instrument_ids:
-        raise ValueError("CFFEX IF 预检必须提供完整 instrument_ids")
+        raise ValueError("CFFEX 股指期货预检必须提供完整 instrument_ids")
     if intervals != ["1d"]:
-        raise ValueError("CFFEX IF 仅支持 interval=1d")
+        raise ValueError("CFFEX 股指期货仅支持 interval=1d")
     if bool(start_date) != bool(end_date):
-        raise ValueError("CFFEX IF 预检必须同时提供 start_date 和 end_date")
+        raise ValueError("CFFEX 股指期货预检必须同时提供 start_date 和 end_date")
     if not start_date or not end_date:
-        raise ValueError("CFFEX IF 预检必须提供 start_date/end_date，才能核对实际覆盖")
+        raise ValueError("CFFEX 股指期货预检必须提供 start_date/end_date，才能核对实际覆盖")
     if session_factory is None:
         session_factory = default_session_factory
     try:
@@ -91,6 +91,9 @@ def _fee_config(engine_config: dict) -> dict:
     account = engine_config.get("futures_account") or engine_config
     if hasattr(account, "model_dump"):
         account = account.model_dump()
+    # 品种乘数不是全局常量：保留 IF=300 作为历史顶层默认，同时输出完整
+    # 品种表，避免 IC/IM 或混合组合把 200 误读成 300。
+    multipliers = {underlying: int(rules.multiplier) for underlying, rules in INDEX_FUTURE_RULES.items()}
     return {
         "currency": "CNY",
         "margin_rate": float(account.get("margin_rate", 0.0) or 0.0),
@@ -99,7 +102,8 @@ def _fee_config(engine_config: dict) -> dict:
         "close_fee_rate": float(account.get("close_fee_rate", 0.0) or 0.0),
         "close_today_fee_rate": float(account.get("close_today_fee_rate", 0.0) or 0.0),
         "delivery_fee_rate": float(account.get("delivery_fee_rate", 0.0) or 0.0),
-        "multiplier": int(MULTIPLIER),
+        "multiplier": multipliers["IF"],
+        "contract_multipliers": multipliers,
         "price_tick": float(PRICE_TICK),
         "lot_size": 1,
         "fee_calculation": "price_x_quantity_x_multiplier_x_rate_round_to_cny_cent",
@@ -120,7 +124,9 @@ CFFEX_IF_PROFILE = MarketProfile(
     expected_currency="CNY",
     expected_lot_size=1,
     expected_t_plus_one=False,
-    expected_multiplier=MULTIPLIER,
+    # 乘数随品种变化（IF/IH=300，IC/IM=200），由 require_active_cffex_if_spec
+    # 按合约前缀核对，不能在这里用单一值拒绝 IC/IM。
+    expected_multiplier=None,
     expected_price_tick=PRICE_TICK,
     parse=cffex_if_spec,
     validate_request_dates=_validate_dates,
@@ -128,11 +134,11 @@ CFFEX_IF_PROFILE = MarketProfile(
     precheck=_precheck,
     fee_config=_fee_config,
     spec_not_registered_message=lambda spec: (
-        f"{spec.instrument_id} 尚未注册完整 CFFEX IF 合约规格；请先下载官方日线/交易参数，"
+        f"{spec.instrument_id} 尚未注册完整 CFFEX 股指期货合约规格；请先下载官方日线/交易参数，"
         "未注册、缺少最后交易日或已停用的合约不能回测"
     ),
     spec_rules_mismatch_message=lambda spec: (
-        f"{spec.instrument_id} 的 CNY/300 乘数/0.2 价位/1 手/T+0 规格与 CFFEX IF 回测要求不一致"
+        f"{spec.instrument_id} 的 CNY/品种乘数/0.2 价位/1 手/T+0 规格与 CFFEX 股指期货回测要求不一致"
     ),
 )
 

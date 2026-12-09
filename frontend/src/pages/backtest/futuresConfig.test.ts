@@ -100,7 +100,8 @@ describe('futures payload mapper', () => {
   it('校验非法合约、市场、区间、资金、周期、资金模式、runner 与费率', () => {
     expect(validateFuturesForm(valid)).toBeNull();
     expect(validateFuturesForm({ ...valid, venue: 'SHFE' })).toBe('cffex_if_venue_required');
-    expect(validateFuturesForm({ ...valid, instrumentIds: ['IH2512.CFFEX'] })).toBe('cffex_if_invalid_instrument');
+    expect(validateFuturesForm({ ...valid, instrumentIds: ['IC2512.CFFEX'] })).toBeNull();
+    expect(validateFuturesForm({ ...valid, instrumentIds: ['T2512.CFFEX'] })).toBe('cffex_if_invalid_instrument');
     expect(validateFuturesForm({ ...valid, instrumentIds: ['IF888.CFFEX'] })).toBe('cffex_if_invalid_instrument');
     expect(validateFuturesForm({ ...valid, startTime: '2025-12-20', endTime: '2025-12-19' })).toBe('cffex_if_invalid_range');
     expect(validateFuturesForm({ ...valid, initialCash: 0 })).toBe('cffex_if_initial_cash_invalid');

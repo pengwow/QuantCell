@@ -168,9 +168,9 @@ export function isUsInstrumentId(value: string | null | undefined): boolean {
   return US_VENUES.includes(instrumentIdVenue(value) as 'XNYS' | 'XNAS');
 }
 
-const CFFEX_IF_RE = /^IF\d{4}$/;
+const CFFEX_INDEX_FUTURES_RE = /^(IF|IH|IC|IM)\d{4}$/;
 
-/** CFFEX IF 到期合约：裸代码必须显式给 CFFEX，完整 ID 不覆盖原 venue。 */
+/** CFFEX 股指期货到期合约（IF/IH/IC/IM）：裸代码必须显式给 CFFEX，完整 ID 不覆盖原 venue。 */
 export function buildCffexIfInstrumentId(
   rawSymbol: string,
   venue: string | undefined | null,
@@ -179,7 +179,7 @@ export function buildCffexIfInstrumentId(
   if (raw.includes('.')) {
     const normalized = normalizeInstrumentId(raw);
     const code = normalized.slice(0, normalized.lastIndexOf('.'));
-    if (instrumentIdVenue(normalized) !== 'CFFEX' || !CFFEX_IF_RE.test(code)) {
+    if (instrumentIdVenue(normalized) !== 'CFFEX' || !CFFEX_INDEX_FUTURES_RE.test(code)) {
       throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
     }
     return normalized;
@@ -187,7 +187,7 @@ export function buildCffexIfInstrumentId(
   if (String(venue ?? '').trim().toUpperCase() !== 'CFFEX') {
     throw new InstrumentIdError('VENUE_REQUIRED', raw);
   }
-  if (!CFFEX_IF_RE.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+  if (!CFFEX_INDEX_FUTURES_RE.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
   return `${raw}.CFFEX`;
 }
 

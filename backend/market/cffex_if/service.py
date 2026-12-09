@@ -12,7 +12,9 @@ from collector.db.models import MarketDataDataset
 from market.cffex_if import parquet_store, provider
 from market.cffex_if.share import (
     DATASET_SOURCE,
+    PRICE_TICK,
     cffex_if_spec,
+    index_future_rules,
     register_cffex_if_spec,
 )
 
@@ -111,7 +113,8 @@ def download_cffex_if_daily(
         "interval": "1d",
         "adjust": "raw",
         "currency": "CNY",
-        "multiplier": 300,
+        "multiplier": int(index_future_rules(raw).multiplier),
+        "price_tick": float(PRICE_TICK),
         "last_trade_date": expiry,
         "listed_at": listed,
         "requested_start": start,

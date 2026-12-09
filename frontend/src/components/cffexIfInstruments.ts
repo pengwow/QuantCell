@@ -1,4 +1,4 @@
-/** CFFEX IF 历史合约目录：专用 /data/instruments，不用 crypto 数据池/采集品种接口。 */
+/** CFFEX 股指期货（IF/IH/IC/IM）历史合约目录：专用 /data/instruments，不用 crypto 数据池/采集品种接口。 */
 import { dataApi } from '@/api/dataApi';
 import type { InstrumentItem } from '@/api/dataApi';
 import { buildCffexIfInstrumentId } from '@/utils/instrumentId';
@@ -18,7 +18,7 @@ function isIfItem(item: InstrumentItem): boolean {
   }
 }
 
-/** 拉取全部分页，不传 status，因此 active / suspended / delisted 都保留；仅过滤 IF。 */
+/** 拉取全部分页，不传 status，因此 active / suspended / delisted 都保留；仅过滤 IF/IH/IC/IM。 */
 export async function loadCffexIfInstruments(): Promise<CffexIfCatalogResult> {
   const items: InstrumentItem[] = [];
   const seen = new Set<string>();

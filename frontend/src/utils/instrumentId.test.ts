@@ -74,12 +74,16 @@ describe('instrumentId', () => {
     expect(() => buildInstrumentIdForMarket('AAPL', 'stock', undefined, 'equity')).toThrow(InstrumentIdError);
   });
 
-  it('CFFEX IF 只接受四位年月到期合约，裸代码必须显式 CFFEX', () => {
+  it('CFFEX 股指期货接受 IF/IH/IC/IM 四位年月到期合约，裸代码必须显式 CFFEX', () => {
     expect(buildCffexIfInstrumentId('IF2512', 'CFFEX')).toBe('IF2512.CFFEX');
     expect(buildCffexIfInstrumentId('if2601.cffex', undefined)).toBe('IF2601.CFFEX');
     expect(buildInstrumentIdForMarket('IF2512', 'futures', 'CFFEX', 'futures')).toBe('IF2512.CFFEX');
     expect(isCffexIfInstrumentId('IF2512.CFFEX')).toBe(true);
-    for (const invalid of ['IH2512.CFFEX', 'IF0.CFFEX', 'IF888.CFFEX', 'IF2512.SHFE']) {
+    for (const accepted of ['IH2512.CFFEX', 'IC2512.CFFEX', 'IM2512.CFFEX']) {
+      expect(buildCffexIfInstrumentId(accepted, 'CFFEX')).toBe(accepted);
+      expect(isCffexIfInstrumentId(accepted)).toBe(true);
+    }
+    for (const invalid of ['T2512.CFFEX', 'IF0.CFFEX', 'IF888.CFFEX', 'IF2512.SHFE']) {
       expect(() => buildCffexIfInstrumentId(invalid, 'CFFEX')).toThrow(InstrumentIdError);
     }
     expect(() => buildCffexIfInstrumentId('IF2512', undefined)).toThrow(InstrumentIdError);

@@ -31,8 +31,8 @@ SPEC = {
 
 
 class _BuyOnceHold(BaseStrategy):
-    def __init__(self):
-        super().__init__(StrategyConfig(name="if_probe", instrument_id=INSTRUMENT_ID, params={}))
+    def __init__(self, instrument_id=INSTRUMENT_ID):
+        super().__init__(StrategyConfig(name="if_probe", instrument_id=instrument_id, params={}))
         self.calls = 0
 
     def on_bar(self, bar, ctx):
@@ -91,6 +91,30 @@ def test_kernel_single_runs_if_lots_settlement_and_delivery():
     assert account["delivered"] is True
     assert account["position"] == 0.0
     assert account["daily_settlement_pnl"] > 5_999.0
+
+
+def test_ic_uses_200_multiplier_for_sizing_and_settlement():
+    """IC 与 IF 共用 profile，但动态手数/盈亏必须使用自己的 200 乘数。"""
+    service = EventDrivenBacktestService(data_provider=None)
+    ic_id = "IC2512.CFFEX"
+    ic_spec = {**SPEC, "symbol": "IC2512", "multiplier": 200.0}
+
+    result = service._run_rust_single(
+        _BuyOnceHold(ic_id),
+        _two_bars(),
+        ic_id,
+        1_200_000.0,
+        interval="1d",
+        future_spec=ic_spec,
+        futures_account=ACCOUNT,
+    )
+
+    account = result.futures["accounts"][0]
+    assert account["instrument_id"] == ic_id
+    assert account["multiplier"] == 200.0
+    assert [fill["quantity"] for fill in result.fills_detail] == [1.0, 1.0]
+    # 4000→4020、1 手、200/点：扣除费用前结算毛利 4000，不能按 300 算成 6000。
+    assert 3_999.0 < account["settlement_pnl"] < 4_001.0
 
 
 def test_full_orchestration_keeps_official_spec_settle_and_report(monkeypatch):
@@ -170,7 +194,7 @@ def test_full_orchestration_keeps_official_spec_settle_and_report(monkeypatch):
         ({"base_currency": "USDT"}, "base_currency=USDT.*CNY"),
         ({"currency": "USDT"}, "currency=USDT.*CNY"),
         ({"instrument_class": "swap"}, "instrument_class=swap.*futures"),
-        ({"market": "um"}, "market=um 不适用于 CFFEX IF"),
+        ({"market": "um"}, "market=um 不适用于 CFFEX 股指期货"),
     ],
 )
 def test_direct_service_if_invariants_do_not_depend_on_pydantic(overrides, message):

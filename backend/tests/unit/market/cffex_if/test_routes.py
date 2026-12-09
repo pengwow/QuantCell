@@ -45,7 +45,8 @@ def test_download_success(monkeypatch):
 
 
 def test_invalid_identity_400():
-    response = _post(instrument_id="IH2512.CFFEX")
+    # 国债期货不属于本 profile；IH/IC/IM 已与 IF 一起放行。
+    response = _post(instrument_id="T2512.CFFEX")
     assert response.status_code == 400
 
 

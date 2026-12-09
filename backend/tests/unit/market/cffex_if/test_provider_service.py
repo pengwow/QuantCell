@@ -120,9 +120,29 @@ def _download(db, tmp_path, days=("2025-12-01", "2025-12-19"), **kwargs):
     return download_cffex_if_daily(db, "IF2512.CFFEX", days[0], days[-1], **options)
 
 
+def test_download_ic_reports_200_multiplier(db, tmp_path):
+    """下载返回值不能写死 IF=300；IC 目录/请求回显必须为 200。"""
+    source = provider.normalize_daily_frame(_frame("if2512_20251201.json"), "IF2512", "2025-12-01")
+
+    result = download_cffex_if_daily(
+        db,
+        "IC2512.CFFEX",
+        "2025-12-01",
+        "2025-12-01",
+        base_dir=tmp_path,
+        # bar 不含 symbol；fetch_daily 已按请求 raw 过滤，测试直接复用同值样本。
+        fetch_daily=lambda _raw, _day: source,
+        fetch_contract=lambda _raw, _day: _contract(),
+    )
+    assert result["raw_symbol"] == "IC2512"
+    assert result["multiplier"] == 200
+    assert result["price_tick"] == 0.2
+
+
 def test_download_binds_parquet_spec_and_dataset_idempotently(db, tmp_path):
     result = _download(db, tmp_path)
     assert result["rows_fetched"] == 2
+    assert result["multiplier"] == 300
     frame = parquet_store.read_bars("IF2512.CFFEX", base_dir=tmp_path)
     assert len(frame) == 2
     assert list(frame["settle"]) == [4550.2, 4572.2]

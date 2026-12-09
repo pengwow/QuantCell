@@ -32,7 +32,7 @@ describe('CFFEX IF catalog', () => {
     getCollectionSymbols.mockReset();
   });
 
-  it('分页读取期货目录、保留 delisted、过滤 IH/连续/其他 venue 并去重排序', async () => {
+  it('分页读取期货目录、保留 delisted 与 IH、过滤国债/连续/其他 venue 并去重排序', async () => {
     getInstruments
       .mockResolvedValueOnce({
         total: 6,
@@ -57,9 +57,13 @@ describe('CFFEX IF catalog', () => {
       limit: 1000,
       offset: 3,
     });
-    expect(result.items.map((entry) => entry.instrument_id)).toEqual(['IF2512.CFFEX', 'IF2601.CFFEX']);
+    expect(result.items.map((entry) => entry.instrument_id)).toEqual([
+      'IF2512.CFFEX',
+      'IF2601.CFFEX',
+      'IH2512.CFFEX',
+    ]);
     expect(result.items[0].status).toBe('delisted');
-    expect(result.directSymbols).toEqual(['IF2512', 'IF2601']);
+    expect(result.directSymbols).toEqual(['IF2512', 'IF2601', 'IH2512']);
   });
 
   it('IF 选择链路不调用 crypto /collection/symbols（由组件 enabled=false 保证）', async () => {

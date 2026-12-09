@@ -279,18 +279,18 @@ class BacktestConfig(BaseSchema):
 
         if self.asset_class == "futures" and self.venue == "CFFEX":
             if self.interval != "1d":
-                raise ValueError("CFFEX IF 回测仅支持 interval=1d")
+                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 interval=1d")
             if self.capital_mode != "per_symbol":
-                raise ValueError("CFFEX IF 回测仅支持 capital_mode=per_symbol（逐合约独立资金池）")
+                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 capital_mode=per_symbol（逐合约独立资金池）")
             if self.runner != "kernel":
-                raise ValueError("CFFEX IF 回测仅支持 runner=kernel")
+                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 runner=kernel")
             if self.margin_specs:
-                raise ValueError("CFFEX IF 使用 futures_account 固定保证金率，不支持加密杠杆 margin_specs")
+                raise ValueError("CFFEX 股指期货使用 futures_account 固定保证金率，不支持加密杠杆 margin_specs")
             if self.leverage != 1.0:
-                raise ValueError("CFFEX IF 不支持 leverage，请使用 futures_account.margin_rate")
+                raise ValueError("CFFEX 股指期货不支持 leverage，请使用 futures_account.margin_rate")
             if self.futures_account is None:
                 # 固定假设必须由请求显式确认，避免把默认值伪装成历史真实费率。
-                raise ValueError("CFFEX IF 回测必须提供 futures_account 保证金与费用假设")
+                raise ValueError("CFFEX 股指期货回测必须提供 futures_account 保证金与费用假设")
             from market.cffex_if.share import cffex_if_instrument_id
 
             invalid = []
@@ -300,11 +300,11 @@ class BacktestConfig(BaseSchema):
                 except ValueError:
                     invalid.append(value)
             if invalid:
-                raise ValueError(f"CFFEX 首轮仅支持 IF 到期期货，非法标的: {invalid}")
+                raise ValueError(f"CFFEX 股指期货仅支持 IF/IH/IC/IM 到期合约，非法标的: {invalid}")
             return self
 
         if self.futures_account is not None:
-            raise ValueError("futures_account 仅适用于 asset_class=futures、venue=CFFEX 的 IF 回测")
+            raise ValueError("futures_account 仅适用于 asset_class=futures、venue=CFFEX 的股指期货回测")
 
         if self.asset_class == "crypto" and self.instrument_ids:
             from .markets import resolve_selection

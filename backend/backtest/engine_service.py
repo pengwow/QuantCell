@@ -451,7 +451,7 @@ class EventDrivenBacktestService:
         is_cffex_if = asset_class == "futures" and selection.market == "cffex_if"
         requested_market = str(engine_cfg.get("market") or "")
         if is_cffex_if and requested_market not in ("", "cffex_if", "futures"):
-            raise ValueError(f"market={requested_market} 不适用于 CFFEX IF 日线回测")
+            raise ValueError(f"market={requested_market} 不适用于 CFFEX 股指期货日线回测")
         candle_type = {"spot": "spot", "swap": "future", "equity": "stock", "futures": "future"}[instrument_class]
         adapter_market = adapter_market or ("um" if instrument_class == "swap" else "spot")
         # 股票/证券路径的市场差异（费用、日期、数据加载、结果元数据）由 venue
@@ -490,9 +490,9 @@ class EventDrivenBacktestService:
         contract_size = float(engine_cfg.get("contract_size", 1.0))
         futures_account_cfg = engine_cfg.get("futures_account") if is_cffex_if else None
         if is_cffex_if and not futures_account_cfg:
-            raise ValueError("CFFEX IF 缺少 futures_account 固定保证金/费用假设")
+            raise ValueError("CFFEX 股指期货缺少 futures_account 固定保证金/费用假设")
         if is_cffex_if and leverage != 1.0:
-            raise ValueError("CFFEX IF 的杠杆固定为 1，资金与敞口由期货保证金率控制")
+            raise ValueError("CFFEX 股指期货的杠杆固定为 1，资金与敞口由期货保证金率控制")
         if futures_account_cfg is not None and hasattr(futures_account_cfg, "model_dump"):
             futures_account_cfg = futures_account_cfg.model_dump()
         if is_cffex_if:
@@ -505,7 +505,7 @@ class EventDrivenBacktestService:
         # 旧任务行落库的配置键名是 margin_settings，回退一行避免历史任务丢杠杆配置
         specs_cfg = list(engine_cfg.get("margin_specs") or engine_cfg.get("margin_settings") or [])
         if is_cffex_if and specs_cfg:
-            raise ValueError("CFFEX IF 不接受加密永续 margin_specs，请使用 futures_account")
+            raise ValueError("CFFEX 股指期货不接受加密永续 margin_specs，请使用 futures_account")
         if specs_cfg and swap_settle == "coin_margin":
             msg = "币本位合约暂不支持杠杆与保证金模拟，请改用 U 本位合约"
             raise ValueError(msg)
@@ -513,7 +513,7 @@ class EventDrivenBacktestService:
         # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
         # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
         if is_equity_market or is_cffex_if:
-            market_label = "CFFEX IF 期货" if is_cffex_if else "A 股"
+            market_label = "CFFEX 股指期货" if is_cffex_if else "A 股"
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
             if timeframes != ["1d"]:
                 raise ValueError(f"{market_label}回测仅支持 1d 日线")
@@ -1053,6 +1053,10 @@ class EventDrivenBacktestService:
                 formatted_results["portfolio"]["currency"] = market_profile.currency
                 formatted_results["market_metadata"] = market_meta
                 fee_cfg = market_profile.fee_config(engine_cfg)
+                if is_cffex_if:
+                    only_meta = market_metadata_by_id.get(normalized_instrument_ids[0], {})
+                    if only_meta.get("multiplier") is not None:
+                        fee_cfg["multiplier"] = int(only_meta["multiplier"])
                 formatted_results["fee_model"] = fee_cfg.get("assumptions", fee_cfg)
                 if is_cffex_if:
                     # 固定账户假设同时放入期货报告，前端不依赖顶层费用模型也能核对。
@@ -1079,6 +1083,14 @@ class EventDrivenBacktestService:
             formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
         if market_profile is not None and len(normalized_instrument_ids) > 1:
             fee_cfg = market_profile.fee_config(engine_cfg)
+            if is_cffex_if:
+                # 混合品种不能用单一顶层 multiplier 描述；逐合约值已在各
+                # entry.market_metadata/futures.accounts 中，这里显式声明。
+                fee_cfg["multiplier_by_instrument"] = {
+                    instrument_id: int(meta["multiplier"])
+                    for instrument_id, meta in market_metadata_by_id.items()
+                    if meta.get("multiplier") is not None
+                }
             formatted_results["fee_model"] = fee_cfg.get("assumptions", fee_cfg)
             formatted_results["currency"] = market_profile.currency
 
