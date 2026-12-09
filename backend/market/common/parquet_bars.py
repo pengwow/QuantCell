@@ -20,14 +20,17 @@ import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 import pyarrow.parquet as pq
+from zoneinfo import ZoneInfo
 
 from utils import get_source_data_dir
 
 COLUMNS = ("timestamp", "open", "high", "low", "close", "volume", "amount", "source")
+# 期货扩展列只由期货存储显式启用；若追加到通用股票列，全空列会被质量检查
+# 当成股票缺失值，也会无谓重写所有股票 Parquet schema。
+FUTURES_EXTRA_COLUMNS = ("open_interest", "settle", "pre_settle", "turnover")
 
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
@@ -83,11 +86,12 @@ def read_bars(
     asset_dir: str,
     interval: str = "1d",
     base_dir: Path | None = None,
+    columns: tuple[str, ...] = COLUMNS,
 ) -> pd.DataFrame:
     """读该标的全部日线；文件不存在返回空表（调用方按「没数据」处理）。"""
     path = instrument_path(instrument_id, asset_dir=asset_dir, interval=interval, base_dir=base_dir)
     if not path.exists():
-        return pd.DataFrame(columns=list(COLUMNS))
+        return pd.DataFrame(columns=list(columns))
     df = pd.read_parquet(path)
     if "timestamp" in df.columns:
         df["timestamp"] = _normalize_ns(df["timestamp"])
@@ -102,10 +106,12 @@ def save_bars(
     asset_dir: str,
     interval: str = "1d",
     base_dir: Path | None = None,
+    columns: tuple[str, ...] = COLUMNS,
 ) -> int:
     """合并写入（按 timestamp 去重、保留新值），返回新增行数。
 
-    `frame` 至少含 timestamp + OHLCV；`amount`/`source` 缺省留空。
+    `frame` 至少含 timestamp + OHLCV；`amount`/`source` 与 `columns` 中
+    其余扩展列缺省留空。`columns` 必须包含通用基础列。
     """
     if frame is None or frame.empty:
         return 0
@@ -114,23 +120,27 @@ def save_bars(
 
     incoming = frame.copy()
     incoming["timestamp"] = _normalize_ns(incoming["timestamp"])
-    for col in COLUMNS:
+    for col in columns:
         if col not in incoming.columns:
             incoming[col] = None
     # 上游（AKShare provider）给的是 Decimal：不转 float 会变成 object 列，
     # 与既有 float64 文件 concat 后 pyarrow 直接拒绝写入
-    for col in ("open", "high", "low", "close", "volume", "amount"):
-        incoming[col] = pd.to_numeric(incoming[col], errors="coerce").astype("float64")
+    for col in ("open", "high", "low", "close", "volume", "amount", *FUTURES_EXTRA_COLUMNS):
+        if col in columns:
+            incoming[col] = pd.to_numeric(incoming[col], errors="coerce").astype("float64")
     incoming["source"] = incoming["source"].astype("string").fillna("")
-    incoming = incoming[list(COLUMNS)]
+    incoming = incoming[list(columns)]
 
     with _path_lock(path):
         if path.exists():
             existing = pd.read_parquet(path)
             existing["timestamp"] = _normalize_ns(existing["timestamp"])
+            # 股票更新时移除早期误写入的全空期货列；不删除其他未知扩展列。
+            if columns == COLUMNS:
+                existing = existing.drop(columns=[col for col in FUTURES_EXTRA_COLUMNS if col in existing.columns])
             before = set(existing["timestamp"].tolist())
         else:
-            existing = pd.DataFrame(columns=list(COLUMNS))
+            existing = pd.DataFrame(columns=list(columns))
             before = set()
 
         # 先去重（keep="last" = 本次新值）再排序：sort_values 默认非稳定排序，

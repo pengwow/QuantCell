@@ -123,6 +123,16 @@ def _collect_report_data(backtest_id: str, instrument_id: str | None) -> dict:
         for instrument_id, e in entries.items()
     ]
 
+    # IF 报告直接使用 formatter 落盘的原生账户信封；组合视角按完整 ID 保留各资金池。
+    if use_portfolio:
+        futures = results.get("futures") or view.get("futures") or {}
+        if not futures:
+            futures = {
+                iid: entry.get("futures") for iid, entry in entries.items() if isinstance(entry.get("futures"), dict)
+            }
+    else:
+        futures = (entries.get(view_instrument_id) or {}).get("futures") or results.get("futures")
+
     return {
         **meta,
         "backtest_id": backtest_id,
@@ -153,6 +163,7 @@ def _collect_report_data(backtest_id: str, instrument_id: str | None) -> dict:
             )
         ),
         "fee_model": results.get("fee_model"),
+        "futures": futures,
         "currency": results.get("currency") or (view.get("currency") if use_portfolio else entry.get("currency")),
     }
 

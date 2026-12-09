@@ -111,8 +111,11 @@
         <tr><th>标的</th><td>{{ item.instrument_id }}</td></tr>
         <tr><th>数据来源</th><td>{{ item.source }} · provider {{ item.provider_version or "—" }} · {{ item.adjust }} · {{ item.row_count }} bars</td></tr>
         <tr><th>数据区间</th><td>{{ item.start_date }} ~ {{ item.end_date }}</td></tr>
-        <tr><th>规格版本</th><td>{{ item.spec_version }} · lot={{ item.lot_size }} · T+1={{ item.t_plus_one }}</td></tr>
-        {% if item.corporate_actions %}
+        <tr><th>规格版本</th><td>{% if item.market == 'cffex_if' or item.multiplier == 300 and item.last_trade_date %}CFFEX IF · {{ item.spec_version }} · 乘数 {{ item.multiplier }} · tick {{ item.price_tick }} · {{ item.lot_size }} 手 · 最后交易日 {{ item.last_trade_date }}{% else %}{{ item.spec_version }} · lot={{ item.lot_size }} · T+1={{ item.t_plus_one }}{% endif %}</td></tr>
+        {% if item.effective_start or item.effective_end %}
+        <tr><th>有效回测区间</th><td>{{ item.effective_start or item.start_date }} ~ {{ item.effective_end or item.end_date }}{% if item.truncation_reason %}（{{ item.truncation_reason }}）{% endif %}</td></tr>
+        {% endif %}
+        {% if item.corporate_actions and item.market != 'cffex_if' %}
         <tr><th>公司行为</th><td>{{ item.corporate_actions.status }}（{{ item.corporate_actions.source }}）；仅表示本次查询未发现事件，不代表已完整处理公司行为</td></tr>
         {% endif %}
         <tr><th>已知限制</th><td>{{ item.limitations | join("；") }}</td></tr>
@@ -120,8 +123,46 @@
       {% endif %}
     {% endfor %}
     {% if fee_model %}
-    <p>费用模型：佣金 {{ fee_model.commission_rate }}（买卖双向）{% if fee_model.stamp_duty_rate is defined %}；印花税 {{ fee_model.stamp_duty_rate }}（仅卖出）；过户费 {{ fee_model.transfer_fee_rate }}（买卖双向）{% endif %}{% if fee_model.regulatory_fee_rate is defined %}；监管费 {{ fee_model.regulatory_fee_rate }}（仅卖出）{% endif %}。币种 {{ currency or fee_model.currency }}，固定费率作用于整个回测区间。</p>
+      {% if fee_model.close_today_fee_rate is defined %}
+      <p>期货账户假设：保证金率 {{ fee_model.margin_rate }}、维持保证金率 {{ fee_model.maintenance_margin_rate }}；开仓 {{ fee_model.open_fee_rate }}、平昨 {{ fee_model.close_fee_rate }}、平今 {{ fee_model.close_today_fee_rate }}、交割 {{ fee_model.delivery_fee_rate }}。费用 = 价格 × 手数 × 300 × 费率并逐笔保留到 CNY 分；今昨仓按 FIFO 分配。以上为本次回测冻结的固定假设，不代表历史真实手续费或交易所保证金标准。</p>
+      {% else %}
+      <p>费用模型：佣金 {{ fee_model.commission_rate }}（买卖双向）{% if fee_model.stamp_duty_rate is defined %}；印花税 {{ fee_model.stamp_duty_rate }}（仅卖出）；过户费 {{ fee_model.transfer_fee_rate }}（买卖双向）{% endif %}{% if fee_model.regulatory_fee_rate is defined %}；监管费 {{ fee_model.regulatory_fee_rate }}（仅卖出）{% endif %}。币种 {{ currency or fee_model.currency }}，固定费率作用于整个回测区间。</p>
+      {% endif %}
     {% endif %}
+  </section>
+  {% endif %}
+
+  {% if futures %}
+  <section>
+    <h2>CFFEX IF 独立期货账户与结算</h2>
+    {% set future_reports = futures.values() if futures is mapping and 'accounts' not in futures else [futures] %}
+    {% for report in future_reports %}
+      {% if report and report.accounts %}
+      <p class="note">{{ report.accounts | length }} 个独立资金池；现金、持仓、结算与风险事件按完整合约 ID 隔离，不构成共享组合保证金。结算盈亏与按原始开仓价计算的交易归因盈亏不可直接相加。</p>
+      <table style="margin:12px 0">
+        <thead><tr><th>合约</th><th>权益</th><th>现金</th><th>占用保证金</th><th>可用资金</th><th>持仓</th><th>结算盈亏</th><th>交易归因盈亏</th><th>费用</th><th>状态</th></tr></thead>
+        <tbody>
+        {% for a in report.accounts %}
+          <tr><td>{{ a.instrument_id }}</td><td>{{ '%.2f'|format(a.equity or 0) }}</td><td>{{ '%.2f'|format(a.cash or 0) }}</td><td>{{ '%.2f'|format(a.margin_occupied or 0) }}</td><td>{{ '%.2f'|format(a.available_margin or 0) }}</td><td>{{ a.position }}</td><td>{{ '%.2f'|format(a.settlement_pnl or 0) }}</td><td>{{ '%.2f'|format(a.realized_trade_pnl or 0) }}</td><td>{{ '%.2f'|format(a.total_fees or 0) }}</td><td>{% if a.delivered %}已交割{% elif a.ruined %}穿仓停止{% else %}未交割{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      {% if report.settlements %}
+      <h3>每日无负债结算</h3>
+      <table>
+        <thead><tr><th>交易日</th><th>合约</th><th>结算价</th><th>持仓</th><th>现金划转</th><th>结算后权益</th><th>占用保证金</th></tr></thead>
+        <tbody>{% for s in report.settlements %}<tr><td>{{ s.trade_date }}</td><td>{{ s.instrument_id }}</td><td>{{ s.settle_price }}</td><td>{{ s.position }}</td><td>{{ '%.2f'|format(s.cash_delta or 0) }}</td><td>{{ '%.2f'|format(s.equity or 0) }}</td><td>{{ '%.2f'|format(s.margin_occupied or 0) }}</td></tr>{% endfor %}</tbody>
+      </table>
+      {% endif %}
+      {% if report.risk_events %}
+      <h3>交割 / 强平事件</h3>
+      <table>
+        <thead><tr><th>交易日</th><th>类型</th><th>合约</th><th>价格</th><th>手数</th><th>费用</th><th>事件后持仓</th><th>原因</th></tr></thead>
+        <tbody>{% for e in report.risk_events %}<tr><td>{{ e.trade_date }}</td><td>{{ '现金交割' if e.event_type == 'delivery' else '自动强平' }}</td><td>{{ e.instrument_id }}</td><td>{{ e.price }}</td><td>{{ e.quantity }}</td><td>{{ '%.2f'|format(e.fee or 0) }}</td><td>{{ e.position_after }}</td><td>{{ e.reason }}</td></tr>{% endfor %}</tbody>
+      </table>
+      {% endif %}
+    {% endif %}
+    {% endfor %}
   </section>
   {% endif %}
 

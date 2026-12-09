@@ -65,3 +65,12 @@ def test_cn_a_never_calls_crypto_downloader(svc, downloader):
     task["instrument_ids"] = ["600000.XSHG"]
     svc._ensure_kline_data("t1", task)
     downloader.ensure_data_complete.assert_not_called()
+
+
+def test_cffex_if_never_calls_crypto_downloader(svc, downloader):
+    """IF 只能走 CFFEX 专用数据门禁，不能作为 Binance 币种自动下载。"""
+    task = _task(asset_class="futures", venue="CFFEX", instrument_class="futures", interval="1d")
+    task["instrument_ids"] = ["IF2512.CFFEX"]
+    task["timeframes"] = ["1d"]
+    svc._ensure_kline_data("t1", task)
+    downloader.ensure_data_complete.assert_not_called()

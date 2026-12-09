@@ -4,12 +4,20 @@
 - crypto_symbols 数据迁入 crypto_instruments，旧表降级为 crypto_symbols_legacy；
 - 建跨资产只读视图 instruments。
 
-Revision ID: 54
-Revises: 53
+历史上本文件与 54_add_market_data_models.py 同时使用 revision=54，
+导致两个 head，且版本表的一行 54 无法说明实际执行了哪一个迁移。
+现将本迁移改为 55，并把市场数据表迁移作为唯一父节点；升级时按实际
+表结构补建缺失的一半，兼容旧库只执行过其中一个 54 的情况。
+
+Revision ID: 55
+Revises: 54
 Create Date: 2026-12-07
 """
 
 from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
 
 import sqlalchemy as sa
 
@@ -19,8 +27,8 @@ from collector.db.instrument_catalog import (
     migrate_legacy_crypto,
 )
 
-revision = "54"
-down_revision = "53"
+revision = "55"
+down_revision = "54"
 branch_labels = None
 depends_on = None
 
@@ -31,6 +39,17 @@ _STOCK = "stock_instruments"
 _FUTURES = "futures_instruments"
 
 _STATUS_CHECK = "status IN ('active', 'suspended', 'delisted')"
+
+# 54 曾经重号，旧库可能只执行了目录迁移而没有执行市场数据表迁移。
+# 这里复用原迁移的幂等建表逻辑，避免复制三份 DDL；只在 55 升级时补缺口。
+_market_data_spec = importlib.util.spec_from_file_location(
+    "migration_54_market_data_models",
+    Path(__file__).with_name("54_add_market_data_models.py"),
+)
+if _market_data_spec is None or _market_data_spec.loader is None:
+    raise RuntimeError("无法加载 54_add_market_data_models.py")
+_market_data_migration = importlib.util.module_from_spec(_market_data_spec)
+_market_data_spec.loader.exec_module(_market_data_migration)
 
 
 def _instrument_columns() -> list[sa.Column]:
@@ -114,8 +133,11 @@ def _create_missing_tables(inspector: sa.Inspector) -> None:
 
 def upgrade() -> None:
     bind = op.get_bind()
-    inspector = sa.inspect(bind)
 
+    # 正常链路已在 54 建过这些表；重号旧库若缺少它们，在此按原 DDL 补齐。
+    _market_data_migration.upgrade()
+
+    inspector = sa.inspect(bind)
     _create_missing_tables(inspector)
 
     # 启动时 create_all 可能已建空表；helper 幂等处理“旧表存在 + 新表空/已有数据”两种情况。

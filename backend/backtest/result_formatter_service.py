@@ -784,8 +784,9 @@ class ResultFormatterService:
                 }
             )
 
-        # 证券元数据：新结果用 market_metadata，旧落库结果用 cn_a_metadata（历史兼容）。
+        # 证券/期货元数据：新结果用 market_metadata，旧 A 股结果用 cn_a_metadata。
         _market_meta = results.get("market_metadata") or results.get("cn_a_metadata")
+        _futures_report = results.get("futures")
         formatted = {
             key: {
                 "instrument_id": instrument_id,
@@ -812,6 +813,7 @@ class ResultFormatterService:
                 "shortfall_count": shortfall_count,
                 **({"currency": _market_meta.get("currency")} if _market_meta else {}),
                 **({"market_metadata": _market_meta} if _market_meta else {}),
+                **({"futures": _futures_report} if _futures_report else {}),
                 # 稳健性指标组（P1-04 起；值为 None 表示数据不足或内核缺位）
                 "robustness": {
                     "deflated_sharpe": robustness_value,
@@ -836,6 +838,7 @@ class ResultFormatterService:
             "margin_specs_effective": margin_specs_effective,
             "liquidation_count": liquidation_count,
             "shortfall_count": shortfall_count,
+            **({"futures": _futures_report} if _futures_report else {}),
         }
 
         # 投资组合汇总

@@ -28,18 +28,19 @@ _DEFAULT_SIZE_PER_LEVEL = 100.0
 _DEFAULT_AUTO_REBALANCE_THRESHOLD = 0.001
 
 
-def clean_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
+def clean_ohlcv_df(df: pd.DataFrame, *, extra_columns: tuple[str, ...] = ()) -> pd.DataFrame:
     """清洗 OHLCV DataFrame，保证回测输入按时间单调、无 NaN/Inf。
 
     承接统一前事件路径 _load_data_to_engine 的数据质量防御：
-    列名归一为小写、只保留 OHLCV、timestamp 转 UTC DatetimeIndex、
-    排序、重复时间戳保留最后一条、NaN/Inf 填 0。
+    列名归一为小写、只保留 OHLCV 与调用方显式声明的附加列、timestamp 转 UTC
+    DatetimeIndex、排序、重复时间戳保留最后一条、OHLCV NaN/Inf 填 0。
+    附加列只转数值，不做 0 填充；IF 的官方 settle 缺失必须由调用方拒绝。
     """
     required_cols = ["open", "high", "low", "close", "volume"]
     out = df.copy()
     out.columns = [str(c).lower() for c in out.columns]
 
-    cols_to_keep = [c for c in required_cols if c in out.columns]
+    cols_to_keep = [c for c in (*required_cols, *extra_columns) if c in out.columns]
     if "timestamp" in out.columns:
         cols_to_keep.insert(0, "timestamp")
     out = out[cols_to_keep]
@@ -62,6 +63,9 @@ def clean_ohlcv_df(df: pd.DataFrame) -> pd.DataFrame:
             out[col] = pd.to_numeric(out[col], errors="coerce")
             out[col] = out[col].replace([np.inf, -np.inf], np.nan).astype("float64")
             out[col] = out[col].fillna(0.0)
+    for col in extra_columns:
+        if col in out.columns:
+            out[col] = pd.to_numeric(out[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
     return out
 
 
@@ -102,6 +106,8 @@ class BacktestResult:
     margin_specs_effective: list = field(default_factory=list)
     liquidation_count: int = 0
     shortfall_count: int = 0
+    # CFFEX IF 独立账本扩展（结算/强平/交割）；其他市场保持 None。
+    futures: dict | None = None
 
 
 class BacktestLoop:

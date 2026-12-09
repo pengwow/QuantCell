@@ -28,6 +28,7 @@ import pandas as pd
 from backtest import robustness
 from backtest.backtest_loop import BacktestLoop, BacktestResult, clean_ohlcv_df
 from backtest.margin_specs import build_margin_specs
+from backtest.schemas import CffexIfAccountConfig
 from backtest.stop_control import BacktestCancelled
 from strategy.decision_recording import list_decisions_from_file
 from utils.logger import LogType, get_logger
@@ -104,6 +105,7 @@ def _make_rust_runner(
     equity_currency: str = "CNY",
     equity_lot_size: float = 100.0,
     equity_t_plus_one: bool = True,
+    future_specs: dict[str, dict] | None = None,
 ):
     """按 engine_config['runner'] 构造 Rust 编排器（单/多品种两条路径共用）。
 
@@ -146,14 +148,18 @@ def _make_rust_runner(
             equity_lot_size=equity_lot_size,
             equity_t_plus_one=equity_t_plus_one,
         )
-    return worker.Kernel(
+    kwargs = dict(
         initial_cash=initial_cash,
-        futures=futures,
+        futures=False if future_specs else futures,
         force_liquidate=force_liquidate,
         settle=settle,
         contract_size=contract_size,
         **interval_kwargs,
     )
+    if future_specs:
+        # 仅 IF 新路径传新参数；旧 wheel/测试替身与 crypto/A 股调用保持原签名。
+        kwargs["future_specs"] = future_specs
+    return worker.Kernel(**kwargs)
 
 
 def _margin_value(item: Any, key: str, default: Any = None) -> Any:
@@ -430,8 +436,23 @@ class EventDrivenBacktestService:
         venue = str(engine_cfg.get("venue") or first_venue).upper()
         selection = resolve_selection(asset_class, venue, normalized_instrument_ids)
         instrument_class = selection.instrument_class
+        # 直接 service/CLI 绕过 Pydantic 时，也要拒绝与完整 ID 冲突的账户
+        # 币种、旧 market 提示和 instrument_class，不能在错误标签下按 CNY 成交。
+        for key in ("base_currency", "currency"):
+            requested_currency = engine_cfg.get(key)
+            if requested_currency not in (None, "") and str(requested_currency).upper() != selection.currency:
+                raise ValueError(
+                    f"{key}={requested_currency} 与 {venue} {asset_class} 的账户币种 {selection.currency} 不一致"
+                )
+        requested_instrument_class = engine_cfg.get("instrument_class")
+        if requested_instrument_class not in (None, "") and str(requested_instrument_class).lower() != instrument_class:
+            raise ValueError(f"instrument_class={requested_instrument_class} 与标的推导类别 {instrument_class} 不一致")
         is_equity_market = asset_class == "stock"
-        candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[instrument_class]
+        is_cffex_if = asset_class == "futures" and selection.market == "cffex_if"
+        requested_market = str(engine_cfg.get("market") or "")
+        if is_cffex_if and requested_market not in ("", "cffex_if", "futures"):
+            raise ValueError(f"market={requested_market} 不适用于 CFFEX IF 日线回测")
+        candle_type = {"spot": "spot", "swap": "future", "equity": "stock", "futures": "future"}[instrument_class]
         adapter_market = adapter_market or ("um" if instrument_class == "swap" else "spot")
         # 股票/证券路径的市场差异（费用、日期、数据加载、结果元数据）由 venue
         # 对应的 MarketProfile 提供；crypto 保持 market_profile=None 原路径。
@@ -467,31 +488,51 @@ class EventDrivenBacktestService:
         # + 「ratio → 合约张数」的换算，属独立立项。
         swap_settle = str(engine_cfg.get("settle") or selection.settle or "usd_margin")
         contract_size = float(engine_cfg.get("contract_size", 1.0))
+        futures_account_cfg = engine_cfg.get("futures_account") if is_cffex_if else None
+        if is_cffex_if and not futures_account_cfg:
+            raise ValueError("CFFEX IF 缺少 futures_account 固定保证金/费用假设")
+        if is_cffex_if and leverage != 1.0:
+            raise ValueError("CFFEX IF 的杠杆固定为 1，资金与敞口由期货保证金率控制")
+        if futures_account_cfg is not None and hasattr(futures_account_cfg, "model_dump"):
+            futures_account_cfg = futures_account_cfg.model_dump()
+        if is_cffex_if:
+            # 直接服务调用/历史任务绕过 Pydantic 时，也不能把缺字段、负数费率或
+            # 0 保证金悄悄交给 Rust 默认值；与 API 使用同一份六字段校验。
+            futures_account_cfg = CffexIfAccountConfig.model_validate(futures_account_cfg).model_dump()
 
         # 保证金模拟：只支持 U 本位永续。币本位乘数尚未入账（见上方 ponytail 说明），
         # 强平与保证金都会算错，所以硬拒绝而不是给出一份看起来正常的结果。
         # 旧任务行落库的配置键名是 margin_settings，回退一行避免历史任务丢杠杆配置
         specs_cfg = list(engine_cfg.get("margin_specs") or engine_cfg.get("margin_settings") or [])
+        if is_cffex_if and specs_cfg:
+            raise ValueError("CFFEX IF 不接受加密永续 margin_specs，请使用 futures_account")
         if specs_cfg and swap_settle == "coin_margin":
             msg = "币本位合约暂不支持杠杆与保证金模拟，请改用 U 本位合约"
             raise ValueError(msg)
 
         # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
         # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
-        if is_equity_market:
+        if is_equity_market or is_cffex_if:
+            market_label = "CFFEX IF 期货" if is_cffex_if else "A 股"
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
             if timeframes != ["1d"]:
-                raise ValueError("A 股回测仅支持 1d 日线")
+                raise ValueError(f"{market_label}回测仅支持 1d 日线")
             if capital_mode != "per_symbol":
-                raise ValueError("A 股回测仅支持 capital_mode=per_symbol")
-            if specs_cfg:
+                raise ValueError(f"{market_label}回测仅支持 capital_mode=per_symbol")
+            if specs_cfg and not is_cffex_if:
                 raise ValueError("A 股回测不支持杠杆/保证金配置")
             if engine_cfg.get("runner", "kernel") != "kernel":
-                raise ValueError("A 股回测仅支持 runner=kernel（legacy/rust/python 缺少 T+1/整手语义）")
+                raise ValueError(f"{market_label}回测仅支持 runner=kernel")
             if data_type != "kline":
-                raise ValueError("A 股回测仅支持 data_type=kline 的 1d 专用行情，不允许走加密适配器")
-            # 日期与身份解析由 venue 对应的市场 profile 负责；这里只保留股票路径
-            # 通用的周期/资金/runner/data_type 门禁及 A 股既有错误文案。
+                raise ValueError(f"{market_label}回测仅支持 data_type=kline 的 1d 专用行情")
+            from market.base import profile_for_venue
+            from market.cn_a.profile import CN_A_PROFILE  # 触发注册
+            from market.us.profile import US_PROFILE  # 触发注册
+
+            if is_cffex_if:
+                from market.cffex_if.profile import CFFEX_IF_PROFILE  # 触发注册
+
+            market_profile = profile_for_venue(venue)
             market_profile.validate_request_dates(
                 start_time,
                 end_time,
@@ -499,7 +540,7 @@ class EventDrivenBacktestService:
             )
             specs = [market_profile.parse(value) for value in normalized_instrument_ids]
             if len({spec.venue for spec in specs}) > 1:
-                raise ValueError("A 股多标的首轮仅支持同 venue")
+                raise ValueError(f"{market_label}多标的首轮仅支持同 venue")
         if len(set(normalized_instrument_ids)) != len(normalized_instrument_ids):
             raise ValueError("instrument_ids 不能重复")
         raw_to_instrument = self._build_raw_instrument_map(normalized_instrument_ids)
@@ -549,17 +590,32 @@ class EventDrivenBacktestService:
         # 无数据被剔除的品种：{instrument_id: 原因}。
         skipped_instrument_ids: dict[str, str] = {}
         loaded_data: dict[str, Any] = {}
+        market_metadata_by_id: dict[str, dict] = {}
+        future_specs: dict[str, dict] = {}
         if data_type == "kline":
             if market_profile is not None:
-                # 股票走市场专属数据层（parquet/数据集门禁/公司行为），
+                # 股票/IF 走市场专属数据层（parquet/数据集门禁/规格校验），
                 # 不用加密 parquet provider；session 由这里统一开启。
                 from utils.db_session import get_db_session
 
                 with get_db_session() as db:
-                    loaded_by_id, _meta_by_id = market_profile.load_backtest_data(
+                    loaded_by_id, market_metadata_by_id = market_profile.load_backtest_data(
                         db, normalized_instrument_ids, start_time, end_time
                     )
                 loaded_data.update(loaded_by_id)
+                if is_cffex_if:
+                    for instrument_id in normalized_instrument_ids:
+                        # 规格已由 prepare_cffex_if_data 校验；metadata 含官方
+                        # last_trade_date，禁止按合约年月重新推导。
+                        meta = loaded_data[instrument_id]["market_metadata"]
+                        future_specs[instrument_id] = {
+                            "symbol": meta["raw_symbol"],
+                            "currency": meta["currency"],
+                            "multiplier": float(meta["multiplier"]),
+                            "lot_size": float(meta["lot_size"]),
+                            "price_tick": float(meta["price_tick"]),
+                            "last_trade_date": meta["last_trade_date"],
+                        }
                 data_dict = {}
             else:
                 # K线数据：使用原有加载逻辑
@@ -714,6 +770,12 @@ class EventDrivenBacktestService:
         use_rust_runner = runner_mode != "python" and data_type in RUST_RUNNER_DATA_TYPES
         if is_equity_market and runner_mode != "kernel":
             raise ValueError("A 股回测仅支持默认 kernel 路径（python/legacy 缺少 T+1/整手语义）")
+        if is_cffex_if and (runner_mode != "kernel" or not use_rust_runner):
+            raise ValueError("CFFEX IF 回测仅支持 kernel + kline 路径")
+        if is_cffex_if and capital_mode != "per_symbol":
+            raise ValueError("CFFEX IF 仅支持逐合约独立资金池")
+        if is_cffex_if and len(normalized_instrument_ids) != len(future_specs):
+            raise ValueError("CFFEX IF 缺少完整官方合约规格，拒绝启动引擎")
 
         # 协作式取消：stop 令牌置位后，每个品种开跑前（及结果汇总前）提前退出
         def _check_cancelled() -> None:
@@ -753,6 +815,8 @@ class EventDrivenBacktestService:
                     equity_currency=equity_currency,
                     equity_lot_size=equity_lot_size,
                     equity_t_plus_one=equity_t_plus_one,
+                    future_spec=future_specs.get(instrument_id),
+                    futures_account=futures_account_cfg,
                 )
             else:
                 result = loop.run(
@@ -773,7 +837,7 @@ class EventDrivenBacktestService:
                 currency=market_profile.currency if market_profile else None,
                 engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
             )
-            if is_equity_market:
+            if market_profile is not None:
                 raw_results["market_metadata"] = entry.get("market_metadata")
                 raw_results["currency"] = market_profile.currency
             # 清洗后 K 线写入结果，供回放页 kline_data（只进结果 JSON，不入 DB）
@@ -910,6 +974,8 @@ class EventDrivenBacktestService:
                         equity_currency=equity_currency,
                         equity_lot_size=equity_lot_size,
                         equity_t_plus_one=equity_t_plus_one,
+                        future_spec=future_specs.get(instrument_id),
+                        futures_account=futures_account_cfg,
                     )
                 else:
                     # BacktestLoop Python 回退路径：无 bar 级进度回调
@@ -931,7 +997,7 @@ class EventDrivenBacktestService:
                     currency=market_profile.currency if market_profile else None,
                     engine_to_instrument=self._engine_to_instrument_map([instrument_id]),
                 )
-                if is_equity_market:
+                if market_profile is not None:
                     result["market_metadata"] = entry.get("market_metadata")
                     result["currency"] = market_profile.currency
                 per_instrument_results[instrument_id] = result
@@ -976,9 +1042,9 @@ class EventDrivenBacktestService:
             )
             # 单品种路径也带上资金使用方式：详情页/回放页据此显示口径
             formatted_results["capital_mode"] = capital_mode
-            if is_equity_market:
-                # formatter 只透传通用结果；证券来源/费用/限制需显式提升到品种条目、
-                # 组合账户与顶层，详情页和导出才能看到同一份可复现元数据。
+            if market_profile is not None:
+                # formatter 只透传通用结果；证券/IF 的来源、费用与限制需显式提升到
+                # 品种条目、组合账户和顶层，详情页和导出才能看到同一份可复现元数据。
                 market_meta = raw_results.get("market_metadata") or {}
                 formatted_entry = formatted_results.get(f"{normalized_instrument_ids[0]}_1d", {})
                 formatted_entry["market_metadata"] = market_meta
@@ -986,7 +1052,15 @@ class EventDrivenBacktestService:
                 formatted_results["account"]["currency"] = market_profile.currency
                 formatted_results["portfolio"]["currency"] = market_profile.currency
                 formatted_results["market_metadata"] = market_meta
-                formatted_results["fee_model"] = market_profile.fee_config(engine_cfg)["assumptions"]
+                fee_cfg = market_profile.fee_config(engine_cfg)
+                formatted_results["fee_model"] = fee_cfg.get("assumptions", fee_cfg)
+                if is_cffex_if:
+                    # 固定账户假设同时放入期货报告，前端不依赖顶层费用模型也能核对。
+                    futures_report = formatted_entry.get("futures")
+                    if isinstance(futures_report, dict):
+                        futures_report["assumptions"] = formatted_results["fee_model"]
+                        formatted_results["account"]["futures"] = futures_report
+                        formatted_results["portfolio"]["futures"] = futures_report
         else:
             # 多品种结果汇总（多品种路径下 per_instrument_results 必为 dict）
             formatted_results = self._format_results(
@@ -1003,8 +1077,9 @@ class EventDrivenBacktestService:
         # 详情接口透传给前端提示「XX 在所选时间范围内无数据」
         if skipped_instrument_ids:
             formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
-        if is_equity_market and len(normalized_instrument_ids) > 1:
-            formatted_results["fee_model"] = market_profile.fee_config(engine_cfg)["assumptions"]
+        if market_profile is not None and len(normalized_instrument_ids) > 1:
+            fee_cfg = market_profile.fee_config(engine_cfg)
+            formatted_results["fee_model"] = fee_cfg.get("assumptions", fee_cfg)
             formatted_results["currency"] = market_profile.currency
 
         # 4. 采集 cascade 决策记录（如果策略装配了 RecordingCascadeLayer）
@@ -1421,6 +1496,8 @@ class EventDrivenBacktestService:
             "margin_specs_effective": list(result.margin_specs_effective),
             "liquidation_count": result.liquidation_count,
             "shortfall_count": result.shortfall_count,
+            # IF 独立账本报告必须随原始结果进入 formatter；旧市场/旧结果为 None。
+            "futures": getattr(result, "futures", None),
         }
 
     # ─── Rust 原生回测路径（axon_quant.worker.Kernel / legacy BacktestRunner） ───
@@ -1447,6 +1524,8 @@ class EventDrivenBacktestService:
         equity_currency: str = "CNY",
         equity_lot_size: float = 100.0,
         equity_t_plus_one: bool = True,
+        future_spec: dict | None = None,
+        futures_account: dict | None = None,
     ) -> BacktestResult:
         """Rust 原生回测：内核逐 bar 编排策略，结果映射回 QuantCell 契约。
 
@@ -1464,8 +1543,16 @@ class EventDrivenBacktestService:
         """
         from strategy.rust_adapter import RustStrategyAdapter
 
-        # 与 BacktestLoop 一致：先做 K 线清洗归一（单调时间/无 NaN/Inf）
-        df = clean_ohlcv_df(df)
+        # 与 BacktestLoop 一致：先做 K 线清洗归一（单调时间/无 NaN/Inf）。
+        # IF 的 settle 是账务必需列，必须随排序/去重一起保留，不能清洗后再按
+        # 原 df 行号取（顺序可能已变化），也不能用 close 或 0 兜底。
+        df = clean_ohlcv_df(df, extra_columns=("settle",) if futures_account is not None else ())
+        if futures_account is not None:
+            if "settle" not in df.columns:
+                raise ValueError(f"{instrument_id} 缺少官方 settle 列，禁止用 close 替代")
+            missing_settle = df["settle"].isna() | (df["settle"] <= 0)
+            if bool(missing_settle.any()):
+                raise ValueError(f"{instrument_id} 存在缺失或非正的官方 settle，禁止启动期货结算")
         bars = self._df_to_rust_bars(df)
         bar_ts_list = [b["timestamp"] for b in bars]
         # margin_specs 与 bars/state/funding 一样使用完整 instrument_id；
@@ -1488,6 +1575,7 @@ class EventDrivenBacktestService:
             equity_currency=equity_currency,
             equity_lot_size=equity_lot_size,
             equity_t_plus_one=equity_t_plus_one,
+            future_specs={instrument_id: future_spec} if future_spec else None,
         )
         # instrument_id 显式传给适配器：多品种「独立资金池」分支可能复用同一个策略实例，
         # 而本次回测品种由入参 instrument_id 指定。适配器同步 config/ctx，避免查持仓串到首品种。
@@ -1495,8 +1583,10 @@ class EventDrivenBacktestService:
             strategy,
             initial_cash=init_cash,
             instrument_id=instrument_id,
-            # 杠杆只在适配器乘一次；Rust 侧收到的已是绝对数量
+            # 杠杆只在适配器乘一次；Rust 侧收到的已是绝对数量。
+            # IF 例外：传权益比例，由 Rust 按动态权益和 300 乘数换算整数手。
             leverage=margin_by_instrument.get(instrument_id, {}).get("leverage", 1.0),
+            future_target_ratio=bool(future_spec),
         )
         runner.add_strategy(adapter)
         if margin_by_instrument:
@@ -1513,6 +1603,12 @@ class EventDrivenBacktestService:
         }
         if on_bar_progress is not None and (engine_config or {}).get("runner") not in ("legacy", "rust"):
             run_kwargs["on_progress"] = on_bar_progress
+        if futures_account is not None:
+            # bars 必须保留官方 settle 列；_df_to_rust_bars 默认只映射标准 OHLCV，
+            # 这里仅为 IF 追加，其他市场不向 Rust 传递额外字段。
+            for bar, (_, row) in zip(bars, df.iterrows(), strict=True):
+                bar["settle"] = float(row["settle"])
+            run_kwargs["future_account"] = futures_account
         rust_result = runner.run(**run_kwargs)
         return self._map_rust_result(rust_result, df, instrument_id)
 
@@ -1833,6 +1929,7 @@ class EventDrivenBacktestService:
             # 旧 wheel 无计数时按事件条数兜底，避免详情页出现「有强平记录但 0 次」
             liquidation_count=int(getattr(rust_result, "liquidation_count", 0) or 0),
             shortfall_count=int(getattr(rust_result, "shortfall_count", 0) or 0),
+            futures=getattr(rust_result, "futures", None),
         )
 
     @staticmethod
@@ -2154,6 +2251,7 @@ class EventDrivenBacktestService:
         # 过滤后不变，顺手统一两条路径的口径）。
         # 只遍历实际参与回测的标的：无数据标的不在 per_instrument_results 里。
         results_by_instrument: dict[str, dict[str, Any]] = {}
+        futures_by_instrument: dict[str, dict[str, Any]] = {}
         for instrument_id, raw in per_instrument_results.items():
             entry_events = self._filter_liquidation_events(
                 raw.get("liquidation_events"),
@@ -2185,6 +2283,12 @@ class EventDrivenBacktestService:
             if raw.get("market_metadata"):
                 formatted_entry["market_metadata"] = raw["market_metadata"]
                 formatted_entry["currency"] = raw["market_metadata"]["currency"]
+            if isinstance(raw.get("futures"), dict):
+                # 每个 IF 合约是独立资金池；组合层只按 ID 建立索引，不合并现金、
+                # 持仓或结算流水，避免制造一个不存在的共享保证金账户。
+                futures_report = raw["futures"]
+                formatted_entry["futures"] = futures_report
+                futures_by_instrument[instrument_id] = futures_report
             results_by_instrument[instrument_id] = formatted_entry
 
         # 证券组合账户币种：取首个含 market_metadata 的品种（多标的同市场）。
@@ -2200,7 +2304,10 @@ class EventDrivenBacktestService:
             # 资金使用方式：组合视图/回放按模式切换聚合口径。
             "capital_mode": capital_mode,
             "results_by_instrument": results_by_instrument,
-            "portfolio": portfolio_payload,
+            "portfolio": {
+                **portfolio_payload,
+                **({"futures": futures_by_instrument} if futures_by_instrument else {}),
+            },
             # 保留 _meta 和 account 信息
             "_meta": {
                 "engine": "axon",
@@ -2220,5 +2327,6 @@ class EventDrivenBacktestService:
                 "margin_specs_effective": portfolio_margin_specs,
                 "liquidation_count": portfolio_liquidation_count,
                 "shortfall_count": portfolio_shortfall_count,
+                **({"futures": futures_by_instrument} if futures_by_instrument else {}),
             },
         }

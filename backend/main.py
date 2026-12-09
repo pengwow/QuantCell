@@ -58,6 +58,7 @@ from factor import router as factor_router
 from indicators.alerts_routes import router as indicator_alerts_router
 from indicators.routes import router as indicators_router
 from jobs.routes import router as jobs_router  # 作业池队列观测（M3）
+from market.cffex_if.routes import router as cffex_if_market_router  # CFFEX IF 官方日线
 from market.cn_a.routes import router as cn_a_market_router  # A 股市场数据（日线下载）
 from market.crypto.routes import router as marketdata_router
 from market.us.routes import router as us_market_router  # 美股日线下载（新浪 qfq）
@@ -133,6 +134,7 @@ app.include_router(indicator_alerts_router)  # 指标信号提醒规则 CRUD/测
 app.include_router(indicators_router)
 app.include_router(marketdata_router)  # /chart 订单簿快照/OI/资金费率历史补充接口
 app.include_router(cn_a_market_router)  # A 股市场数据（AKShare 日线下载）
+app.include_router(cffex_if_market_router)  # CFFEX IF 官方日线/结算价
 app.include_router(us_market_router)  # 美股日线（新浪 qfq）
 app.include_router(strategy_router)
 app.include_router(preview_router, prefix="/api/v1")  # /api/v1/strategies/preview 价格计划预览（spec §3.3）

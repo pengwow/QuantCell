@@ -25,7 +25,7 @@ def test_matrix_is_complete_cartesian_product(feature):
 
 def test_ready_combo_counts():
     for feature, expected in (
-        ("backtest", 8),  # crypto 4 + stock 4（XSHG/XSHE/XNYS/XNAS）
+        ("backtest", 9),  # crypto 4 + stock 4 + CFFEX IF 1
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),
@@ -58,8 +58,7 @@ def test_backtest_ready_metadata():
 def test_intervals_exposed_for_non_backtest_features():
     # intervals 是合约类别属性，因子/提醒等也要按三元组取周期；capital_modes 仍只属回测
     research = {
-        (item["asset_class"], item["venue"], item["instrument_class"]): item
-        for item in get_feature_markets("research")
+        (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("research")
     }
     okx_swap = research[("crypto", "OKX", "swap")]
     assert "1h" in okx_swap["intervals"]
@@ -91,6 +90,7 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("ensemble", "crypto", "BINANCE", "swap")
     ensure_supported("worker", "crypto", "binance", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
+    ensure_supported("backtest", "futures", "CFFEX", "futures")
     ensure_supported("collection", "stock", "XSHG", "equity")
     ensure_supported("alert", "crypto", "okx", "swap")
 
@@ -98,7 +98,7 @@ def test_ensure_supported_accepts_ready():
 @pytest.mark.parametrize(
     ("feature", "asset_class", "venue", "instrument_class", "code"),
     [
-        ("backtest", "futures", "CFFEX", "futures", "futures_backtest_not_ready"),
+        ("backtest", "futures", "SHFE", "futures", "futures_backtest_not_ready"),
         ("worker", "crypto", "OKX", "swap", "worker_venue_not_supported"),
         ("worker", "crypto", "BINANCE", "spot", "worker_spot_execution_not_ready"),
         ("worker", "stock", "XSHG", "equity", "worker_asset_class_not_supported"),

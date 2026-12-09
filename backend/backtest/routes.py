@@ -405,7 +405,7 @@ def precheck_data(
             try:
                 if venue:
                     selection = resolve_selection(asset_class, venue, id_list)
-                    effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock"}[
+                    effective_candle_type = {"spot": "spot", "swap": "future", "equity": "stock", "futures": "futures"}[
                         selection.instrument_class
                     ]
                 elif asset_class == "stock":
@@ -431,7 +431,13 @@ def precheck_data(
 
         return ApiResponse(
             code=0,
-            message=("A 股数据预检完成" if effective_candle_type == "stock" else "数据预检完成"),
+            message=(
+                "A 股数据预检完成"
+                if effective_candle_type == "stock"
+                else "期货数据预检完成"
+                if effective_candle_type == "futures"
+                else "数据预检完成"
+            ),
             data=result,
         )
     except HTTPException:
@@ -492,8 +498,8 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
     from .markets import MarketSelectionError, resolve_selection
 
     cfg = request.backtest_config
-    if cfg.asset_class == "futures":
-        raise HTTPException(status_code=400, detail="期货回测尚未接入：缺期货 K 线与每日盯市，暂不能发起回测")
+    if cfg.asset_class == "futures" and cfg.venue != "CFFEX":
+        raise HTTPException(status_code=400, detail="该期货市场尚未接入：首期仅支持 CFFEX IF 到期期货日线回测")
 
     if cfg.pool_id is not None:
         resolved_instrument_ids = _resolve_pool_instrument_ids(cfg.pool_id, cfg.asset_class, cfg.venue)
@@ -1025,6 +1031,7 @@ def get_backtest_detail(
             # 证券来源/费用/限制：旧结果缺键时为 None，前端按通用回测展示。
             market_metadata = None
             fee_model = None
+            futures = None
             currency = None
             skipped_instrument_ids: dict = {}
             # 保证金模拟结果：旧结果 JSON 无这些键时保持空值，前端按「无强平」降级
@@ -1071,6 +1078,12 @@ def get_backtest_detail(
                         if isinstance(entry, dict) and (entry.get("market_metadata") or entry.get("cn_a_metadata"))
                     } or None
                     currency = currency or view.get("currency")
+                    futures = (
+                        (view.get("futures") if isinstance(view, dict) else None)
+                        or results.get("futures")
+                        or (results.get("portfolio") or {}).get("futures")
+                        or (results.get("account") or {}).get("futures")
+                    )
                     liquidation_events = view.get("liquidation_events") or []
                     insurance_fund_loss = view.get("insurance_fund_loss") or 0.0
                     price_basis = view.get("price_basis") or "close"
@@ -1105,6 +1118,12 @@ def get_backtest_detail(
                         or results.get("cn_a_metadata")
                     )
                     currency = entry.get("currency") or currency
+                    futures = (
+                        entry.get("futures")
+                        or results.get("futures")
+                        or (results.get("account") or {}).get("futures")
+                        or (results.get("portfolio") or {}).get("futures")
+                    )
                     # 强平事件随品种条目走；旧结果无该键时保持空列表
                     liquidation_events = entry.get("liquidation_events") or []
                     insurance_fund_loss = entry.get("insurance_fund_loss") or 0.0
@@ -1131,6 +1150,7 @@ def get_backtest_detail(
                 # 旧结果无这些键时为 null，不影响加密详情。
                 "market_metadata": market_metadata,
                 "fee_model": fee_model,
+                "futures": futures,
                 "currency": currency,
                 # 保证金模拟结果（逐档强平审计视图 + 穿仓损失），前端据此渲染强平卡片
                 "liquidation_events": liquidation_events,

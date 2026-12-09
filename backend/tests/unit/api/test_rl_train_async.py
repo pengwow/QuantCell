@@ -72,7 +72,7 @@ def test_async_train_returns_202_queued(monkeypatch):
     monkeypatch.setattr(runner, "_default_train", _fast_train)
     client = _make_client()
 
-    resp = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT", "total_timesteps": 64})
+    resp = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE", "total_timesteps": 64})
 
     assert resp.status_code == 202
     body = resp.json()
@@ -90,7 +90,7 @@ def test_async_train_missing_symbol_returns_422():
 def test_task_snapshot_contract(monkeypatch):
     monkeypatch.setattr(runner, "_default_train", _fast_train)
     client = _make_client()
-    task_id = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT"}).json()["task_id"]
+    task_id = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE"}).json()["task_id"]
 
     snap = _wait(lambda: (body := client.get(f"/api/v1/rl/train/{task_id}").json())["status"] == "done" and body)
     assert snap["task_id"] == task_id
@@ -110,7 +110,7 @@ def test_task_snapshot_unknown_returns_404():
 def test_events_stream_yields_state_and_log_then_closes(monkeypatch):
     monkeypatch.setattr(runner, "_default_train", _fast_train)
     client = _make_client()
-    task_id = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT"}).json()["task_id"]
+    task_id = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE"}).json()["task_id"]
 
     resp = client.get(f"/api/v1/rl/train/{task_id}/events")
 
@@ -139,7 +139,7 @@ def test_events_stream_reports_running_state(monkeypatch):
 
     monkeypatch.setattr(runner, "_default_train", gated)
     client = _make_client()
-    task_id = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT"}).json()["task_id"]
+    task_id = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE"}).json()["task_id"]
 
     threading.Timer(0.3, gate.set).start()
     resp = client.get(f"/api/v1/rl/train/{task_id}/events")
@@ -153,7 +153,7 @@ def test_events_stream_reports_running_state(monkeypatch):
 def test_cancel_running_task_returns_accepted(monkeypatch):
     monkeypatch.setattr(runner, "_default_train", _blocking_train)
     client = _make_client()
-    task_id = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT"}).json()["task_id"]
+    task_id = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE"}).json()["task_id"]
 
     resp = client.post(f"/api/v1/rl/train/{task_id}/cancel")
     assert resp.status_code == 200
@@ -166,7 +166,7 @@ def test_cancel_running_task_returns_accepted(monkeypatch):
 def test_cancel_finished_task_returns_409(monkeypatch):
     monkeypatch.setattr(runner, "_default_train", _fast_train)
     client = _make_client()
-    task_id = client.post("/api/v1/rl/train/async", json={"symbol": "BTCUSDT"}).json()["task_id"]
+    task_id = client.post("/api/v1/rl/train/async", json={"instrument_id": "BTCUSDT.BINANCE"}).json()["task_id"]
     _wait(lambda: client.get(f"/api/v1/rl/train/{task_id}").json()["status"] == "done")
 
     resp = client.post(f"/api/v1/rl/train/{task_id}/cancel")
@@ -190,7 +190,7 @@ def test_sync_train_endpoint_unchanged(monkeypatch):
 
     with patch("services.rl_service.RLService") as MockSvc:
         MockSvc.return_value.train.return_value = mock_result
-        resp = client.post("/api/v1/rl/train", json={"symbol": "BTCUSDT"})
+        resp = client.post("/api/v1/rl/train", json={"instrument_id": "BTCUSDT.BINANCE"})
 
     assert resp.status_code == 200
     body = resp.json()

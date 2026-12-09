@@ -1,0 +1,16 @@
+[
+  {
+    "symbol": "IF2512",
+    "date": "20251201",
+    "open": 4516.8,
+    "high": 4555.8,
+    "low": 4511.8,
+    "close": 4555.4,
+    "volume": 68600,
+    "open_interest": 145600,
+    "turnover": 9335762.52,
+    "settle": 4550.2,
+    "pre_settle": 4506.8,
+    "variety": "IF"
+  }
+]

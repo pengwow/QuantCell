@@ -28,6 +28,19 @@ class BaseSchema(BaseModel):
         from_attributes = True
 
 
+class CffexIfAccountConfig(BaseSchema):
+    """CFFEX IF 固定保证金/费用假设；不是历史逐日真实费率。"""
+
+    model_config = {"extra": "forbid"}
+
+    margin_rate: float = Field(default=0.1, gt=0, le=1, description="开仓保证金率（固定假设）")
+    maintenance_margin_rate: float = Field(default=0.1, gt=0, le=1, description="日终维持保证金率（固定假设）")
+    open_fee_rate: float = Field(default=0.000023, ge=0, le=1, description="开仓费率（按成交名义价值）")
+    close_fee_rate: float = Field(default=0.000023, ge=0, le=1, description="平昨费率")
+    close_today_fee_rate: float = Field(default=0.00023, ge=0, le=1, description="平今费率")
+    delivery_fee_rate: float = Field(default=0.000023, ge=0, le=1, description="现金交割费率")
+
+
 class InstrumentMarginSpec(BaseSchema):
     """单合约保证金设置（仅加密永续回测生效）。"""
 
@@ -199,6 +212,10 @@ class BacktestConfig(BaseSchema):
         default_factory=list,
         description="每品种杠杆与保证金模式；空=不启用保证金模拟（仅在加密永续下允许非空）",
     )
+    futures_account: CffexIfAccountConfig | None = Field(
+        default=None,
+        description="CFFEX IF 固定保证金/费用假设；仅 asset_class=futures、venue=CFFEX 可用",
+    )
 
     @model_validator(mode="after")
     def _validate_instruments_source(self) -> BacktestConfig:
@@ -259,6 +276,35 @@ class BacktestConfig(BaseSchema):
                 if self.venue not in venues:
                     raise ValueError(f"标的 venue {sorted(venues)} 与请求 venue={self.venue} 不一致")
             return self
+
+        if self.asset_class == "futures" and self.venue == "CFFEX":
+            if self.interval != "1d":
+                raise ValueError("CFFEX IF 回测仅支持 interval=1d")
+            if self.capital_mode != "per_symbol":
+                raise ValueError("CFFEX IF 回测仅支持 capital_mode=per_symbol（逐合约独立资金池）")
+            if self.runner != "kernel":
+                raise ValueError("CFFEX IF 回测仅支持 runner=kernel")
+            if self.margin_specs:
+                raise ValueError("CFFEX IF 使用 futures_account 固定保证金率，不支持加密杠杆 margin_specs")
+            if self.leverage != 1.0:
+                raise ValueError("CFFEX IF 不支持 leverage，请使用 futures_account.margin_rate")
+            if self.futures_account is None:
+                # 固定假设必须由请求显式确认，避免把默认值伪装成历史真实费率。
+                raise ValueError("CFFEX IF 回测必须提供 futures_account 保证金与费用假设")
+            from market.cffex_if.share import cffex_if_instrument_id
+
+            invalid = []
+            for value in self.instrument_ids:
+                try:
+                    cffex_if_instrument_id(value)
+                except ValueError:
+                    invalid.append(value)
+            if invalid:
+                raise ValueError(f"CFFEX 首轮仅支持 IF 到期期货，非法标的: {invalid}")
+            return self
+
+        if self.futures_account is not None:
+            raise ValueError("futures_account 仅适用于 asset_class=futures、venue=CFFEX 的 IF 回测")
 
         if self.asset_class == "crypto" and self.instrument_ids:
             from .markets import resolve_selection

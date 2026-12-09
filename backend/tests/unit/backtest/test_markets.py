@@ -10,12 +10,13 @@ from backtest.markets import (
 )
 
 
-def test_capabilities_mark_stock_ready_and_futures_disabled():
+def test_capabilities_only_exposes_cffex_if_for_futures():
     caps = {item["key"]: item for item in get_capabilities()["asset_classes"]}
     assert caps["crypto"]["status"] == "ready"
     assert caps["stock"]["status"] == "ready"
-    assert caps["futures"]["status"] == "disabled"
-    assert caps["futures"]["disabled_reason"] == "futures_backtest_not_ready"
+    assert caps["futures"]["status"] == "ready"
+    assert caps["futures"]["venues"] == ["CFFEX"]
+    assert caps["futures"]["instrument_classes"][0]["market"] == "cffex_if"
 
 
 def test_crypto_single_venue_and_class_is_resolved():
@@ -47,9 +48,23 @@ def test_stock_rejects_venue_mismatch():
         resolve_selection("stock", "XSHE", ["600000.XSHG"])
 
 
-def test_futures_always_rejected():
+def test_cffex_if_resolves_with_futures_rules():
+    selection = resolve_selection("futures", "CFFEX", ["IF2512.CFFEX", "IF2601.CFFEX"])
+    assert selection.market == "cffex_if"
+    assert selection.currency == "CNY"
+    assert selection.instrument_class == "futures"
+
+
+@pytest.mark.parametrize("instrument_id", ["IH2512.CFFEX", "IF0.CFFEX", "IF888.CFFEX", "IF2512.SHFE"])
+def test_unsupported_futures_identities_rejected(instrument_id):
+    venue = instrument_id.rsplit(".", 1)[1]
+    with pytest.raises(MarketSelectionError):
+        resolve_selection("futures", venue, [instrument_id])
+
+
+def test_other_futures_venues_stay_disabled():
     with pytest.raises(MarketSelectionError, match="期货回测尚未接入"):
-        resolve_selection("futures", "CFFEX", ["IF2512.CFFEX"])
+        resolve_selection("futures", "SHFE", ["RB2605.SHFE"])
 
 
 @pytest.mark.parametrize(

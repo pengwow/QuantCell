@@ -120,9 +120,12 @@ class BacktestService:
         config = task.get("config", {}) or {}
         if config.get("data_type", "kline") != "kline":
             return
-        if config.get("asset_class") == "stock":
-            # A 股只允许 market adapter 的完整 ID 下载；绝不能把 600000 当
-            # Binance raw symbol 交给 CCXT。是否缺数据由 engine 的专用表门禁判定。
+        if config.get("asset_class") == "stock" or (
+            config.get("asset_class") == "futures" and config.get("venue") == "CFFEX"
+        ):
+            # A 股/CFFEX IF 只允许各自 market adapter 的完整 ID 与专用数据源下载；
+            # 不能把 600000/IF2512 当 Binance raw symbol。是否缺数据由 engine
+            # 的注册规格、dataset 覆盖和交易日历门禁判定。
             return
         start_raw, end_raw = config.get("start_time"), config.get("end_time")
         if not start_raw or not end_raw:
@@ -457,7 +460,25 @@ class BacktestService:
             return {instrument_id: entry for instrument_id, entry in by_instrument.items() if isinstance(entry, dict)}
 
         entries: dict[str, dict[str, Any]] = {}
-        for entry in results.values():
+        # 顶层 market_metadata 也带 instrument_id，account/portfolio 是组合块；
+        # 它们都不是品种回测 entry。若参与遍历，metadata 会按字典顺序覆盖同 ID
+        # 的真实结果，导致详情/报告拿到只有数据来源字段的空壳。
+        reserved_keys = {
+            "account",
+            "portfolio",
+            "_meta",
+            "capital_mode",
+            "market_metadata",
+            "fee_model",
+            "decisions",
+            "results_by_instrument",
+            "results_by_symbol",
+            "skipped_instrument_ids",
+            "currency",
+        }
+        for key, entry in results.items():
+            if key in reserved_keys:
+                continue
             instrument_id = entry.get("instrument_id") if isinstance(entry, dict) else None
             if isinstance(instrument_id, str) and instrument_id:
                 entries[instrument_id] = entry
@@ -505,6 +526,8 @@ class BacktestService:
         metrics = portfolio.get("metrics") if isinstance(portfolio, dict) else None
         metrics = metrics if isinstance(metrics, list) else []
         currency = portfolio.get("currency") if isinstance(portfolio, dict) else None
+        # IF 各合约是独立资金池，这里只透传按完整 ID 索引的报告，不做账户合并。
+        futures = portfolio.get("futures") if isinstance(portfolio, dict) else None
 
         # 交易/持仓拼接：交易 timestamp 为秒级，直接按其排序
         all_trades: list[dict[str, Any]] = []
@@ -551,6 +574,7 @@ class BacktestService:
         return {
             "metrics": metrics,
             "currency": currency,
+            "futures": futures,
             "trades": all_trades,
             "equity_curve": merged_curve,
             "positions": all_positions,
