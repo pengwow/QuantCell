@@ -811,6 +811,11 @@ class ResultFormatterService:
                 "margin_specs_effective": margin_specs_effective,
                 "liquidation_count": liquidation_count,
                 "shortfall_count": shortfall_count,
+                # 订单守门可观测性：拒单/撤单计数从引擎 stats 透传到品种条目，
+                # 否则保证金守门拒绝在详情页不可见；旧结果缺键兜底 0
+                "orders_accepted": int(results.get("orders_accepted") or 0),
+                "orders_rejected": int(results.get("orders_rejected") or 0),
+                "orders_cancelled": int(results.get("orders_cancelled") or 0),
                 **({"currency": _market_meta.get("currency")} if _market_meta else {}),
                 **({"market_metadata": _market_meta} if _market_meta else {}),
                 **({"futures": _futures_report} if _futures_report else {}),

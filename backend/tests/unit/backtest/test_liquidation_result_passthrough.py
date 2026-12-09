@@ -57,8 +57,41 @@ def _raw_results(events: list[dict], *, insurance_fund_loss: float = 12.5, **ext
         "margin_specs_effective": [EFFECTIVE_SPEC],
         "liquidation_count": len(events),
         "shortfall_count": 2,
+        "orders_accepted": 8,
+        "orders_rejected": 2,
+        "orders_cancelled": 1,
         **extra,
     }
+
+
+def test_format_axon_results_passes_order_counters():
+    """拒单/撤单计数必须进入品种条目（A-R1-1）：保证金守门拒绝要可观测。"""
+    formatted = ResultFormatterService.format_axon_results(
+        results=_raw_results([EVENT_BTC]),
+        instrument_id="BTCUSDT-PERP.BINANCE",
+        timeframe="1h",
+        strategy_name="dual_ma",
+    )
+
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
+    assert entry["orders_accepted"] == 8
+    assert entry["orders_rejected"] == 2
+    assert entry["orders_cancelled"] == 1
+
+
+def test_format_axon_results_order_counters_default_for_legacy_results():
+    """旧结果没有订单计数键：兜底 0 且不抛异常。"""
+    formatted = ResultFormatterService.format_axon_results(
+        results={"initial_capital": 10_000.0, "final_nav": 10_000.0, "trades": [], "equity_curve": []},
+        instrument_id="BTCUSDT-PERP.BINANCE",
+        timeframe="1h",
+        strategy_name="dual_ma",
+    )
+
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
+    assert entry["orders_accepted"] == 0
+    assert entry["orders_rejected"] == 0
+    assert entry["orders_cancelled"] == 0
 
 
 def test_format_axon_results_passes_liquidation_fields():

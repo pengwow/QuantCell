@@ -80,6 +80,9 @@ class BacktestResult:
     max_drawdown: float = 0.0
     orders_accepted: int = 0
     orders_rejected: int = 0
+    # 撤单计数：Rust 引擎 stats 原样透传，Python 路径无撤单语义保持 0。
+    # 拒单/撤单计数需要随品种结果可见，否则守门拒绝在详情页不可观测。
+    orders_cancelled: int = 0
     events_processed: int = 0
     duration_secs: float = 0.0
     total_fees: float = 0.0
@@ -353,6 +356,7 @@ class BacktestLoop:
             max_drawdown=max_drawdown_usd,
             orders_accepted=result.orders_accepted,
             orders_rejected=result.orders_rejected,
+            orders_cancelled=int(getattr(result, "orders_cancelled", 0) or 0),
             events_processed=result.events_processed,
             duration_secs=result.duration_secs,
             total_fees=float(getattr(result, "total_fees", 0.0)),
