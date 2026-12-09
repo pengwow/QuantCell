@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildCffexIfInstrumentId,
   buildCnAInstrumentId,
   buildCryptoInstrumentId,
   buildInstrumentIdForMarket,
@@ -7,6 +8,7 @@ import {
   InstrumentIdError,
   instrumentIdToRawSymbol,
   instrumentIdVenue,
+  isCffexIfInstrumentId,
   isCnAInstrumentId,
   isSameInstrument,
   isUsInstrumentId,
@@ -70,6 +72,18 @@ describe('instrumentId', () => {
     expect(buildInstrumentIdForMarket('600000', 'stock', 'XSHG', 'equity')).toBe('600000.XSHG');
     expect(buildInstrumentIdForMarket('600000', 'stock', undefined, 'equity')).toBe('600000.XSHG');
     expect(() => buildInstrumentIdForMarket('AAPL', 'stock', undefined, 'equity')).toThrow(InstrumentIdError);
+  });
+
+  it('CFFEX IF 只接受四位年月到期合约，裸代码必须显式 CFFEX', () => {
+    expect(buildCffexIfInstrumentId('IF2512', 'CFFEX')).toBe('IF2512.CFFEX');
+    expect(buildCffexIfInstrumentId('if2601.cffex', undefined)).toBe('IF2601.CFFEX');
+    expect(buildInstrumentIdForMarket('IF2512', 'futures', 'CFFEX', 'futures')).toBe('IF2512.CFFEX');
+    expect(isCffexIfInstrumentId('IF2512.CFFEX')).toBe(true);
+    for (const invalid of ['IH2512.CFFEX', 'IF0.CFFEX', 'IF888.CFFEX', 'IF2512.SHFE']) {
+      expect(() => buildCffexIfInstrumentId(invalid, 'CFFEX')).toThrow(InstrumentIdError);
+    }
+    expect(() => buildCffexIfInstrumentId('IF2512', undefined)).toThrow(InstrumentIdError);
+    expect(() => buildInstrumentIdForMarket('IF2512', 'futures', 'SHFE', 'futures')).toThrow(InstrumentIdError);
   });
 
   it('完整身份精确比较，不使用包含匹配', () => {

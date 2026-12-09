@@ -2,10 +2,10 @@
  * InstrumentSelect — 交易/研究身份选择器，只返回完整 InstrumentId。
  *
  * raw symbol 只存在于数据源边界；crypto 必须已有 venue + instrument_class，
- * stock 由六位代码推导 XSHG/XSHE，futures 本阶段没有可选项。自选组展开后
- * 同样按当前市场映射，绝不根据 raw 猜 venue。
+ * stock 由六位代码推导 XSHG/XSHE，CFFEX IF 从含历史合约的期货目录加载。
+ * 自选组展开后同样按当前市场映射，绝不根据 raw 猜 venue。
  */
-import { useCallback, useMemo } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { message, Select, Spin } from 'antd';
 import type { SelectProps } from 'antd';
 import { useTranslation } from 'react-i18next';
@@ -15,6 +15,7 @@ import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
 import type { QcSymbolOption } from '@/utils/symbolOptions';
 import { useSymbolSource } from './useSymbolSource';
 import type { SymbolSource } from './useSymbolSource';
+import { loadCffexIfInstruments } from './cffexIfInstruments';
 
 export interface InstrumentSelectProps extends Omit<SelectProps, 'options' | 'mode'> {
   assetClass: AssetClass;
@@ -46,10 +47,43 @@ export default function InstrumentSelect({
   ...rest
 }: InstrumentSelectProps) {
   const { t } = useTranslation();
-  const { loaded, loading } = useSymbolSource({ source, query });
+  const isCffexFutures = assetClass === 'futures' && venue === 'CFFEX' && instrumentClass === 'futures';
+  const [futuresSource, setFuturesSource] = useState<SymbolSource | undefined>(undefined);
+  const [futuresLoadError, setFuturesLoadError] = useState(false);
+
+  useEffect(() => {
+    if (!isCffexFutures || source) return undefined;
+    let alive = true;
+    loadCffexIfInstruments()
+      .then((catalog) => {
+        if (alive) {
+          setFuturesSource({ directSymbols: catalog.directSymbols, dataPools: [] });
+          setFuturesLoadError(false);
+        }
+      })
+      .catch((error) => {
+        console.error('[InstrumentSelect] load CFFEX IF catalog failed:', error);
+        if (alive) {
+          setFuturesSource({ directSymbols: [], dataPools: [] });
+          setFuturesLoadError(true);
+        }
+      });
+    return () => {
+      alive = false;
+    };
+  }, [isCffexFutures, source]);
+
+  const futuresLoading = isCffexFutures && !source && !futuresSource;
+  const symbolSource = isCffexFutures && !source ? futuresSource : source;
+  const { loaded, loading } = useSymbolSource({
+    source: symbolSource,
+    query,
+    enabled: !isCffexFutures,
+  });
 
   const canResolve =
     assetClass === 'stock' ||
+    isCffexFutures ||
     (assetClass === 'crypto' && Boolean(venue) && (instrumentClass === 'spot' || instrumentClass === 'swap'));
 
   const mapRaw = useCallback(
@@ -122,11 +156,17 @@ export default function InstrumentSelect({
       showSearch={showSearch}
       allowClear={allowClear}
       disabled={disabled || !canResolve}
-      placeholder={placeholder ?? t('instrument_select_placeholder')}
-      loading={loading}
+      placeholder={placeholder ?? (isCffexFutures ? t('cffex_if_instruments_placeholder') : undefined)}
+      loading={loading || (isCffexFutures && futuresLoading)}
       options={options}
       onChange={handleChange}
-      notFoundContent={loading ? <Spin size="small" /> : rest.notFoundContent}
+      notFoundContent={
+        loading || (isCffexFutures && futuresLoading)
+          ? <Spin size="small" />
+          : isCffexFutures && futuresLoadError
+            ? t('cffex_if_catalog_load_failed')
+            : rest.notFoundContent
+      }
       filterOption={(input, option) => {
         if (!input) return true;
         const name: string = (option as { name?: string } | undefined)?.name ?? '';

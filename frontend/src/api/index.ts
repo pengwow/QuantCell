@@ -807,6 +807,20 @@ export const backtestApi = {
     currency: string;
   }> => apiRequest.post('/market/us/daily-klines/download', params),
 
+  /** CFFEX IF 官方日线同步下载（完整 ID + YYYY-MM-DD），不复用加密采集任务。 */
+  downloadCffexIfDaily: (params: {
+    instrument_id: string;
+    start_date: string;
+    end_date: string;
+  }): Promise<{
+    instrument_id?: string;
+    rows_fetched?: number;
+    rows_added?: number;
+    source?: string;
+    currency?: string;
+    [key: string]: unknown;
+  }> => apiRequest.post('/market/cffex-if/daily-klines/download', params),
+
   runBacktest: <T>(data: T, signal?: AbortSignal): Promise<{
     status: string;
     message?: string;

@@ -1,8 +1,16 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import InstrumentSelect from './InstrumentSelect';
 import { buildInstrumentIdForMarket, InstrumentIdError } from '@/utils/instrumentId';
+import { dataApi } from '@/api/dataApi';
+
+vi.mock('@/api/dataApi', () => ({
+  dataApi: {
+    getInstruments: vi.fn(),
+    getCollectionSymbols: vi.fn(),
+  },
+}));
 
 beforeAll(() => {
   Object.defineProperty(window, 'matchMedia', {
@@ -26,6 +34,10 @@ beforeAll(() => {
 });
 
 afterEach(cleanup);
+beforeEach(() => {
+  vi.mocked(dataApi.getInstruments).mockReset();
+  vi.mocked(dataApi.getCollectionSymbols).mockReset();
+});
 
 describe('buildInstrumentIdForMarket', () => {
   it('crypto spot/swap 分别是 CODE.VENUE / CODE-PERP.VENUE', () => {
@@ -46,6 +58,7 @@ describe('buildInstrumentIdForMarket', () => {
     );
     expect(() => buildInstrumentIdForMarket('BTCUSDT', 'crypto', 'BINANCE', undefined)).toThrow(InstrumentIdError);
     expect(() => buildInstrumentIdForMarket('ES', 'futures', 'CME', 'futures')).toThrow(InstrumentIdError);
+    expect(buildInstrumentIdForMarket('IF2512', 'futures', 'CFFEX', 'futures')).toBe('IF2512.CFFEX');
   });
 });
 
@@ -102,5 +115,38 @@ describe('InstrumentSelect', () => {
     });
     fireEvent.click(option);
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('600000.XSHG', expect.anything()));
+  });
+
+  it('CFFEX IF 从目录加载已到期合约，且不请求 crypto collection symbols', async () => {
+    vi.mocked(dataApi.getInstruments).mockResolvedValue({
+      total: 1,
+      items: [{
+        instrument_id: 'IF2512.CFFEX',
+        raw_symbol: 'IF2512',
+        asset_class: 'futures',
+        instrument_class: 'futures',
+        venue: 'CFFEX',
+        status: 'delisted',
+      }],
+    });
+    const onChange = vi.fn();
+    render(
+      <InstrumentSelect
+        mode="multiple"
+        assetClass="futures"
+        venue="CFFEX"
+        instrumentClass="futures"
+        query={{ exchange: 'CFFEX', type: 'future' }}
+        onChange={onChange}
+        open
+      />,
+    );
+
+    expect((await screen.findAllByText('IF2512.CFFEX')).length).toBeGreaterThan(0);
+    expect(dataApi.getInstruments).toHaveBeenCalledWith(expect.objectContaining({
+      asset_class: 'futures',
+      venue: 'CFFEX',
+    }));
+    expect(dataApi.getCollectionSymbols).not.toHaveBeenCalled();
   });
 });

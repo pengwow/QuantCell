@@ -36,8 +36,10 @@ export function loadSymbolSource(query: Record<string, string>): Promise<SymbolS
 export function useSymbolSource(options: {
   source?: SymbolSource;
   query?: Record<string, string>;
+  /** 期货目录由调用方走 /data/instruments；关闭后绝不请求采集/数据池品种接口。 */
+  enabled?: boolean;
 }): { loaded: SymbolSource | undefined; loading: boolean } {
-  const { source, query = {} } = options;
+  const { source, query = {}, enabled = true } = options;
   const queryKey = JSON.stringify(
     query.exchange ? { ...query, exchange: query.exchange.toLowerCase() } : query,
   );
@@ -45,7 +47,7 @@ export function useSymbolSource(options: {
   const [remote, setRemote] = useState<SymbolSource | undefined>(undefined);
 
   useEffect(() => {
-    if (source) return undefined;
+    if (source || !enabled) return undefined;
     let alive = true;
     void loadSymbolSource(JSON.parse(queryKey) as Record<string, string>).then((next) => {
       if (!alive) return;
@@ -54,8 +56,8 @@ export function useSymbolSource(options: {
     return () => {
       alive = false;
     };
-  }, [source, queryKey]);
+  }, [source, queryKey, enabled]);
 
-  const loaded = source ?? remote;
-  return { loaded, loading: !loaded };
+  const loaded = source ?? (!enabled ? { dataPools: [], directSymbols: [] } : remote);
+  return { loaded, loading: !source && enabled && !loaded };
 }

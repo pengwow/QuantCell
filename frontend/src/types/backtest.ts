@@ -100,6 +100,99 @@ export interface MarketMetadata {
   limitations: string[];
 }
 
+export interface CffexIfMarketMetadata {
+  instrument_id?: InstrumentId;
+  market?: 'cffex_if' | string;
+  instrument_class?: 'futures' | string;
+  venue?: string;
+  raw_symbol?: string;
+  currency?: string;
+  multiplier?: number | string | null;
+  price_tick?: number | string | null;
+  lot_size?: number | null;
+  last_trade_date?: string | null;
+  source?: string | null;
+  provider_version?: string | null;
+  spec_version?: string | null;
+  interval?: string | null;
+  row_count?: number | null;
+  start_date?: string | null;
+  end_date?: string | null;
+  first_trade_date?: string | null;
+  last_trade_date_in_data?: string | null;
+  requested_start?: string | null;
+  requested_end?: string | null;
+  requested_start_date?: string | null;
+  requested_end_date?: string | null;
+  effective_start?: string | null;
+  effective_end?: string | null;
+  effective_start_date?: string | null;
+  effective_end_date?: string | null;
+  truncation_reason?: string | null;
+  limitations?: string[] | null;
+  [key: string]: unknown;
+}
+
+export type AnyMarketMetadata = MarketMetadata | CffexIfMarketMetadata;
+
+/** 结算/交割/强平事件保留后端新增字段，表格只读取已知展示键，其余可展开 JSON 核对。 */
+export interface FuturesEventRecord {
+  timestamp?: number | string | null;
+  formatted_time?: string | null;
+  date?: string | null;
+  trading_date?: string | null;
+  instrument_id?: string | null;
+  side?: string | null;
+  quantity?: number | null;
+  qty?: number | null;
+  price?: number | null;
+  settle_price?: number | null;
+  delivery_price?: number | null;
+  amount?: number | null;
+  fee?: number | null;
+  pnl?: number | null;
+  settlement_pnl?: number | null;
+  margin_used?: number | null;
+  available_margin?: number | null;
+  equity?: number | null;
+  reason?: string | null;
+  [key: string]: unknown;
+}
+
+export interface FuturesAccountAssumptions {
+  margin_rate?: number | null;
+  maintenance_margin_rate?: number | null;
+  open_fee_rate?: number | null;
+  close_fee_rate?: number | null;
+  close_today_fee_rate?: number | null;
+  delivery_fee_rate?: number | null;
+  currency?: string | null;
+  multiplier?: number | string | null;
+  [key: string]: unknown;
+}
+
+/** 期货结果全部可选：旧结果没有 futures 或任何子字段时安全降级为空态。 */
+export interface FuturesResult {
+  multiplier?: number | string | null;
+  last_trade_date?: string | null;
+  margin_used?: number | null;
+  available_margin?: number | null;
+  settlement_pnl?: number | null;
+  realized_trade_pnl?: number | null;
+  total_fees?: number | null;
+  effective_start?: string | null;
+  effective_end?: string | null;
+  requested_start?: string | null;
+  requested_end?: string | null;
+  assumptions?: FuturesAccountAssumptions | null;
+  account?: FuturesAccountAssumptions | null;
+  fee_model?: FuturesAccountAssumptions | null;
+  settlements?: FuturesEventRecord[] | null;
+  deliveries?: FuturesEventRecord[] | null;
+  liquidations?: FuturesEventRecord[] | null;
+  [key: string]: unknown;
+}
+
 // 股票市场费用模型：cn_a 印花税/过户费与 us 监管费按 market 各自可选
 export interface MarketFeeModel {
   currency: string;
@@ -159,9 +252,14 @@ export interface BacktestConfig {
   stamp_duty_rate?: number;
   transfer_fee_rate?: number;
   regulatory_fee_rate?: number;   // us 监管费（仅卖出）
+  market?: 'cffex_if' | string;
+  instrument_class?: InstrumentClass;
+  currency?: 'CNY' | string;
+  runner?: 'kernel' | 'legacy' | 'rust' | 'python' | string;
+  /** CFFEX IF 固定保证金/费率假设；集中由 futuresConfig mapper 生成。 */
+  futures_account?: FuturesAccountAssumptions;
   capital_mode?: 'per_symbol' | 'shared';   // 资金使用方式：各品种独立资金池 / 组合共享资金池
   // 后端按 asset_class/venue/instrument_ids 推导后回写的只读字段（旧请求不接受）
-  instrument_class?: InstrumentClass;
   base_currency?: string;
   settle?: string;
 }
@@ -279,9 +377,10 @@ export interface BacktestDetailData {
   unclosed_fills?: BacktestFill[];
   status: string;
   created_at: string;
-  /** 单品种为对象，组合视图为 {instrument_id: MarketMetadata}；旧结果缺省 */
-  market_metadata?: MarketMetadata | Record<string, MarketMetadata> | null;
-  fee_model?: MarketFeeModel | null;
+  /** 单品种为对象，组合视图为 {instrument_id: AnyMarketMetadata}；旧结果缺省 */
+  market_metadata?: AnyMarketMetadata | Record<string, AnyMarketMetadata> | null;
+  fee_model?: MarketFeeModel | FuturesAccountAssumptions | null;
+  futures?: FuturesResult | Record<string, FuturesResult> | null;
   currency?: 'CNY' | string | null;
 }
 
