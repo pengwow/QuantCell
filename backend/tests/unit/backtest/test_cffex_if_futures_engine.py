@@ -31,15 +31,16 @@ SPEC = {
 
 
 class _BuyOnceHold(BaseStrategy):
-    def __init__(self, instrument_id=INSTRUMENT_ID):
+    def __init__(self, instrument_id=INSTRUMENT_ID, target_position=1.0):
         super().__init__(StrategyConfig(name="if_probe", instrument_id=instrument_id, params={}))
         self.calls = 0
+        self.target_position = target_position
 
     def on_bar(self, bar, ctx):
         self.calls += 1
         if self.calls == 1:
-            # 1.0 是权益比例；120 万 / (4000 × 300) 向下取整应为 1 手。
-            return Action("buy", 1.0, 1.0, "if_probe", 0)
+            # 默认 1.0：120 万 / (4000 × 300) 向下取整为 1 手。
+            return Action("buy", 1.0, self.target_position, "if_probe", 0)
         return Action("hold", 0.0, 0.0, "if_probe", 0)
 
 
@@ -91,6 +92,25 @@ def test_kernel_single_runs_if_lots_settlement_and_delivery():
     assert account["delivered"] is True
     assert account["position"] == 0.0
     assert account["daily_settlement_pnl"] > 5_999.0
+
+
+def test_kernel_rejection_reasons_reach_python_result():
+    """真实 PyKernel 的保证金守门分类必须进入 Python BacktestResult。"""
+    service = EventDrivenBacktestService(data_provider=None)
+
+    result = service._run_rust_single(
+        _BuyOnceHold(target_position=11.0),
+        _two_bars().iloc[:1].copy(),
+        INSTRUMENT_ID,
+        120_000.0,
+        interval="1d",
+        future_spec=SPEC,
+        futures_account=ACCOUNT,
+    )
+
+    assert result.orders_rejected == 1
+    assert result.orders_rejected_by_reason == {"insufficient_margin": 1}
+    assert result.fills == 0
 
 
 def test_ic_uses_200_multiplier_for_sizing_and_settlement():
