@@ -80,6 +80,8 @@ class BacktestResult:
     max_drawdown: float = 0.0
     orders_accepted: int = 0
     orders_rejected: int = 0
+    # 稳定原因码 → 拒单笔数；旧引擎或 Python 回退路径为空映射。
+    orders_rejected_by_reason: dict[str, int] = field(default_factory=dict)
     # 撤单计数：Rust 引擎 stats 原样透传，Python 路径无撤单语义保持 0。
     # 拒单/撤单计数需要随品种结果可见，否则守门拒绝在详情页不可观测。
     orders_cancelled: int = 0
@@ -356,6 +358,7 @@ class BacktestLoop:
             max_drawdown=max_drawdown_usd,
             orders_accepted=result.orders_accepted,
             orders_rejected=result.orders_rejected,
+            orders_rejected_by_reason=dict(getattr(result, "orders_rejected_by_reason", {}) or {}),
             orders_cancelled=int(getattr(result, "orders_cancelled", 0) or 0),
             events_processed=result.events_processed,
             duration_secs=result.duration_secs,

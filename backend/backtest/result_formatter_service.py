@@ -20,6 +20,21 @@ from utils.logger import LogType, get_logger
 logger = get_logger(__name__, LogType.APPLICATION)
 
 
+def _normalize_rejection_reasons(value: Any) -> dict[str, int]:
+    """只接受非负整数计数；旧结果或缺字段统一为空映射。"""
+    if not isinstance(value, dict):
+        return {}
+    reasons: dict[str, int] = {}
+    for reason, count in value.items():
+        try:
+            normalized = int(count)
+        except TypeError, ValueError:
+            continue
+        if normalized > 0:
+            reasons[str(reason)] = normalized
+    return dict(sorted(reasons.items()))
+
+
 class ResultFormatterService:
     """
     回测结果格式化服务
@@ -787,6 +802,7 @@ class ResultFormatterService:
         # 证券/期货元数据：新结果用 market_metadata，旧 A 股结果用 cn_a_metadata。
         _market_meta = results.get("market_metadata") or results.get("cn_a_metadata")
         _futures_report = results.get("futures")
+        rejection_reasons = _normalize_rejection_reasons(results.get("orders_rejected_by_reason"))
         formatted = {
             key: {
                 "instrument_id": instrument_id,
@@ -815,6 +831,7 @@ class ResultFormatterService:
                 # 否则保证金守门拒绝在详情页不可见；旧结果缺键兜底 0
                 "orders_accepted": int(results.get("orders_accepted") or 0),
                 "orders_rejected": int(results.get("orders_rejected") or 0),
+                "orders_rejected_by_reason": rejection_reasons,
                 "orders_cancelled": int(results.get("orders_cancelled") or 0),
                 **({"currency": _market_meta.get("currency")} if _market_meta else {}),
                 **({"market_metadata": _market_meta} if _market_meta else {}),
@@ -843,6 +860,10 @@ class ResultFormatterService:
             "margin_specs_effective": margin_specs_effective,
             "liquidation_count": liquidation_count,
             "shortfall_count": shortfall_count,
+            "orders_accepted": int(results.get("orders_accepted") or 0),
+            "orders_rejected": int(results.get("orders_rejected") or 0),
+            "orders_rejected_by_reason": rejection_reasons,
+            "orders_cancelled": int(results.get("orders_cancelled") or 0),
             **({"futures": _futures_report} if _futures_report else {}),
         }
 
@@ -859,6 +880,10 @@ class ResultFormatterService:
             "margin_specs_effective": margin_specs_effective,
             "liquidation_count": liquidation_count,
             "shortfall_count": shortfall_count,
+            "orders_accepted": int(results.get("orders_accepted") or 0),
+            "orders_rejected": int(results.get("orders_rejected") or 0),
+            "orders_rejected_by_reason": rejection_reasons,
+            "orders_cancelled": int(results.get("orders_cancelled") or 0),
         }
 
         # 元数据

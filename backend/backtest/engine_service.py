@@ -1264,6 +1264,12 @@ class EventDrivenBacktestService:
         min_keys = {"data_start_ns"}
         max_keys = {"data_end_ns"}
 
+        rejection_reasons = result.get("orders_rejected_by_reason")
+        if isinstance(rejection_reasons, dict):
+            aggregated_reasons = aggregated.setdefault("orders_rejected_by_reason", {})
+            for reason, count in rejection_reasons.items():
+                aggregated_reasons[reason] = aggregated_reasons.get(reason, 0) + count
+
         for k, v in result.items():
             if not isinstance(v, (int, float)):
                 continue
@@ -1483,6 +1489,7 @@ class EventDrivenBacktestService:
             "nav_peak": result.nav_peak,
             "orders_accepted": result.orders_accepted,
             "orders_rejected": result.orders_rejected,
+            "orders_rejected_by_reason": dict(getattr(result, "orders_rejected_by_reason", {}) or {}),
             "orders_cancelled": result.orders_cancelled,
             "fills": result.fills,
             "total_orders": result.total_orders,
@@ -1920,6 +1927,10 @@ class EventDrivenBacktestService:
             max_drawdown=max_drawdown_usd,
             orders_accepted=int(rust_result.orders_accepted),
             orders_rejected=int(rust_result.orders_rejected),
+            orders_rejected_by_reason={
+                str(reason): int(count)
+                for reason, count in (getattr(rust_result, "orders_rejected_by_reason", None) or {}).items()
+            },
             # 撤单计数：末日撤单、复核撤销、策略撤单都计入，保证守门行为可观测
             orders_cancelled=int(getattr(rust_result, "orders_cancelled", 0) or 0),
             events_processed=int(rust_result.events_processed),
@@ -2224,8 +2235,15 @@ class EventDrivenBacktestService:
             portfolio_liquidation_count = len(portfolio_events)
             portfolio_shortfall_count = sum(int(r.get("shortfall_count") or 0) for r in per_instrument_results.values())
         if shares_equity:
+            # 共享账户的聚合结果只累计一次订单计数；不能从复制到各品种的条目求和。
+            portfolio_rejection_reasons = dict(results.get("orders_rejected_by_reason") or {})
             portfolio_positions = list(results.get("positions") or [])
         else:
+            portfolio_rejection_reasons = {}
+            for raw in per_instrument_results.values():
+                for reason, count in (raw.get("orders_rejected_by_reason") or {}).items():
+                    portfolio_rejection_reasons[reason] = portfolio_rejection_reasons.get(reason, 0) + int(count or 0)
+            portfolio_rejection_reasons = dict(sorted(portfolio_rejection_reasons.items()))
             # 独立资金池的聚合指标会跳过 positions 列表，组合视图需从各品种合并。
             portfolio_positions = [
                 position
@@ -2249,6 +2267,7 @@ class EventDrivenBacktestService:
                 "margin_specs_effective": portfolio_margin_specs,
                 "liquidation_count": portfolio_liquidation_count,
                 "shortfall_count": portfolio_shortfall_count,
+                "orders_rejected_by_reason": portfolio_rejection_reasons,
             },
             instrument_id="PORTFOLIO",
             timeframe=timeframe,

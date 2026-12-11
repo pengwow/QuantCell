@@ -523,6 +523,16 @@ class BacktestService:
         """
         entries = BacktestService.extract_instrument_entries(results)
         portfolio = results.get("portfolio") if isinstance(results, dict) else None
+        if isinstance(portfolio, dict) and "orders_rejected_by_reason" in portfolio:
+            # 共享账户的品种条目复制同一份订单计数，只有 portfolio 块是账户总数。
+            raw_reasons = portfolio.get("orders_rejected_by_reason") or {}
+            rejection_reasons = {str(reason): int(count or 0) for reason, count in raw_reasons.items()}
+        else:
+            rejection_reasons = {}
+            for entry in entries.values():
+                for reason, count in (entry.get("orders_rejected_by_reason") or {}).items():
+                    rejection_reasons[reason] = rejection_reasons.get(reason, 0) + int(count or 0)
+        rejection_reasons = dict(sorted(rejection_reasons.items()))
         metrics = portfolio.get("metrics") if isinstance(portfolio, dict) else None
         metrics = metrics if isinstance(metrics, list) else []
         currency = portfolio.get("currency") if isinstance(portfolio, dict) else None
@@ -574,6 +584,7 @@ class BacktestService:
         return {
             "metrics": metrics,
             "currency": currency,
+            "orders_rejected_by_reason": rejection_reasons,
             "futures": futures,
             "trades": all_trades,
             "equity_curve": merged_curve,
