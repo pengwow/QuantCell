@@ -136,6 +136,20 @@ describe('FuturesResultPanel', () => {
     expect(screen.getByText('IF2512.CFFEX')).toBeTruthy();
   });
 
+  it('展示非零拒单原因计数，未知原因保留稳定代码', () => {
+    renderPanel(
+      <FuturesResultPanel
+        forceFutures
+        instrumentIds={['IF2512.CFFEX']}
+        rejectionReasons={{ insufficient_margin: 2, invalid_quantity: 1, other: 0 }}
+      />,
+    );
+
+    expect(screen.getByText(/保证金不足 × 2|Insufficient margin × 2/)).toBeTruthy();
+    expect(screen.getByText(/非法数量或手数 × 1|Invalid quantity or lot size × 1/)).toBeTruthy();
+    expect(screen.queryByText(/other/)).toBeNull();
+  });
+
   it('展示乘数、最后交易日、账户、有效区间和结算/交割/强平事件', async () => {
     renderPanel(
       <FuturesResultPanel

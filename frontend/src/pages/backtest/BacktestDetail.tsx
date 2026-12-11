@@ -216,6 +216,8 @@ interface BacktestResponse {
   shortfall_count?: number;
   liquidation_events?: LiquidationEventRecord[];
   insurance_fund_loss?: number;
+  /** 当前品种或组合视图的拒单原因码计数；旧任务缺省。 */
+  orders_rejected_by_reason?: Record<string, number>;
   // cascade 策略决策记录（回测结束后从录制 JSONL 采集；非 cascade 策略无此字段）
   decisions?: CascadeDecisionRecord[];
   market_metadata?: import('@/types/backtest').AnyMarketMetadata | Record<string, import('@/types/backtest').AnyMarketMetadata> | null;
@@ -806,6 +808,7 @@ const BacktestDetail = () => {
             selectedInstrument={selectedInstrument}
             requestedStart={backtestConfig.start_time}
             requestedEnd={backtestConfig.end_time}
+            rejectionReasons={backtestData.orders_rejected_by_reason}
           />
         ) : (
           backtestData.market_metadata && (

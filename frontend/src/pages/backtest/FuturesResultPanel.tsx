@@ -22,6 +22,27 @@ import {
 const { Text } = Typography;
 const NO_DATA = '—';
 
+const REASON_MESSAGE_KEYS: Record<string, string> = {
+  invalid_quantity: 'cffex_if_reason_invalid_quantity',
+  invalid_price_tick: 'cffex_if_reason_invalid_price_tick',
+  expired: 'cffex_if_reason_expired',
+  last_trade_open: 'cffex_if_reason_last_trade_open',
+  ruined: 'cffex_if_reason_ruined',
+  insufficient_margin: 'cffex_if_reason_insufficient_margin',
+  insufficient_depth: 'cffex_if_reason_insufficient_depth',
+  unknown_instrument: 'cffex_if_reason_unknown_instrument',
+  other: 'cffex_if_reason_other',
+};
+
+function rejectionReasonEntries(
+  reasons: Record<string, number> | null | undefined,
+): Array<[string, number]> {
+  if (!reasons || typeof reasons !== 'object') return [];
+  return Object.entries(reasons)
+    .filter(([, count]) => Number.isFinite(count) && count > 0)
+    .sort(([left], [right]) => left.localeCompare(right));
+}
+
 function EventTable({
   events,
   kind,
@@ -136,6 +157,7 @@ export default function FuturesResultPanel({
   selectedInstrument,
   requestedStart,
   requestedEnd,
+  rejectionReasons,
 }: {
   metadata?: AnyMarketMetadata | Record<string, AnyMarketMetadata> | null;
   futures?: FuturesResult | Record<string, FuturesResult> | null;
@@ -146,6 +168,8 @@ export default function FuturesResultPanel({
   selectedInstrument?: string;
   requestedStart?: string;
   requestedEnd?: string;
+  /** 当前品种或组合视图的拒单原因计数；旧结果缺省为空。 */
+  rejectionReasons?: Record<string, number> | null;
 }) {
   const { t } = useTranslation();
   const views = buildFuturesResultViews({
@@ -157,6 +181,7 @@ export default function FuturesResultPanel({
   });
   if (views.length === 0) return null;
   const missingDetails = views.every((view) => !view.metadata && Object.keys(view.result).length === 0);
+  const rejectionReasonsEntries = rejectionReasonEntries(rejectionReasons);
 
   return (
     <Card size="small" title={t('cffex_if_result_title')} className="qc-card">
@@ -272,6 +297,24 @@ export default function FuturesResultPanel({
                 </Text>
                 <Text type="secondary">{t('cffex_if_pnl_not_additive')}</Text>
               </Flex>
+
+              {rejectionReasonsEntries.length > 0 && (
+                <Flex vertical gap="small">
+                  <Text strong>{t('cffex_if_order_rejections')}</Text>
+                  <Flex wrap gap="small">
+                    {rejectionReasonsEntries.map(([reason, count]) => {
+                      const messageKey = REASON_MESSAGE_KEYS[reason];
+                      const label = messageKey ? t(messageKey) : reason;
+                      return (
+                        <Tag key={reason} color="warning">
+                          {label} × {count}
+                        </Tag>
+                      );
+                    })}
+                  </Flex>
+                  <Text type="secondary">{t('cffex_if_order_rejections_hint')}</Text>
+                </Flex>
+              )}
 
               <Tabs size="small" items={events} destroyOnHidden={false} />
 
