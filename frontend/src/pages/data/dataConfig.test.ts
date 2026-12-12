@@ -52,4 +52,10 @@ describe('buildQuickCollectRequest', () => {
       buildQuickCollectRequest({ ...base, tradingMode: 'spot', symbols: ['BTCUSDT', 'bad id'] }),
     ).toThrow();
   });
+
+  it('空标的列表直接抛错，不产出空 instrument_ids 请求', () => {
+    expect(() =>
+      buildQuickCollectRequest({ ...base, tradingMode: 'spot', symbols: [] }),
+    ).toThrow();
+  });
 });

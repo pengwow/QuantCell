@@ -1,4 +1,8 @@
-import { buildInstrumentIdForMarket, type InstrumentId } from '@/utils/instrumentId';
+import {
+  buildInstrumentIdForMarket,
+  InstrumentIdError,
+  type InstrumentId,
+} from '@/utils/instrumentId';
 
 /** 数据管理页当前默认数据源/市场；后续按资产类别切换时由 descriptor 提供。 */
 
@@ -37,6 +41,10 @@ export type QuickCollectRequest = {
  * 由调用方提示并中止整批，避免只提交一部分标的。
  */
 export function buildQuickCollectRequest(input: QuickCollectInput): QuickCollectRequest {
+  // 空选择在调用方已拦截；这里兜底避免纯函数产出一个注定被后端拒绝的空 ID 请求
+  if (input.symbols.length === 0) {
+    throw new InstrumentIdError('INVALID_INSTRUMENT_ID');
+  }
   const instrumentClass = input.tradingMode === 'spot' ? 'spot' : 'swap';
   const instrumentIds = input.symbols.map((symbol) =>
     buildInstrumentIdForMarket(symbol, 'crypto', input.exchange, instrumentClass),
