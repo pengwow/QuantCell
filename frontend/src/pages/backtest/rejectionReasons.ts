@@ -2,15 +2,15 @@
 import type { TFunction } from 'i18next';
 
 export const REASON_MESSAGE_KEYS: Record<string, string> = {
-  invalid_quantity: 'cffex_if_reason_invalid_quantity',
-  invalid_price_tick: 'cffex_if_reason_invalid_price_tick',
-  expired: 'cffex_if_reason_expired',
-  last_trade_open: 'cffex_if_reason_last_trade_open',
-  ruined: 'cffex_if_reason_ruined',
-  insufficient_margin: 'cffex_if_reason_insufficient_margin',
-  insufficient_depth: 'cffex_if_reason_insufficient_depth',
-  unknown_instrument: 'cffex_if_reason_unknown_instrument',
-  other: 'cffex_if_reason_other',
+  invalid_quantity: 'order_rejection_invalid_quantity',
+  invalid_price_tick: 'order_rejection_invalid_price_tick',
+  expired: 'order_rejection_expired',
+  last_trade_open: 'order_rejection_last_trade_open',
+  ruined: 'order_rejection_ruined',
+  insufficient_margin: 'order_rejection_insufficient_margin',
+  insufficient_depth: 'order_rejection_insufficient_depth',
+  unknown_instrument: 'order_rejection_unknown_instrument',
+  other: 'order_rejection_other',
 };
 
 export function rejectionReasonEntries(
