@@ -93,3 +93,19 @@ def test_max_workers_validation():
         DownloadCryptoRequest(**make_req(interval=["15m"], max_workers=0))
     with pytest.raises(ValidationError):
         DownloadCryptoRequest(**make_req(interval=["15m"], max_workers=9))
+
+
+def test_quick_collect_payload_from_symbols_pane_accepted():
+    """前端标的页快捷批量采集的请求形状：只含 ID 与采集参数，后端必须接受。"""
+    payload = {
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT-PERP.BINANCE"],
+        "interval": ["15m", "1h", "1d"],
+        "start": "2026-11-11",
+        "end": "2026-12-11",
+        "max_workers": 4,
+        "mode": "inc",
+        "data_type": "kline",
+    }
+    req = DownloadCryptoRequest(**payload)
+    assert req.instrument_ids == payload["instrument_ids"]
+    assert req.interval == payload["interval"]

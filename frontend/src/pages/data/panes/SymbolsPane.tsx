@@ -64,7 +64,7 @@ import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import type { DataKind } from '@/types/data';
 import { DATA_KIND_LABEL, FUTURES_ONLY_KINDS } from '@/types/data';
 
-import { SYSTEM_CONFIG } from '../dataConfig';
+import { SYSTEM_CONFIG, buildQuickCollectRequest, type QuickCollectRequest } from '../dataConfig';
 import type { FavoriteGroup, SortField, SortOrder, SymbolData } from '../dataTypes';
 import { useDataKindOptions } from '../dataKinds';
 import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
@@ -1098,22 +1098,34 @@ export default function SymbolsPane({
       return;
     }
     const interval = KLINE_TYPES.has(quickDataType) ? ['15m', '1h', '1d'] : [];
-    const requestPayload = {
-      symbols: selectedSymbols,
-      data_type: quickDataType,
-      market,
-      mode: quickMode,
-      interval,
-      start: dayjs().subtract(1, 'month').format('YYYY-MM-DD'),
-      end: dayjs().format('YYYY-MM-DD'),
-      exchange: SYSTEM_CONFIG.exchange,
-      max_workers: 4,
-      candle_type: KLINE_TYPES.has(quickDataType) ? market : undefined,
-    };
+    let requestPayload: QuickCollectRequest;
     try {
-      const response = await dataApi.downloadData({ ...requestPayload, asset_class: 'crypto' });
+      requestPayload = buildQuickCollectRequest({
+        symbols: selectedSymbols,
+        exchange: SYSTEM_CONFIG.exchange,
+        tradingMode: market,
+        dataType: quickDataType,
+        mode: quickMode,
+        intervals: interval,
+        start: dayjs().subtract(1, 'month').format('YYYY-MM-DD'),
+        end: dayjs().format('YYYY-MM-DD'),
+      });
+    } catch (error) {
+      // 任一标的无法映射到当前市场的完整 ID：整批中止，不发送部分请求
+      message.error(t('dm_msg_invalid_instrument_id'));
+      console.error('Failed to resolve instrument ids for quick collection:', error);
+      return;
+    }
+    try {
+      const response = await dataApi.downloadData(requestPayload);
       if (response.task_id) {
-        onBeginTask(response.task_id, requestPayload, selectedSymbols, interval);
+        // 仅用于任务行乐观展示：真实请求体不接受 markets/venues 等冗余字段
+        const displayParams = {
+          ...requestPayload,
+          markets: [market === 'spot' ? 'spot' : 'future'],
+          venues: [SYSTEM_CONFIG.exchange.toUpperCase()],
+        };
+        onBeginTask(response.task_id, displayParams, requestPayload.instrument_ids, interval);
         message.success(t('dm_msg_task_started', { type: quickDataType, market }));
       }
     } catch (error) {
