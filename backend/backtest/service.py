@@ -523,9 +523,34 @@ class BacktestService:
         """
         entries = BacktestService.extract_instrument_entries(results)
         portfolio = results.get("portfolio") if isinstance(results, dict) else None
-        if isinstance(portfolio, dict) and "orders_rejected_by_reason" in portfolio:
-            # 共享账户的品种条目复制同一份订单计数，只有 portfolio 块是账户总数。
-            raw_reasons = portfolio.get("orders_rejected_by_reason") or {}
+        # 订单计数口径：
+        # - 共享账户：品种条目复制同一份账户计数。优先读 portfolio 块；旧中间版本
+        #   portfolio 尚未落计数时回退首个品种条目（账户副本），绝不能对 entries 求和。
+        # - 独立资金池：portfolio 有汇总就读汇总，否则按品种条目求和。
+        shared_account = isinstance(results, dict) and results.get("capital_mode") == "shared"
+        order_count_keys = ("orders_accepted", "orders_rejected", "orders_cancelled")
+        first_entry = next(iter(entries.values()), {})
+
+        def portfolio_value(key: str):
+            return portfolio.get(key) if isinstance(portfolio, dict) and key in portfolio else None
+
+        # 逐字段回退：旧结果可能只落了部分计数键，不能因一个键缺失就整块弃用 portfolio。
+        order_counts: dict[str, int] = {}
+        for key in order_count_keys:
+            explicit = portfolio_value(key)
+            if explicit is not None:
+                order_counts[key] = int(explicit or 0)
+            elif shared_account:
+                # 共享账户的品种条目是同一份账户副本，只取一份，不能求和
+                order_counts[key] = int(first_entry.get(key) or 0)
+            else:
+                order_counts[key] = sum(int(entry.get(key) or 0) for entry in entries.values())
+
+        raw_reasons = portfolio_value("orders_rejected_by_reason")
+        if raw_reasons is not None:
+            rejection_reasons = {str(reason): int(count or 0) for reason, count in raw_reasons.items()}
+        elif shared_account:
+            raw_reasons = first_entry.get("orders_rejected_by_reason") or {}
             rejection_reasons = {str(reason): int(count or 0) for reason, count in raw_reasons.items()}
         else:
             rejection_reasons = {}
@@ -584,6 +609,7 @@ class BacktestService:
         return {
             "metrics": metrics,
             "currency": currency,
+            **order_counts,
             "orders_rejected_by_reason": rejection_reasons,
             "futures": futures,
             "trades": all_trades,

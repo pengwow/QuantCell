@@ -1043,6 +1043,10 @@ def get_backtest_detail(
             margin_specs_effective: list = []
             liquidation_count: int = 0
             shortfall_count: int = 0
+            # 订单守门计数：与拒单原因映射同源；旧结果缺键统一为 0
+            orders_accepted: int = 0
+            orders_rejected: int = 0
+            orders_cancelled: int = 0
             orders_rejected_by_reason: dict[str, int] = {}
             # cascade 决策记录（任务级，引擎结束时从录制 JSONL 采集；非 cascade 无此字段）
             decisions: list = []
@@ -1093,6 +1097,9 @@ def get_backtest_detail(
                     liquidation_count = int(view.get("liquidation_count") or 0)
                     # 旧结果 JSON 的键名是 margin_shortfall_count，回退一行避免历史统计归零
                     shortfall_count = int(view.get("shortfall_count") or view.get("margin_shortfall_count") or 0)
+                    orders_accepted = int(view.get("orders_accepted") or 0)
+                    orders_rejected = int(view.get("orders_rejected") or 0)
+                    orders_cancelled = int(view.get("orders_cancelled") or 0)
                     orders_rejected_by_reason = view.get("orders_rejected_by_reason") or {}
                 else:
                     # 指定标的必须精确匹配完整 ID；不再把未知 query 静默回退到首标的。
@@ -1135,6 +1142,9 @@ def get_backtest_detail(
                     liquidation_count = int(entry.get("liquidation_count") or 0)
                     # 旧结果 JSON 的键名是 margin_shortfall_count，回退一行避免历史统计归零
                     shortfall_count = int(entry.get("shortfall_count") or entry.get("margin_shortfall_count") or 0)
+                    orders_accepted = int(entry.get("orders_accepted") or 0)
+                    orders_rejected = int(entry.get("orders_rejected") or 0)
+                    orders_cancelled = int(entry.get("orders_cancelled") or 0)
                     orders_rejected_by_reason = entry.get("orders_rejected_by_reason") or {}
 
             # 构建前端期望的响应格式
@@ -1164,6 +1174,9 @@ def get_backtest_detail(
                 "margin_specs_effective": margin_specs_effective,
                 "liquidation_count": liquidation_count,
                 "shortfall_count": shortfall_count,
+                "orders_accepted": orders_accepted,
+                "orders_rejected": orders_rejected,
+                "orders_cancelled": orders_cancelled,
                 "orders_rejected_by_reason": orders_rejected_by_reason,
                 # 结果中实际有数据的标的列表（多标的切换用）及当前选中 ID。
                 "instrument_ids": result_instrument_ids,

@@ -111,6 +111,176 @@ def test_portfolio_detail_keeps_independent_accounts_by_instrument(detail_client
     assert len(futures[IF2601]["settlements"]) == 1
 
 
+def test_single_detail_returns_order_counts(detail_client, monkeypatch):
+    """单品种视图的订单计数与原因映射必须来自同一个品种条目。"""
+    _save_result(
+        monkeypatch,
+        {
+            f"{IF2512}_1d": {
+                "instrument_id": IF2512,
+                "orders_accepted": 12,
+                "orders_rejected": 3,
+                "orders_cancelled": 2,
+                "orders_rejected_by_reason": {"insufficient_margin": 3},
+            },
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": IF2512}).json()["data"]
+    assert data["orders_accepted"] == 12
+    assert data["orders_rejected"] == 3
+    assert data["orders_cancelled"] == 2
+    assert data["orders_rejected_by_reason"] == {"insufficient_margin": 3}
+
+
+def test_portfolio_detail_uses_portfolio_order_counts_not_sum_of_copies(detail_client, monkeypatch):
+    """共享账户下品种条目可能复制同一组账户计数，组合视图只能读 portfolio 原始值。"""
+    _save_result(
+        monkeypatch,
+        {
+            "results_by_instrument": {
+                IF2512: {
+                    "instrument_id": IF2512,
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 0,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+                IF2601: {
+                    "instrument_id": IF2601,
+                    # 共享账户副本：与第一份相同，求和会翻倍
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 0,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+            },
+            "portfolio": {
+                "orders_accepted": 8,
+                "orders_rejected": 1,
+                "orders_cancelled": 0,
+                "orders_rejected_by_reason": {"other": 1},
+            },
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": "all"}).json()["data"]
+    assert data["orders_accepted"] == 8
+    assert data["orders_rejected"] == 1
+    assert data["orders_cancelled"] == 0
+    assert data["orders_rejected_by_reason"] == {"other": 1}
+
+
+def test_shared_portfolio_without_order_block_uses_single_account_copy(detail_client, monkeypatch):
+    """旧中间版本 portfolio 无计数，但 shared 的品种条目复制同一账户值：不得求和翻倍。"""
+    _save_result(
+        monkeypatch,
+        {
+            "capital_mode": "shared",
+            "results_by_instrument": {
+                IF2512: {
+                    "instrument_id": IF2512,
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 0,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+                IF2601: {
+                    "instrument_id": IF2601,
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 0,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+            },
+            "portfolio": {"metrics": []},
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": "all"}).json()["data"]
+    assert data["orders_accepted"] == 8
+    assert data["orders_rejected"] == 1
+    assert data["orders_cancelled"] == 0
+    assert data["orders_rejected_by_reason"] == {"other": 1}
+
+
+def test_shared_portfolio_partial_counts_fall_back_per_field(detail_client, monkeypatch):
+    """portfolio 只有 accepted 时，其余计数与原因仍从共享账户副本逐字段回退。"""
+    _save_result(
+        monkeypatch,
+        {
+            "capital_mode": "shared",
+            "results_by_instrument": {
+                IF2512: {
+                    "instrument_id": IF2512,
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 2,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+                IF2601: {
+                    "instrument_id": IF2601,
+                    "orders_accepted": 8,
+                    "orders_rejected": 1,
+                    "orders_cancelled": 2,
+                    "orders_rejected_by_reason": {"other": 1},
+                },
+            },
+            "portfolio": {"orders_accepted": 8},
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": "all"}).json()["data"]
+    assert (data["orders_accepted"], data["orders_rejected"], data["orders_cancelled"]) == (8, 1, 2)
+    assert data["orders_rejected_by_reason"] == {"other": 1}
+
+
+def test_independent_pool_portfolio_reasons_only_still_sums_counts(detail_client, monkeypatch):
+    """portfolio 只有原因映射时，三项计数仍按独立品种条目求和。"""
+    _save_result(
+        monkeypatch,
+        {
+            "results_by_instrument": {
+                IF2512: {"instrument_id": IF2512, "orders_accepted": 3, "orders_rejected": 1, "orders_cancelled": 0},
+                IF2601: {"instrument_id": IF2601, "orders_accepted": 4, "orders_rejected": 2, "orders_cancelled": 1},
+            },
+            "portfolio": {"orders_rejected_by_reason": {"other": 3}},
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": "all"}).json()["data"]
+    assert (data["orders_accepted"], data["orders_rejected"], data["orders_cancelled"]) == (7, 3, 1)
+    assert data["orders_rejected_by_reason"] == {"other": 3}
+
+
+def test_portfolio_detail_sums_order_counts_for_independent_pools(detail_client, monkeypatch):
+    """独立资金池没有 portfolio 账户块时，组合计数按品种条目求和。"""
+    _save_result(
+        monkeypatch,
+        {
+            "results_by_instrument": {
+                IF2512: {"instrument_id": IF2512, "orders_accepted": 3, "orders_rejected": 1, "orders_cancelled": 0},
+                IF2601: {"instrument_id": IF2601, "orders_accepted": 4, "orders_rejected": 2, "orders_cancelled": 1},
+            },
+        },
+    )
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": "all"}).json()["data"]
+    assert data["orders_accepted"] == 7
+    assert data["orders_rejected"] == 3
+    assert data["orders_cancelled"] == 1
+
+
+def test_legacy_detail_without_order_counts_defaults_to_zero(detail_client, monkeypatch):
+    _save_result(monkeypatch, {f"{IF2512}_1d": {"instrument_id": IF2512}})
+
+    data = detail_client.get("/api/v1/backtest/if-task", params={"instrument_id": IF2512}).json()["data"]
+    assert data["orders_accepted"] == 0
+    assert data["orders_rejected"] == 0
+    assert data["orders_cancelled"] == 0
+    assert data["orders_rejected_by_reason"] == {}
+
+
 def test_run_persists_and_dispatches_frozen_futures_account(detail_client, monkeypatch):
     import backtest.routes as routes_module
 
