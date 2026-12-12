@@ -1611,51 +1611,6 @@ export const aiModelApi = {
 };
 
 /**
- * 交易所配置相关 API
- * 使用系统配置表存储，name="exchange"，key=交易所英文名称
- */
-export const exchangeConfigApi = {
-  /**
-   * 获取交易所配置列表
-   */
-  getConfigs: () => {
-    return apiRequest.get('/exchange-configs/');
-  },
-
-  /**
-   * 创建交易所配置
-   * @param data 交易所配置数据
-   */
-  createConfig: <T>(data: T) => {
-    return apiRequest.post('/exchange-configs/', data);
-  },
-
-  /**
-   * 更新交易所配置
-   * @param key 交易所英文名称（如 "binance", "okx"）
-   * @param data 交易所配置数据
-   */
-  updateConfig: <T>(key: string, data: T) => {
-    return apiRequest.put(`/exchange-configs/${key}`, data);
-  },
-
-  /**
-   * 删除交易所配置
-   * @param key 交易所英文名称（如 "binance", "okx"）
-   */
-  deleteConfig: (key: string) => {
-    return apiRequest.delete(`/exchange-configs/${key}`);
-  },
-
-  /**
-   * 获取支持的交易所列表
-   */
-  getExchanges: () => {
-    return apiRequest.get('/exchange-configs/exchanges');
-  },
-};
-
-/**
  * 环境变量配置相关 API
  * 使用系统配置表存储，name="env"
  */
