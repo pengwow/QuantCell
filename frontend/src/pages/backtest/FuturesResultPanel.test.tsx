@@ -150,6 +150,25 @@ describe('FuturesResultPanel', () => {
     expect(screen.queryByText(/other/)).toBeNull();
   });
 
+  it('多合约全部视图只渲染一次组合级拒单原因，不随合约重复', () => {
+    renderPanel(
+      <FuturesResultPanel
+        metadata={{
+          'IF2512.CFFEX': { instrument_id: 'IF2512.CFFEX', market: 'cffex_if' },
+          'IF2601.CFFEX': { instrument_id: 'IF2601.CFFEX', market: 'cffex_if' },
+        }}
+        futures={{
+          'IF2512.CFFEX': { settlements: [] },
+          'IF2601.CFFEX': { settlements: [] },
+        }}
+        instrumentIds={['IF2512.CFFEX', 'IF2601.CFFEX']}
+        rejectionReasons={{ other: 1 }}
+      />,
+    );
+
+    expect(screen.getAllByText(/其他拒单 × 1|Other rejection × 1/)).toHaveLength(1);
+  });
+
   it('展示乘数、最后交易日、账户、有效区间和结算/交割/强平事件', async () => {
     renderPanel(
       <FuturesResultPanel

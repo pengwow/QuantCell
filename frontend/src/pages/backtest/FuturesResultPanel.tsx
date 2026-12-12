@@ -18,30 +18,10 @@ import {
   requestedRange,
   valueOrDash,
 } from './futuresResult';
+import { rejectionReasonEntries, rejectionReasonLabel } from './rejectionReasons';
 
 const { Text } = Typography;
 const NO_DATA = '—';
-
-const REASON_MESSAGE_KEYS: Record<string, string> = {
-  invalid_quantity: 'cffex_if_reason_invalid_quantity',
-  invalid_price_tick: 'cffex_if_reason_invalid_price_tick',
-  expired: 'cffex_if_reason_expired',
-  last_trade_open: 'cffex_if_reason_last_trade_open',
-  ruined: 'cffex_if_reason_ruined',
-  insufficient_margin: 'cffex_if_reason_insufficient_margin',
-  insufficient_depth: 'cffex_if_reason_insufficient_depth',
-  unknown_instrument: 'cffex_if_reason_unknown_instrument',
-  other: 'cffex_if_reason_other',
-};
-
-function rejectionReasonEntries(
-  reasons: Record<string, number> | null | undefined,
-): Array<[string, number]> {
-  if (!reasons || typeof reasons !== 'object') return [];
-  return Object.entries(reasons)
-    .filter(([, count]) => Number.isFinite(count) && count > 0)
-    .sort(([left], [right]) => left.localeCompare(right));
-}
 
 function EventTable({
   events,
@@ -298,24 +278,6 @@ export default function FuturesResultPanel({
                 <Text type="secondary">{t('cffex_if_pnl_not_additive')}</Text>
               </Flex>
 
-              {rejectionReasonsEntries.length > 0 && (
-                <Flex vertical gap="small">
-                  <Text strong>{t('cffex_if_order_rejections')}</Text>
-                  <Flex wrap gap="small">
-                    {rejectionReasonsEntries.map(([reason, count]) => {
-                      const messageKey = REASON_MESSAGE_KEYS[reason];
-                      const label = messageKey ? t(messageKey) : reason;
-                      return (
-                        <Tag key={reason} color="warning">
-                          {label} × {count}
-                        </Tag>
-                      );
-                    })}
-                  </Flex>
-                  <Text type="secondary">{t('cffex_if_order_rejections_hint')}</Text>
-                </Flex>
-              )}
-
               <Tabs size="small" items={events} destroyOnHidden={false} />
 
               {limitations.map((limitation) => (
@@ -324,6 +286,21 @@ export default function FuturesResultPanel({
             </Flex>
           );
         })}
+
+        {/* 原因映射是当前视图（可能是组合级）的同一份数据，只能在所有合约之外渲染一次 */}
+        {rejectionReasonsEntries.length > 0 && (
+          <Flex vertical gap="small">
+            <Text strong>{t('cffex_if_order_rejections')}</Text>
+            <Flex wrap gap="small">
+              {rejectionReasonsEntries.map(([reason, count]) => (
+                <Tag key={reason} color="warning">
+                  {rejectionReasonLabel(reason, t)} × {count}
+                </Tag>
+              ))}
+            </Flex>
+            <Text type="secondary">{t('cffex_if_order_rejections_hint')}</Text>
+          </Flex>
+        )}
       </Space>
     </Card>
   );

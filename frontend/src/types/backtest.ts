@@ -381,6 +381,10 @@ export interface BacktestDetailData {
   market_metadata?: AnyMarketMetadata | Record<string, AnyMarketMetadata> | null;
   fee_model?: MarketFeeModel | FuturesAccountAssumptions | null;
   futures?: FuturesResult | Record<string, FuturesResult> | null;
+  /** 当前品种或组合视图的订单守门计数；旧结果缺省。 */
+  orders_accepted?: number;
+  orders_rejected?: number;
+  orders_cancelled?: number;
   /** 当前品种或组合视图的拒单原因码计数；旧结果缺省。 */
   orders_rejected_by_reason?: Record<string, number>;
   currency?: 'CNY' | string | null;
