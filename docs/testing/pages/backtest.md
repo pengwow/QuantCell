@@ -106,6 +106,7 @@
 | B31 | URL 直达 `/backtest/detail/<id>`，该任务 status=failed 且本进程内失败（progress 快照仍在） | 页首（「配置信息」卡上方）出现「失败原因」错误块：红字标题「失败原因」+ `stage`（有值时形如「失败原因 · execution」），下一行 mono 弱色为 `error.message` 原文（可换行、不截断）；服务重启导致 progress 快照丢失时**整块不渲染**（只剩状态 chip，不留空块/占位文案） | L2 |
 | B35 | 打开一个 `fills_detail`（或 `unclosed_fills`）非空的 completed 新任务详情，观察「交易详情」卡底部 | 逐笔表下方出现独立「未平仓成交（N 笔）」Card（`size=small`，与交易表间距 16px）：表内行的时间为正常 `YYYY-MM-DD HH:MM:SS`（不出现 1970/1970-01-01）、方向为绿「买入」/红「卖出」chip（不出现空方向）；顶部蓝色信息条写明口径「指标卡交易笔数 = 回合内成交 + 未平仓成交」；`GET /backtest/<id>` 响应含 `unclosed_fills` 数组，行数与卡片标题一致 | L2 |
 | B35a | 对账抽查（B35 任务上）：指标卡「交易笔数」KPI vs 逐笔明细 | 交易详情表每行行内展开可见 fill_ids，逐行累加回合内成交数 Σrt；Σrt + 未平仓成交 Card 行数 = 指标卡「交易笔数」（多品种任务切「全部」口径）；结果文件 `/backtest/<id>` 的 `results.<symbol>.unclosed_fills` 为空数组时 Card 不渲染（不留空卡）；旧任务（无 `fills_detail` 且无 `unclosed_fills`）触发 B36 而非 B35 | L1 |
+| B35b | 打开含订单守门计数的回测详情（加密/A 股/期货均可），切换单品种与「全部」；再打开全零旧结果 | 配置信息卡「杠杆与保证金」下方出现「订单统计」：已接受/已拒绝/已撤销 chip 与 `GET /api/v1/backtest/<id>` 的 `orders_accepted/orders_rejected/orders_cancelled` 一致；存在 `orders_rejected_by_reason` 时下方列原因标签（未知码原样显示）。期货视图的原因只在「股指期货合约规格、账户与交割信息」卡出现一次，不重复；共享资金池「全部」读 portfolio 原始计数、不按品种副本求和，独立资金池按品种求和。三项全零且无原因（含旧结果缺字段）时整块不渲染 | L2（需有拒单/撤单的结果；接口字段可用构造数据验证） |
 | B36 | 直开一个**旧版本任务**详情（2026-11-28 之前落盘、`fills_detail`/`unclosed_fills` 键缺失且 round-trip 非空） | 「交易详情」Card 顶部出现蓝色 info 说明条「旧版本任务：逐笔逐笔明细与未平仓成交不可用（回合内可展开的成交不受影响）」，行内展开的成交与逐笔表其余功能不受影响；新任务不出现该提示（B35 与 B36 互斥） | L1 |
 
 ### /backtest/replay/:backtestId（逐 bar 回放）
