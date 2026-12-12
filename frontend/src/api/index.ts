@@ -563,20 +563,8 @@ export const strategyApi = {
     return apiRequest.post('/strategy/create', data);
   },
 
-  updateStrategy: <T>(id: string, data: T) => {
-    return apiRequest.put(`/strategy/update/${id}`, data);
-  },
-
   deleteStrategy: (id: string) => {
     return apiRequest.delete(`/strategy/${id}`);
-  },
-
-  toggleStrategyStatus: (id: string, status: 'active' | 'inactive') => {
-    return apiRequest.put(`/strategy/toggle/${id}`, { status });
-  },
-
-  getExecutionStats: () => {
-    return apiRequest.get('/strategy/stats');
   },
 
   uploadStrategyFile: <T>(data: T) => {

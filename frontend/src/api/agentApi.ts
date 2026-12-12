@@ -112,50 +112,6 @@ export interface AgentTrade {
   pnl?: number;
 }
 
-export interface StrategyDeployRequest {
-  strategy_id: number;
-  parameters?: Record<string, unknown>;
-}
-
-export interface StrategyParameter {
-  name: string;
-  type: 'string' | 'number' | 'boolean' | 'array' | 'object';
-  default?: unknown;
-  description?: string;
-  required?: boolean;
-}
-
-export interface UpdateStrategyParametersRequest {
-  parameters: Record<string, unknown>;
-}
-
-export interface PositionInfo {
-  symbol: string;
-  quantity: number;
-  avg_price: number;
-  current_price: number;
-  unrealized_pnl: number;
-}
-
-export interface OrderInfo {
-  id: string;
-  symbol: string;
-  side: Side;
-  type: 'market' | 'limit' | 'stop';
-  quantity: number;
-  price?: number;
-  status: 'pending' | 'filled' | 'cancelled' | 'rejected';
-  timestamp: string;
-}
-
-export interface TradingSignal {
-  action: 'buy' | 'sell' | 'close';
-  symbol: string;
-  quantity?: number;
-  price?: number;
-  metadata?: Record<string, unknown>;
-}
-
 export interface AgentFilterParams {
   status?: string;
   name?: string;
@@ -332,66 +288,6 @@ export const getAgentTrades = async (
   return apiRequest.get<{ items: AgentTrade[]; total: number; page: number; page_size: number }>(`/workers/${agentId}/monitoring/trades`, params);
 };
 
-// ==================== 策略任务 API ====================
-
-/**
- * 部署策略
- */
-export const deployStrategy = async (
-  agentId: number,
-  data: StrategyDeployRequest
-): Promise<{ deployed: boolean; strategy_id: number; worker_id: number }> => {
-  return apiRequest.post<{ deployed: boolean; strategy_id: number; worker_id: number }>(`/workers/${agentId}/strategy/deploy`, data);
-};
-
-/**
- * 卸载策略
- */
-export const undeployStrategy = async (agentId: number): Promise<{ undeployed: boolean; worker_id: number }> => {
-  return apiRequest.post<{ undeployed: boolean; worker_id: number }>(`/workers/${agentId}/strategy/undeploy`);
-};
-
-/**
- * 获取策略参数
- */
-export const getStrategyParameters = async (agentId: number): Promise<StrategyParameter[]> => {
-  return apiRequest.get<StrategyParameter[]>(`/workers/${agentId}/strategy/parameters`);
-};
-
-/**
- * 更新策略参数
- */
-export const updateStrategyParameters = async (
-  agentId: number,
-  data: UpdateStrategyParametersRequest
-): Promise<void> => {
-  return apiRequest.put<void>(`/workers/${agentId}/strategy/parameters`, data);
-};
-
-/**
- * 获取持仓信息
- */
-export const getPositions = async (agentId: number): Promise<PositionInfo[]> => {
-  return apiRequest.get<PositionInfo[]>(`/workers/${agentId}/strategy/positions`);
-};
-
-/**
- * 获取订单信息
- */
-export const getOrders = async (agentId: number, status?: string): Promise<OrderInfo[]> => {
-  return apiRequest.get<OrderInfo[]>(`/workers/${agentId}/strategy/orders`, status ? { status } : undefined);
-};
-
-/**
- * 发送交易信号
- */
-export const sendTradingSignal = async (
-  agentId: number,
-  signal: TradingSignal
-): Promise<{ sent: boolean; signal_id: string; worker_id: number }> => {
-  return apiRequest.post<{ sent: boolean; signal_id: string; worker_id: number }>(`/workers/${agentId}/strategy/signal`, signal);
-};
-
 // ==================== WebSocket连接（用于实时日志） ====================
 
 /**
@@ -475,13 +371,6 @@ export const agentApi = {
   getMetricsHistory,
   getAgentLogs,
   getAgentTrades,
-  deployStrategy,
-  undeployStrategy,
-  getStrategyParameters,
-  updateStrategyParameters,
-  getPositions,
-  getOrders,
-  sendTradingSignal,
   createLogWebSocket
 };
 
@@ -513,42 +402,10 @@ export interface ToolParamValue {
   description: string;
 }
 
-export interface ToolInfo {
-  name: string;
-  param_count: number;
-  configured_count: number;
-  has_required_params: boolean;
-}
-
 export interface ToolParamsResponse {
   tool_name: string;
   params: Record<string, ToolParamValue>;
 }
-
-export interface BatchUpdateResult {
-  updated: string[];
-  skipped: string[];
-  errors: string[];
-}
-
-export interface ExportConfigResponse {
-  export_time: string;
-  version: string;
-  tools: Record<string, Record<string, unknown>>;
-}
-
-export interface ImportExportResult {
-  imported: number;
-  skipped: number;
-  errors: string[];
-}
-
-/**
- * 获取所有已注册的工具列表
- */
-export const getRegisteredTools = async (): Promise<ToolInfo[]> => {
-  return apiRequest.get<ToolInfo[]>('/agent/tools/params/tools');
-};
 
 /**
  * 获取指定工具的参数配置
@@ -571,53 +428,6 @@ export const setToolParam = async (
   value: unknown
 ): Promise<{ param_name: string; value_masked: string; updated_at: string }> => {
   return apiRequest.put(`/agent/tools/params/${toolName}/${paramName}`, { value });
-};
-
-/**
- * 批量更新工具参数
- */
-export const batchUpdateToolParams = async (
-  toolName: string,
-  params: Record<string, unknown>,
-  overwrite: boolean = false
-): Promise<BatchUpdateResult> => {
-  return apiRequest.post<BatchUpdateResult>(`/agent/tools/params/${toolName}/batch`, {
-    params,
-    overwrite
-  });
-};
-
-/**
- * 删除工具参数（恢复默认值或环境变量）
- */
-export const deleteToolParam = async (
-  toolName: string,
-  paramName: string
-): Promise<{ message: string }> => {
-  return apiRequest.delete(`/agent/tools/params/${toolName}/${paramName}`);
-};
-
-/**
- * 导出工具配置
- */
-export const exportToolConfig = async (
-  toolName?: string
-): Promise<ExportConfigResponse> => {
-  const params = toolName ? { tool_name: toolName } : {};
-  return apiRequest.get<ExportConfigResponse>('/agent/tools/params/export', params);
-};
-
-/**
- * 导入工具配置
- */
-export const importToolConfig = async (
-  config: ExportConfigResponse,
-  overwrite: boolean = false
-): Promise<ImportExportResult> => {
-  return apiRequest.post<ImportExportResult>('/agent/tools/params/import', {
-    config,
-    overwrite
-  });
 };
 
 // ==================== 工具调用审计查询 ====================
@@ -809,17 +619,6 @@ export const createRegistryTool = async (manifest: ToolManifestPayload): Promise
   return body.record;
 };
 
-export const updateRegistryTool = async (
-  id: number,
-  manifest: ToolManifestPayload
-): Promise<ToolRegistryRecord> => {
-  const body = await apiRequest.put<{ success: boolean; record: ToolRegistryRecord }>(
-    `/agent/tools/registry/${id}`,
-    manifest
-  );
-  return body.record;
-};
-
 export const deleteRegistryTool = async (id: number): Promise<void> => {
   await apiRequest.delete(`/agent/tools/registry/${id}`);
 };
@@ -885,7 +684,6 @@ export const getBuiltinTools = async (): Promise<BuiltinToolInfo[]> => {
 export const toolRegistryApi = {
   listRegistryTools,
   createRegistryTool,
-  updateRegistryTool,
   deleteRegistryTool,
   setRegistryToolStatus,
   rollbackRegistryTool,
@@ -900,29 +698,6 @@ export const toolRegistryApi = {
 // 404=审批不存在或已过期，409=已处理过（拦截器转 ApiError，code 即 HTTP 状态）。
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'timeout';
-
-/** GET /agent/approvals 的行（ApprovalRequest.to_dict，created_at 为 epoch 秒） */
-export interface ApprovalRecord {
-  approval_id: string;
-  tool_name: string;
-  /** 后端脱敏+截断后的参数 JSON 摘要，前端直接展示 */
-  params_summary: string;
-  session_id?: string | null;
-  worker_id?: number | null;
-  created_at: number;
-  status: ApprovalStatus;
-}
-
-/** 列出待审批（pending，created_at 升序）；会话恢复时可用于找回挂起的审批卡 */
-export const listPendingApprovals = async (
-  sessionId?: string
-): Promise<ApprovalRecord[]> => {
-  const body = await apiRequest.get<{ success: boolean; items: ApprovalRecord[] }>(
-    '/agent/approvals',
-    sessionId ? { session_id: sessionId } : undefined
-  );
-  return body.items;
-};
 
 /**
  * 处理一条审批：confirm 唤醒挂起的工具执行（一次性 token 仅放行一次），reject 回注拒绝提示。
@@ -940,13 +715,8 @@ export const resolveApproval = async (
 
 // 工具参数管理API导出
 export const toolParamApi = {
-  getRegisteredTools,
   getToolParams,
   setToolParam,
-  batchUpdateToolParams,
-  deleteToolParam,
-  exportToolConfig,
-  importToolConfig
 };
 
 export default agentApi;
