@@ -31,11 +31,25 @@ from .exceptions import (
     WorkerException,
     WorkerNotFoundException,
     WorkerOperationException,
+    WorkerRunningException,
     WorkerStateConflictException,
 )
 from .risk_config import risk_status_snapshot
 from .state import strategy_registry
 from .worker_state import WorkerState, worker_state_manager
+
+# 这些状态下驱动线程可能仍存活/正在收口，直接删 DB 会留下不可管理的交易线程。
+# stopped/error/interrupted 以及初始化类终态允许删除。
+_NON_DELETABLE_WORKER_STATES = frozenset(
+    {
+        WorkerState.STARTING.value,
+        WorkerState.RUNNING.value,
+        WorkerState.STOPPING.value,
+        WorkerState.RESTARTING.value,
+        WorkerState.RELOADING.value,
+        WorkerState.RECOVERING.value,
+    }
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
@@ -347,19 +361,25 @@ class WorkerCoreService:
         """
         删除Worker（同步版本）
 
-        Args:
-            worker_id: Worker ID
-
-        Returns:
-            是否删除成功
+        运行中/过渡态 Worker 必须先停止：只删 DB 不会停止进程内驱动线程，
+        会出现"列表已删除但仍在交易、且无法再按 ID 管理"的孤儿。
+        interrupted 是进程重启后的收口态（驱动已随旧进程消亡），允许直接删除。
 
         Raises:
-            WorkerNotFoundException: Worker不存在时抛出
+            WorkerNotFoundException: Worker不存在
+            WorkerRunningException: 仍处于活跃或过渡状态（HTTP 409）
         """
+        # 函数内 import：strategy_manager 构造重，且会反向依赖本模块，避免循环导入
+        from .strategy_manager import worker_system
+
         with self.get_db() as db:
             worker = crud.get_worker(db, worker_id)
             if not worker:
                 raise WorkerNotFoundException(worker_id)
+            status = str(getattr(worker, "status", "") or "stopped")
+            transient = worker_id in worker_system._starting_workers or worker_id in worker_system._stopping_workers
+            if status in _NON_DELETABLE_WORKER_STATES or transient:
+                raise WorkerRunningException(worker_id, status)
             crud.delete_worker(db, worker_id)
             logger.info(f"[WorkerCoreService] Worker {worker_id} 删除成功")
             return True

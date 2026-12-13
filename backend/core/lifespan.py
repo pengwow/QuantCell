@@ -13,6 +13,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 
 from collector.db import init_db
 from observability.memory_sentinel import memory_sentinel_loop
@@ -449,6 +450,16 @@ async def lifespan(app: FastAPI):
     task_notices.bind_event_loop(asyncio.get_running_loop())
 
     def _run_task_compensations() -> None:
+        # 多 uvicorn worker 时每个进程都会走 lifespan；补偿会把其他进程正在运行的
+        # 任务误判为 interrupted，因此用数据目录文件锁选主，只有 leader 执行。
+        from utils.paths import get_persistent_dir
+        from utils.process_leader import try_acquire_startup_leadership
+
+        data_dir = get_persistent_dir("data", Path(__file__).resolve().parent.parent / "data")
+        if not try_acquire_startup_leadership(data_dir):
+            logger.info("[启动补偿] 其他进程已持有启动领导权，本进程跳过任务补偿")
+            return
+
         # 函数内 import：五个任务域模块较重（引擎/采集栈），且 lifespan 顶层
         # import 会放大环引风险（routes → services → lifespan 的模块图不稳定）
         from backtest.routes import compensate_interrupted_tasks as _backtest_comp
