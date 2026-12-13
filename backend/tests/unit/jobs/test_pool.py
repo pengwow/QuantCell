@@ -44,6 +44,29 @@ def test_parse_core_range():
         parse_core_range("6-4")
 
 
+def test_fail_dispatch_rolls_back_running_and_notifies_callback():
+    """submit 抛 OSError 时不得让 _running 虚高或杀死调度循环。"""
+    pool = BoundedJobPool(max_workers=1, max_pending=1)
+    events: queue.Queue = queue.Queue()
+    try:
+        with pool._condition:
+            pool._states["job-x"] = "running"
+            pool._running = 1
+        pool._callbacks["job-x"] = _put_result(events)
+
+        pool._fail_dispatch("job-x", OSError("cannot fork"))
+
+        with pool._condition:
+            assert pool._running == 0
+            assert "job-x" not in pool._states
+        job_id, result = events.get(timeout=2)
+        assert job_id == "job-x"
+        assert result.status == "failed"
+        assert "cannot fork" in result.error
+    finally:
+        pool.shutdown(wait=False)
+
+
 def test_pool_bounds_workers_and_rejects_overflow():
     events: queue.Queue = queue.Queue()
     pool = BoundedJobPool(max_workers=2, max_pending=1)
