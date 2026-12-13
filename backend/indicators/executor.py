@@ -4,6 +4,7 @@
 超时控制、NaN清理和结果验证等能力。
 """
 
+import ast
 import asyncio
 import contextlib
 import math
@@ -24,6 +25,65 @@ DEFAULT_EXEC_TIMEOUT = 10.0
 
 # 最大允许K线数据条数
 MAX_KLINE_LIMIT = 2000
+
+# 指标代码不需要的反射/文件/执行类内建。保留 getattr/object/type 会让
+# object.__subclasses__() 逃逸链直达 os/subprocess，必须在执行前剔除。
+_BLOCKED_BUILTINS = frozenset(
+    {
+        "getattr",
+        "setattr",
+        "delattr",
+        "hasattr",
+        "type",
+        "object",
+        "property",
+        "eval",
+        "exec",
+        "compile",
+        "open",
+        "globals",
+        "locals",
+        "vars",
+        "input",
+        "__import__",
+        "breakpoint",
+        "exit",
+        "quit",
+    }
+)
+
+
+def validate_indicator_ast(code: str) -> None:
+    """执行前的 AST 安全门禁：拒绝 dunder 访问与危险调用。
+
+    进程内 exec 不是真正的隔离，这层用于掐断已知的继承链/反射逃逸路径；
+    不可信代码的强隔离仍需独立进程/容器（见 factor/sandbox.py）。
+    """
+    tree = ast.parse(code, mode="exec")
+    for node in ast.walk(tree):
+        # 任何 __xxx__ 属性/名称都是逃逸链的入口（__subclasses__/__globals__/
+        # __builtins__/__mro__/__class__ 等），指标业务代码没有合法用途。
+        if isinstance(node, ast.Attribute) and node.attr.startswith("__"):
+            raise IndicatorExecutionError(
+                "禁止访问双下划线属性",
+                error_type="security",
+                detail=f"第 {getattr(node, 'lineno', '?')} 行",
+            )
+        if isinstance(node, ast.Name) and node.id.startswith("__"):
+            raise IndicatorExecutionError(
+                "禁止使用双下划线名称",
+                error_type="security",
+                detail=f"第 {getattr(node, 'lineno', '?')} 行",
+            )
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else None
+            if name in _BLOCKED_BUILTINS:
+                raise IndicatorExecutionError(
+                    f"禁止调用内建函数: {name}",
+                    error_type="security",
+                    detail=f"第 {getattr(node, 'lineno', '?')} 行",
+                )
 
 
 class IndicatorExecutionError(Exception):
@@ -372,8 +432,6 @@ class IndicatorExecutor:
             "float": float,
             "format": format,
             "frozenset": frozenset,
-            "getattr": getattr,
-            "hasattr": hasattr,
             "hash": hash,
             "int": int,
             "isinstance": isinstance,
@@ -384,10 +442,8 @@ class IndicatorExecutor:
             "max": max,
             "min": min,
             "next": next,
-            "object": object,
             "pow": pow,
             "print": print,
-            "property": property,
             "range": range,
             "repr": repr,
             "reversed": reversed,
@@ -398,7 +454,6 @@ class IndicatorExecutor:
             "str": str,
             "sum": sum,
             "tuple": tuple,
-            "type": type,
             "zip": zip,
             "True": True,
             "False": False,
@@ -431,6 +486,7 @@ class IndicatorExecutor:
     def _exec_sync(self, code: str, exec_env: dict[str, Any]) -> dict[str, Any]:
         """同步执行用户代码（在线程池中调用）"""
         try:
+            validate_indicator_ast(code)
             exec(code, exec_env)
         except SyntaxError as e:
             msg = f"语法错误(第{e.lineno}行): {e.msg}"
