@@ -64,6 +64,31 @@ check() {
 # strategy/templates/*.py 经 spec.origin 读源码提取模板参数表单（_scan_template_list）
 check GET /api/v1/ai-models/strategy/templates
 
+# 指标预览会启动冻结 sidecar 的 --indicator-sandbox 子进程；验证模块收集、
+# 最小环境、numpy/pandas 导入与 output JSON 回传整条链路。
+PREVIEW_CODE='df = df.copy()
+output = {"plots": [{"name": "close", "data": df["close"].tolist()}], "signals": []}'
+PREVIEW_BODY=$(PREVIEW_CODE="$PREVIEW_CODE" python3 -c 'import json, os; print(json.dumps({"code": os.environ["PREVIEW_CODE"]}))' 2>/dev/null || true)
+if [[ -z "$PREVIEW_BODY" ]]; then
+  PREVIEW_BODY="{\"code\":\"output = {'plots': [], 'signals': []}\"}"
+fi
+PREVIEW_RESP="$DATA_DIR/preview-response.json"
+preview_code="$(curl -s -o "$PREVIEW_RESP" -w '%{http_code}' --max-time 60 \
+  -X POST "$BASE/api/v1/indicators/preview" \
+  -H 'Content-Type: application/json' -d "$PREVIEW_BODY")"
+# preview 的业务失败仍可能是 HTTP 200 + body.code=400，必须同时校验业务码与
+# data.success，否则“缺少 bwrap / runner 模块没打进去”也会被自检放过。
+if [[ "$preview_code" == "200" ]] \
+  && grep -q '"code":0' "$PREVIEW_RESP" \
+  && grep -q '"success":true' "$PREVIEW_RESP"; then
+  echo ">> selfcheck ok   POST /api/v1/indicators/preview -> $preview_code"
+else
+  echo ">> selfcheck FAIL POST /api/v1/indicators/preview -> HTTP $preview_code"
+  head -c 800 "$PREVIEW_RESP" >&2 || true
+  echo >&2
+  FAIL=1
+fi
+
 if [[ "$FAIL" -ne 0 ]]; then
   echo ">> selfcheck: 存在失败项，sidecar 日志尾部：" >&2
   tail -40 "$LOG" >&2

@@ -69,6 +69,9 @@ uv run --with pyinstaller pyinstaller \
   --hidden-import worker.models \
   --hidden-import collector.db.models \
   --hidden-import indicators.models \
+  `# desktop_entry 的 --indicator-sandbox 分支直接 import 常驻 runner；漏收集时
+  # 桌面端所有自定义指标预览/告警都会在子进程启动阶段 ModuleNotFoundError` \
+  --hidden-import indicators.indicator_sandbox_runner \
   --hidden-import share.models \
   `# tomli / mypy / charset_normalizer 在 py3.14 wheel 中曾以 mypyc 编译，需要顶层
   # <hash>__mypyc.so 的 hidden-import；py3.15 下 PyPI 只发纯 Python wheel（无 cp315

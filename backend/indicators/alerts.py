@@ -206,6 +206,16 @@ def mark_fired(rule_id: int, fired_at: datetime) -> None:
 
 # ponytail: 每轮全量重算启用规则（本地规模 <100 条，60s 一轮足够）；
 # 规模上来后再按 symbol 缓存K线或改事件驱动
+_default_executor: IndicatorExecutor | None = None
+
+
+def _get_default_executor() -> IndicatorExecutor:
+    global _default_executor
+    if _default_executor is None:
+        _default_executor = IndicatorExecutor(timeout=10.0)
+    return _default_executor
+
+
 def run_evaluation_round(
     executor: IndicatorExecutor | None = None,
     fetch_kline=None,
@@ -221,7 +231,7 @@ def run_evaluation_round(
         last_fired_at 在本函数内刷新，保证去重窗口由评估入口统一控制。
     """
     if executor is None:
-        executor = IndicatorExecutor(timeout=10.0)
+        executor = _get_default_executor()
     if fetch_kline is None:
         fetch_kline = fetch_kline_bars
 

@@ -141,4 +141,10 @@ def main(
 
 
 if __name__ == "__main__":
+    # 指标沙箱复用同一 sidecar 可执行文件：PyInstaller 冻结后 sys.executable
+    # 不是 Python，不能用它执行 runner.py。该分支必须在 typer 参数解析之前。
+    if "--indicator-sandbox" in sys.argv[1:]:
+        from indicators.indicator_sandbox_runner import main as sandbox_main
+
+        sys.exit(sandbox_main())
     typer.run(main)
