@@ -134,6 +134,22 @@ async def test_wall_timeout_kills_runaway_and_next_execution_recovers():
 
 
 @pytest.mark.asyncio
+async def test_large_stderr_does_not_block_user_print():
+    """用户 print 转发到 stderr；父进程必须持续排空，否则管道写满会假超时。"""
+    executor = IndicatorExecutor(timeout=10)
+    try:
+        code = """
+print('x' * 40000000)
+output = {'plots': [], 'signals': []}
+"""
+        result = await executor.execute(code, [], use_mock=True)
+        assert result["success"] is True, result["error"]
+    finally:
+        await executor.close()
+    assert len(executor._stderr_tail) <= 4096
+
+
+@pytest.mark.asyncio
 async def test_large_plot_payload_exceeds_default_stream_line_limit():
     """2000 点 plot JSON 会超过 asyncio 默认 64KiB，必须能完整回传。"""
     executor = IndicatorExecutor(timeout=30)

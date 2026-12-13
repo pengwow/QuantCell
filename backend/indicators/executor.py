@@ -373,6 +373,8 @@ class IndicatorExecutor:
         # 执行/告警都付冷启动成本。进程处理 _SANDBOX_MAX_TASKS 次后主动回收。
         self._proc: asyncio.subprocess.Process | None = None
         self._proc_lock: asyncio.Lock | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._stderr_tail = ""
         self._tasks_since_spawn = 0
 
     async def close(self) -> None:
@@ -574,9 +576,8 @@ class IndicatorExecutor:
                 raise
 
             if not line:
-                stderr = await self._drain_stderr(proc)
-                await self._discard_proc(kill=False)
-                raise IndicatorExecutionError(f"沙箱进程提前退出: {stderr}", error_type="runtime")
+                stderr = await self._discard_proc(kill=False)
+                raise IndicatorExecutionError(f"沙箱进程提前退出: {stderr.strip()[-500:]}", error_type="runtime")
 
             if len(line) > _MAX_OUTPUT_JSON_BYTES:
                 await self._discard_proc(kill=True)
@@ -628,6 +629,8 @@ class IndicatorExecutor:
         )
         # 先登记句柄，就绪等待失败时 _discard_proc 才能杀掉启动中的进程。
         self._proc = proc
+        self._stderr_tail = ""
+        self._stderr_task = asyncio.create_task(self._pump_stderr(proc))
         assert proc.stdin is not None
         # 首行只下发资源限额；runner 读首行后进入任务循环
         init = {"limits": {"cpu_seconds": _SANDBOX_CPU_SECONDS, "memory_mb": _SANDBOX_MEMORY_MB}}
@@ -640,9 +643,8 @@ class IndicatorExecutor:
             await self._discard_proc(kill=True)
             raise IndicatorExecutionError("指标沙箱启动超时", error_type="runtime") from None
         if not ready_line:
-            stderr = await self._drain_stderr(proc)
-            await self._discard_proc(kill=False)
-            raise IndicatorExecutionError(f"指标沙箱启动失败: {stderr}", error_type="runtime")
+            stderr = await self._discard_proc(kill=False)
+            raise IndicatorExecutionError(f"指标沙箱启动失败: {stderr.strip()[-500:]}", error_type="runtime")
         try:
             ready = json.loads(ready_line.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
@@ -656,31 +658,43 @@ class IndicatorExecutor:
         self._tasks_since_spawn = 0
         return proc
 
-    async def _discard_proc(self, *, kill: bool) -> None:
-        proc, self._proc = self._proc, None
-        self._tasks_since_spawn = 0
-        if proc is None:
+    async def _pump_stderr(self, proc: asyncio.subprocess.Process) -> None:
+        """持续消费 stderr，只保留末尾诊断文本，防止 print 填满管道。"""
+        if proc.stderr is None:
             return
-        if proc.returncode is None:
+        try:
+            while chunk := await proc.stderr.read(64 * 1024):
+                text = chunk.decode("utf-8", errors="ignore")
+                self._stderr_tail = (self._stderr_tail + text)[-4096:]
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # 进程退出/流关闭时读取结束；启动失败仍可使用已保留的尾部。
+            return
+
+    async def _discard_proc(self, *, kill: bool) -> str:
+        proc, self._proc = self._proc, None
+        stderr_task, self._stderr_task = self._stderr_task, None
+        self._tasks_since_spawn = 0
+        if proc is not None and proc.returncode is None:
             if kill:
                 proc.kill()
             else:
                 proc.terminate()
-        try:
-            await asyncio.wait_for(proc.wait(), timeout=2)
-        except TimeoutError:
-            proc.kill()
-            await proc.wait()
-
-    @staticmethod
-    async def _drain_stderr(proc: asyncio.subprocess.Process) -> str:
-        if proc.stderr is None:
-            return ""
-        try:
-            data = await asyncio.wait_for(proc.stderr.read(2000), timeout=1)
-            return data.decode(errors="ignore")[-500:]
-        except Exception:
-            return ""
+        if proc is not None:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=2)
+            except TimeoutError:
+                proc.kill()
+                await proc.wait()
+        if stderr_task is not None:
+            # 先等残留输出读完；取消兜底避免异常流让关闭操作无限等待。
+            try:
+                await asyncio.wait_for(stderr_task, timeout=1)
+            except TimeoutError:
+                stderr_task.cancel()
+                await asyncio.gather(stderr_task, return_exceptions=True)
+        return self._stderr_tail
 
     @staticmethod
     def _build_success_result(indicator_name: str, output: dict[str, Any]) -> dict[str, Any]:
