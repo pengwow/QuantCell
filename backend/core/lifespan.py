@@ -192,7 +192,12 @@ async def lifespan(app: FastAPI):
     # 启动时异步初始化数据库
     await asyncio.to_thread(init_database)
 
-    # 恢复扫描：上一进程残留的 running worker 线程已不存在，经状态机收口为 interrupted。
+    # 死驱动线程监护必须在生产 lifespan 显式启动；initialize() 仅保留给旧恢复路径。
+    from worker.strategy_manager import worker_system
+
+    worker_system.start_monitoring()
+
+    # 恢复扫描：只有能取得 Worker 所有权锁，才说明旧所有者已消失。
     # 在主 loop 直接 await（不走 to_thread 短暂 loop），让状态变更事件能正常派发到前端
     await _mark_interrupted_workers()
 
@@ -716,18 +721,34 @@ async def _mark_interrupted_workers():
 
         stale_ids = await asyncio.to_thread(_scan_stale_ids)
         marked = 0
+        skipped_live_owners = 0
         for worker_id in stale_ids:
-            # pid=None：旧进程的驱动线程已消亡，残留 pid 不再有效
-            if await worker_state_manager.transition(worker_id, "interrupted", pid=None):
-                marked += 1
-                # P2-01：worker 重启收口计数（本次启动补记上次会话中断数，语义见指标 help）
-                inc_worker_restart(worker_id)
-            else:
-                # 转换表拒绝（如该 worker 已被并发标为 stopped），尊重现值跳过
-                logger.info(f"Worker {worker_id} 恢复收口被状态机拒绝，保持现有状态")
+            # 函数内 import 避免 lifespan 模块加载期拉起完整 worker 依赖链。
+            from worker.worker_ownership import WorkerOwnership
+
+            ownership = WorkerOwnership(worker_id)
+            if not ownership.acquire():
+                skipped_live_owners += 1
+                logger.info(f"Worker {worker_id} 仍被其他后端进程持有，跳过 interrupted 收口")
+                continue
+            try:
+                # 持有所有权直到状态迁移完成，避免解锁后、标记前另一进程启动，
+                # 被这里迟到的 interrupted 覆盖。旧 pid 同时清空。
+                if await worker_state_manager.transition(worker_id, "interrupted", pid=None):
+                    marked += 1
+                    # P2-01：worker 重启收口计数（本次启动补记上次会话中断数）
+                    inc_worker_restart(worker_id)
+                else:
+                    # 转换表拒绝（如该 worker 已被并发标为 stopped），尊重现值跳过
+                    logger.info(f"Worker {worker_id} 恢复收口被状态机拒绝，保持现有状态")
+            finally:
+                ownership.release()
+        if skipped_live_owners:
+            logger.warning(f"跳过 {skipped_live_owners} 个仍由存活后端进程持有的 Worker 恢复收口")
         if stale_ids:
             logger.warning(
-                f"检测到 {len(stale_ids)} 个上次进程残留的 running worker，已收口 interrupted {marked} 个: {stale_ids}"
+                f"检测到 {len(stale_ids)} 个 running worker，已收口 interrupted {marked} 个，"
+                f"存活所有者跳过 {skipped_live_owners} 个: {stale_ids}"
             )
     except Exception:
         # 恢复扫描失败不阻断启动，状态修正等下次重启再补
