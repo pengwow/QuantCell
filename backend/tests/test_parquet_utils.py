@@ -416,5 +416,52 @@ class TestDataIntegrity:
         assert loaded_df["timestamp"].dtype == "int64"
 
 
+class TestConcurrentAppend:
+    """同一 parquet 并发 append 不得丢更新。"""
+
+    def test_concurrent_appends_keep_all_rows(self, tmp_path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from utils.parquet_utils import append_to_parquet, load_from_parquet
+
+        file_path = tmp_path / "concurrent.parquet"
+        base_ts = 1704067200000
+
+        def writer(worker: int):
+            # 每个 worker 写 20 个互不重复的时间戳
+            rows = [
+                {
+                    "timestamp": base_ts + (worker * 20 + i) * 60_000,
+                    "open": 1.0,
+                    "high": 1.0,
+                    "low": 1.0,
+                    "close": float(worker),
+                    "volume": 1.0,
+                }
+                for i in range(20)
+            ]
+            return append_to_parquet(pd.DataFrame(rows), file_path)
+
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            results = list(pool.map(writer, range(8)))
+
+        assert all(results), "所有并发写入都应成功"
+        loaded = load_from_parquet(file_path)
+        assert len(loaded) == 160, f"并发 append 丢行: {len(loaded)}/160"
+        assert loaded["timestamp"].nunique() == 160
+
+    def test_save_replaces_without_unlink_window(self, tmp_path, sample_kline_data):
+        """连续覆盖后文件始终可读，且不残留固定 .tmp 冲突。"""
+        from utils.parquet_utils import load_from_parquet, save_to_parquet
+
+        file_path = tmp_path / "atomic.parquet"
+        for i in range(5):
+            df = sample_kline_data.copy()
+            df["close"] = df["close"] + i
+            assert save_to_parquet(df, file_path) is True
+            assert not (tmp_path / "atomic.tmp").exists()
+        assert len(load_from_parquet(file_path)) == 3
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

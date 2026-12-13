@@ -16,7 +16,10 @@
 """
 
 import json
+import threading
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,8 +30,23 @@ from backtest import stop_control
 from backtest.progress_tracker import get_progress_tracker
 from backtest.result_analysis import ResultAnalyzer
 from instrument_ids import InstrumentId, to_raw_symbol
+from utils.atomic_io import atomic_write_json
 from utils.paths import get_persistent_dir
 from vocab import normalize_side
+
+# 同一 task 的「读 JSON → 改字段 → 写回」必须串行，否则停止/完成/摘要更新会互相覆盖。
+# 模块级共享，保证多个 BacktestService 实例也用同一把锁。
+_task_locks: dict[str, threading.RLock] = {}
+_task_locks_guard = threading.Lock()
+
+
+@contextmanager
+def _task_file_lock(task_file: Path) -> Iterator[None]:
+    key = str(task_file.resolve())
+    with _task_locks_guard:
+        lock = _task_locks.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 
 class BacktestService:
@@ -103,8 +121,8 @@ class BacktestService:
 
         # 保存任务信息
         task_file = self._get_task_file(task_id)
-        with open(task_file, "w", encoding="utf-8") as f:
-            json.dump(task_data, f, indent=2, ensure_ascii=False, default=str)
+        with _task_file_lock(task_file):
+            atomic_write_json(task_file, task_data)
 
         self.logger.info(f"创建回测任务: {task_id}")
 
@@ -1372,15 +1390,14 @@ class BacktestService:
             return json.load(f)
 
     def _update_task_status(self, task_id: Any, status: str):
-        """更新任务状态"""
-        task = self._load_task(task_id)
-        if task:
-            task["status"] = status
-            task["updated_at"] = datetime.now().isoformat()
-
-            task_file = self._get_task_file(task_id)
-            with open(task_file, "w", encoding="utf-8") as f:
-                json.dump(task, f, indent=2, ensure_ascii=False, default=str)
+        """更新任务状态（持锁读改写，避免与摘要/停止写入互相覆盖）。"""
+        task_file = self._get_task_file(task_id)
+        with _task_file_lock(task_file):
+            task = self._load_task(task_id)
+            if task:
+                task["status"] = status
+                task["updated_at"] = datetime.now().isoformat()
+                atomic_write_json(task_file, task)
 
     def _metrics_summary_from_result(self, result: dict) -> dict:
         """提取列表页摘要指标（total_return / max_drawdown）+ 完整指标字典 metrics。
@@ -1534,16 +1551,13 @@ class BacktestService:
         return self._metrics_summary_from_result(result)
 
     def _save_task_file(self, task_file: Path, task: dict) -> None:
-        with open(task_file, "w", encoding="utf-8") as f:
-            json.dump(task, f, indent=2, ensure_ascii=False, default=str)
+        with _task_file_lock(task_file):
+            atomic_write_json(task_file, task)
 
     def _save_result(self, task_id: Any, result: dict):
-        """保存回测结果"""
+        """保存回测结果（原子替换，避免进程中断留下截断 JSON）"""
         result_file = self._get_result_file(task_id)
-
-        with open(result_file, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False, default=str)
-
+        atomic_write_json(result_file, result)
         self.logger.info(f"保存回测结果: {result_file}")
 
     def complete_task(self, task_id: Any, result: dict) -> None:

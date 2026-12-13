@@ -9,6 +9,10 @@ Parquet 文件读写工具函数
 """
 
 import os
+import tempfile
+import threading
+from contextlib import contextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pandas as pd
@@ -16,10 +20,57 @@ import pandas as pd
 from utils.logger import LogType, get_logger
 from utils.timestamp_utils import normalize_timestamp_column
 
+try:  # POSIX 文件锁：跨进程串行化同一 parquet 的读改写
+    import fcntl
+except ImportError:  # pragma: no cover - Windows 退化为进程内锁
+    fcntl = None  # type: ignore[assignment]
+
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Iterator
 
 logger = get_logger(__name__, LogType.APPLICATION)
+
+# 同一进程内的按路径锁；fcntl 只跨进程，不解决同进程多线程/协程并发
+_path_locks: dict[str, threading.RLock] = {}
+_path_locks_guard = threading.Lock()
+# flock 对同进程的不同 fd 不可重入：append 持锁后再调 save 时必须跳过二次 flock
+_held_paths = threading.local()
+
+
+@contextmanager
+def _parquet_write_lock(file_path: Path) -> Iterator[None]:
+    """串行化同一 parquet 文件的「读旧→合并→覆盖」。
+
+    锁文件放在目标同目录（``<name>.parquet.lock``），跨进程用 flock，
+    同进程用按路径的 RLock（append 持锁后会再调 save，需可重入）。
+    """
+    key = str(file_path.resolve())
+    with _path_locks_guard:
+        thread_lock = _path_locks.setdefault(key, threading.RLock())
+
+    held = getattr(_held_paths, "set", None)
+    if held is None:
+        held = set()
+        _held_paths.set = held
+
+    with thread_lock:
+        if key in held:
+            # 同一线程的嵌套调用：外层已持有 flock，直接复用
+            yield
+            return
+
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = file_path.with_name(file_path.name + ".lock")
+        with open(lock_path, "a+") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            held.add(key)
+            try:
+                yield
+            finally:
+                held.discard(key)
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def save_to_parquet(df: pd.DataFrame, file_path: Path, compression: str = "snappy") -> bool:
@@ -45,23 +96,24 @@ def save_to_parquet(df: pd.DataFrame, file_path: Path, compression: str = "snapp
         # 确保目录存在
         file_path.parent.mkdir(parents=True, exist_ok=True)
 
-        # 写入临时文件，再原子性重命名（防止写入中断导致文件损坏）
-        temp_path = file_path.with_suffix(".tmp")
-        df.to_parquet(temp_path, engine="pyarrow", compression=compression, index=False)
-
-        # 原子性重命名
-        if file_path.exists():
-            file_path.unlink()
-        temp_path.rename(file_path)
+        with _parquet_write_lock(file_path):
+            # 唯一临时文件：并发写同一目标时不会互相覆盖 .tmp；
+            # os.replace 原子覆盖，读取方永远看到旧文件或新文件，不存在 unlink 空窗。
+            fd, temp_name = tempfile.mkstemp(prefix=f".{file_path.stem}.", suffix=".tmp", dir=file_path.parent)
+            os.close(fd)
+            temp_path = Path(temp_name)
+            try:
+                df.to_parquet(temp_path, engine="pyarrow", compression=compression, index=False)
+                os.replace(temp_path, file_path)
+            finally:
+                if temp_path.exists():
+                    temp_path.unlink(missing_ok=True)
 
         logger.info(f"成功保存 Parquet 文件: {file_path} ({len(df)} 行)")
         return True
 
     except Exception as e:
         logger.error(f"保存 Parquet 文件失败: {e}")
-        # 清理临时文件
-        if "temp_path" in locals() and temp_path.exists():
-            temp_path.unlink()
         return False
 
 
@@ -115,36 +167,50 @@ def append_to_parquet(df: pd.DataFrame, file_path: Path, compression: str = "sna
         df = normalize_timestamp_column(df, on_missing="warn")
 
         if file_path.exists():
-            # 读取现有数据
-            existing_df = load_from_parquet(file_path)
+            # 读旧→合并→覆盖必须与其他 append 串行，否则后写者会覆盖先写者的数据
+            with _parquet_write_lock(file_path):
+                return _append_locked(df, file_path, compression)
 
-            if not existing_df.empty:
-                # 历史数据也归一化时间列
-                existing_df = normalize_timestamp_column(existing_df, on_missing="warn")
-
-                # 新数据单位对齐到文件既有单位，防止单位混列
-                if "timestamp" in df.columns and "timestamp" in existing_df.columns:
-                    target_unit = _infer_timestamp_unit(existing_df["timestamp"])
-                    if target_unit:
-                        df = _align_timestamp_unit(df, target_unit)
-
-                # 合并数据
-                combined_df = pd.concat([existing_df, df], ignore_index=True)
-
-                # 按时间戳去重（保留最新的）——仅在 timestamp 列存在时进行
-                if "timestamp" in combined_df.columns:
-                    combined_df = combined_df.drop_duplicates(subset=["timestamp"], keep="last")
-                    combined_df = combined_df.sort_values("timestamp").reset_index(drop=True)
-
-                logger.info(f"追加数据: {len(df)} 行 (合并后共 {len(combined_df)} 行)")
-                return save_to_parquet(combined_df, file_path, compression)
-
-        # 文件不存在或为空，直接保存
-        return save_to_parquet(df, file_path, compression)
+        # 文件不存在或为空，直接保存（save 内部有锁；存在性判断在锁外，
+        # 但 _append_locked 会在锁内再次检查，避免并发首次创建时丢数据）
+        with _parquet_write_lock(file_path):
+            if file_path.exists():
+                return _append_locked(df, file_path, compression)
+            return save_to_parquet(df, file_path, compression)
 
     except Exception as e:
         logger.error(f"追加数据到 Parquet 失败: {e}")
         return False
+
+
+def _append_locked(df: pd.DataFrame, file_path: Path, compression: str) -> bool:
+    """调用方必须持有 ``_parquet_write_lock``。"""
+    existing_df = load_from_parquet(file_path)
+
+    if not existing_df.empty:
+        # 历史数据也归一化时间列
+        existing_df = normalize_timestamp_column(existing_df, on_missing="warn")
+
+        # 新数据单位对齐到文件既有单位，防止单位混列
+        if "timestamp" in df.columns and "timestamp" in existing_df.columns:
+            target_unit = _infer_timestamp_unit(existing_df["timestamp"])
+            if target_unit:
+                df = _align_timestamp_unit(df, target_unit)
+
+        # 合并数据
+        combined_df = pd.concat([existing_df, df], ignore_index=True)
+
+        # 按时间戳去重（保留最新的）——仅在 timestamp 列存在时进行
+        if "timestamp" in combined_df.columns:
+            combined_df = combined_df.drop_duplicates(subset=["timestamp"], keep="last")
+            combined_df = combined_df.sort_values("timestamp").reset_index(drop=True)
+
+        logger.info(f"追加数据: {len(df)} 行 (合并后共 {len(combined_df)} 行)")
+        return save_to_parquet(combined_df, file_path, compression)
+
+    # 文件存在但读出来为空（损坏/空文件）：不能直接拿新数据覆盖前不做任何说明，
+    # 但历史已不可读，保留原行为写入新数据；原子 replace 保证不会进一步写坏。
+    return save_to_parquet(df, file_path, compression)
 
 
 # 各精度单位相对秒的倍数（ns 值 = ts × ratio）
