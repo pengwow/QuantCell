@@ -58,7 +58,16 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
 
 
 def _default_reason(feature: Feature, asset_class: str) -> str:
+    # reason code 必须与资产类别匹配：不同资产类别的禁用原因不同，
+    # 不能把股票/加密的禁用一律标成期货文案（如 BJSE 未接入证券回测 profile
+    # 却显示"期货回测尚未接入"，与真实原因不符）。
     if feature == "backtest":
+        if asset_class == "stock":
+            return "stock_backtest_not_ready"
+        if asset_class == "crypto":
+            # crypto 回测当前全量 ready，走不到这里；兜底给 crypto 专属 code，
+            # 避免将来新增 crypto venue 时复现"错标成期货"的同类问题
+            return "crypto_backtest_not_ready"
         return "futures_backtest_not_ready"
     if feature == "worker":
         return "worker_asset_class_not_supported" if asset_class != "crypto" else "worker_venue_not_supported"
@@ -68,6 +77,12 @@ def _default_reason(feature: Feature, asset_class: str) -> str:
         return "ensemble_asset_class_not_ready"
     if feature == "alert":
         return "alert_asset_class_not_supported" if asset_class != "crypto" else "alert_market_not_ready"
+    # collection：FEATURES 的兜底分支，同样按资产类别区分
+    if asset_class == "stock":
+        return "stock_collection_not_ready"
+    if asset_class == "crypto":
+        # 同上：crypto 采集当前全量 ready，此分支仅作兜底
+        return "crypto_collection_not_ready"
     return "futures_collection_not_ready"
 
 
@@ -170,12 +185,16 @@ def _reason_message(
 ) -> str:
     labels = {
         "futures_backtest_not_ready": "期货回测尚未接入：缺期货 K 线与每日盯市，暂不能发起回测",
+        "stock_backtest_not_ready": "股票回测尚未接入：该证券交易所未接入回测 profile，暂不能发起回测",
+        "crypto_backtest_not_ready": "加密回测尚未接入：该交易所暂未放行回测",
         "worker_spot_execution_not_ready": "Worker 当前仅支持永续合约，现货/杠杆暂不可用",
         "worker_venue_not_supported": "Worker 当前仅支持 BINANCE 执行",
         "worker_asset_class_not_supported": "Worker 当前仅支持加密市场",
         "research_asset_class_not_ready": "研究工作台当前仅支持加密市场",
         "ensemble_asset_class_not_ready": "Ensemble 回测当前仅支持加密市场",
         "futures_collection_not_ready": "期货采集尚未接入：缺少期货数据适配器",
+        "stock_collection_not_ready": "股票采集尚未接入：该证券交易所未接入数据采集",
+        "crypto_collection_not_ready": "加密采集尚未接入：该交易所暂未放行采集",
     }
     base = labels.get(reason, f"市场组合不可用: {feature}/{asset_class}/{venue}/{instrument_class}")
     return f"{base}（{asset_class}/{venue}/{instrument_class}）"
