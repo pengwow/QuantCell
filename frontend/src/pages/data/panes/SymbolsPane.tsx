@@ -40,6 +40,7 @@ import {
   StarFilled,
   CheckCircleOutlined,
   ReloadOutlined,
+  SyncOutlined,
   BarChartOutlined,
   DatabaseOutlined,
   CloudDownloadOutlined,
@@ -182,6 +183,7 @@ export default function SymbolsPane({
 
 
   const [searchText, setSearchText] = useState(initial?.searchText || '');
+  const [syncing, setSyncing] = useState(false);
   const [quoteFilter, setQuoteFilter] = useState<string>(initial?.quoteFilter || 'all');
   // 本地数据筛选（demo 工具栏的 4 个 chips）：good=数据齐（本地有且 7 天内更新），
   // issue=未更新，nodata=暂无/未知（本地无历史数据或尚未检测出结果）
@@ -1227,13 +1229,32 @@ export default function SymbolsPane({
           });
         })()}
         actions={
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={onRefresh}
-            loading={symbolLoading}
-          >
-            {t('refresh')}
-          </Button>
+          <Space size="small">
+            <Button
+              icon={<SyncOutlined />}
+              onClick={() => {
+                setSyncing(true);
+                dataApi
+                  .syncInstruments('crypto')
+                  .then(() => {
+                    message.success(t('dm_sync_done'));
+                    return onRefresh();
+                  })
+                  .catch(() => message.error(t('dm_sync_failed')))
+                  .finally(() => setSyncing(false));
+              }}
+              loading={syncing}
+            >
+              {t('dm_sync_instruments')}
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={onRefresh}
+              loading={symbolLoading}
+            >
+              {t('refresh')}
+            </Button>
+          </Space>
         }
       />
 

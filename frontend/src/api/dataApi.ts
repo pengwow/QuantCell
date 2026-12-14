@@ -541,12 +541,12 @@ export const dataApi = {
   },
 
   /**
-   * 同步货币对列表
-   * @param exchange 交易所名称
-   * @returns 同步结果
+   * 同步标的目录（加密 / 股票 / 期货 统一入口）
+   * @param assetClass 资产类别：crypto / stock / futures
+   * @returns 同步结果（服务端同步完成后返回）
    */
-  syncSymbols: (exchange?: string) => {
-    return apiRequest.post('/data/crypto/sync-symbols', null, { params: { exchange } });
+  syncInstruments: (assetClass: 'crypto' | 'stock' | 'futures') => {
+    return apiRequest.post('/system/sync-symbols', null, { params: { asset_class: assetClass } });
   },
 
   /**

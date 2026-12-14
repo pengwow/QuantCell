@@ -223,7 +223,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     archiveColumnsKey: 'dm_archive_cols_futures',
     archivePath: 'futures/{venue}/klines/1d/{contract}.parquet',
     metaKey: 'dm_asset_futures_trading',
-    venues: ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'],
+    venues: ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE', 'GFEX'],
     markets: [
       { id: 'index', labelKey: 'dm_product_index' },
       { id: 'commodity', labelKey: 'dm_product_commodity' },
