@@ -14,6 +14,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from collector.db.models import StockInstrument
+from collector.services import us_sync
 from instrument_ids import InstrumentId
 from utils.logger import LogType, get_logger
 
@@ -100,7 +101,7 @@ def _safe_delisted_dates() -> dict[str, date]:
         return {}
 
 
-def sync_stock(db: Session) -> dict:
+def sync_stock_cn_a(db: Session) -> dict:
     """全 A 股 upsert + 退市维护；返回结构化结果（与 crypto 同 success/message 契约）。
 
     session 归调用方，异常时由调用方回滚。
@@ -156,3 +157,16 @@ def sync_stock(db: Session) -> dict:
         "updated": updated,
         "delisted": len(stale),
     }
+
+
+def sync_stock(db: Session, market: str = "cn_a") -> dict:
+    """股票目录同步按市场分派：cn_a（默认）/ us。
+
+    两个市场的源、venue 推导、退市口径完全不同，各自独立实现；这里只做分派，
+    不把两套逻辑揉进一个函数。新市场先加在这里，不要让调用方各自 if。
+    """
+    if market == "cn_a":
+        return sync_stock_cn_a(db)
+    if market == "us":
+        return us_sync.sync_us(db)
+    raise ValueError(f"未知股票市场: {market!r}（可选 cn_a / us）")

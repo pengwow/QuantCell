@@ -2,8 +2,8 @@
 标的目录同步服务模块
 
 提供标的目录同步的管理功能，包括：
-- 主动同步与定时同步协调（crypto / stock / futures 统一入口，per-asset 状态隔离）
-- 数据完整性检查（按资产类别查各自的标的表）
+- 主动同步与定时同步协调（crypto / stock:cn_a / stock:us / futures 统一入口，per-target 状态隔离）
+- 数据完整性检查（按资产类别查各自的标的表，stock 再按市场拆）
 - 错误重试和告警机制
 """
 
@@ -24,15 +24,37 @@ from collector.db.models import CryptoInstrument, FuturesInstrument, StockInstru
 from collector.services.data_service import sync_crypto_symbols
 from collector.services.futures_sync import sync_futures
 from collector.services.stock_sync import sync_stock
+from market.us.share import US_VENUES
 
 if TYPE_CHECKING:
     from apscheduler.schedulers.background import BackgroundScheduler
 
-#: 统一分发入口支持的资产类别（API / 调度 / 启动兜底共用同一取值集合）
+#: 统一分发入口支持的资产类别（API 参数取值集合）
 ASSET_CLASSES: tuple[str, ...] = ("crypto", "stock", "futures")
+
+#: stock 资产支持的市场（与 API 的 market 参数取值一致）
+STOCK_MARKETS: tuple[str, ...] = ("cn_a", "us")
+
+#: 同步目标键：asset_class[:market]。stock 按市场隔离状态（两个市场源/表/退市口径都不同），
+#: crypto / futures 没有 market 段
+SYNC_TARGETS: tuple[str, ...] = ("crypto", "stock:cn_a", "stock:us", "futures")
 
 #: asset_class → 标的物理表模型（check_symbols_exist 按类查表）
 _MODELS = {"crypto": CryptoInstrument, "stock": StockInstrument, "futures": FuturesInstrument}
+
+
+def resolve_target(asset_class: str, market: str | None = None) -> str:
+    """asset_class + market → 同步目标键；非 stock 传 market 直接拒绝（不给假参数）。"""
+    if asset_class not in ASSET_CLASSES:
+        raise ValueError(f"未知资产类别: {asset_class!r}（可选 {', '.join(ASSET_CLASSES)}）")
+    if asset_class != "stock":
+        if market:
+            raise ValueError(f"{asset_class} 不支持 market 参数: {market!r}")
+        return asset_class
+    resolved = market or "cn_a"  # 缺省沿用 A 股口径，与 /data/instruments 默认一致
+    if resolved not in STOCK_MARKETS:
+        raise ValueError(f"未知股票市场: {resolved!r}（可选 {', '.join(STOCK_MARKETS)}）")
+    return f"stock:{resolved}"
 
 
 class SyncStatus(Enum):
@@ -46,7 +68,7 @@ class SyncStatus(Enum):
 
 @dataclass
 class _AssetSyncState:
-    """单个资产类别的同步状态（per-asset 隔离）。"""
+    """单个同步目标的状态（per-target 隔离，如 stock:cn_a 与 stock:us 互不阻塞）。"""
 
     status: SyncStatus = SyncStatus.IDLE
     consecutive_failures: int = 0
@@ -54,15 +76,15 @@ class _AssetSyncState:
 
 
 class InstrumentSyncManager:
-    """标的目录同步管理器（crypto / stock / futures 统一入口）
+    """标的目录同步管理器（SYNC_TARGETS 统一入口）
 
-    状态按 asset_class 隔离：任一类同步中不阻塞其他类触发；
-    同类重复触发直接拒绝，避免并发写同一张表。
+    状态按目标键隔离：任一目标同步中不阻塞其他目标触发；
+    同一目标重复触发直接拒绝，避免并发写同一张表/同一个市场。
     """
 
     def __init__(self):
-        self._states: dict[str, _AssetSyncState] = {ac: _AssetSyncState() for ac in ASSET_CLASSES}
-        self._locks: dict[str, threading.Lock] = {ac: threading.Lock() for ac in ASSET_CLASSES}
+        self._states: dict[str, _AssetSyncState] = {target: _AssetSyncState() for target in SYNC_TARGETS}
+        self._locks: dict[str, threading.Lock] = {target: threading.Lock() for target in SYNC_TARGETS}
         self._max_retries = 3
         self._scheduler: BackgroundScheduler | None = None
         # 定时任务 pause/resume 引用计数：异类同步可能同时 pause，
@@ -76,34 +98,34 @@ class InstrumentSyncManager:
             "password": "",
         }
 
-    def _state(self, asset_class: str) -> _AssetSyncState:
-        state = self._states.get(asset_class)
+    def _state(self, target: str) -> _AssetSyncState:
+        state = self._states.get(target)
         if state is None:
-            raise ValueError(f"未知资产类别: {asset_class}，可选 {', '.join(ASSET_CLASSES)}")
+            raise ValueError(f"未知同步目标: {target}，可选 {', '.join(SYNC_TARGETS)}")
         return state
 
-    def status(self, asset_class: str) -> SyncStatus:
-        """获取某资产类别的同步状态"""
-        state = self._state(asset_class)  # 先校验取值，非法类别抛 ValueError 而非 KeyError
-        with self._locks[asset_class]:
+    def status(self, target: str) -> SyncStatus:
+        """获取某同步目标的同步状态"""
+        state = self._state(target)  # 先校验取值，非法目标抛 ValueError 而非 KeyError
+        with self._locks[target]:
             return state.status
 
-    def is_syncing(self, asset_class: str) -> bool:
-        """检查某资产类别是否正在同步"""
-        state = self._state(asset_class)
-        with self._locks[asset_class]:
+    def is_syncing(self, target: str) -> bool:
+        """检查某同步目标是否正在同步"""
+        state = self._state(target)
+        with self._locks[target]:
             return state.status == SyncStatus.RUNNING
 
-    def consecutive_failures(self, asset_class: str) -> int:
-        """获取某资产类别的连续失败次数"""
-        state = self._state(asset_class)
-        with self._locks[asset_class]:
+    def consecutive_failures(self, target: str) -> int:
+        """获取某同步目标的连续失败次数"""
+        state = self._state(target)
+        with self._locks[target]:
             return state.consecutive_failures
 
-    def last_sync_time(self, asset_class: str) -> datetime | None:
-        """获取某资产类别的最后同步时间"""
-        state = self._state(asset_class)
-        with self._locks[asset_class]:
+    def last_sync_time(self, target: str) -> datetime | None:
+        """获取某同步目标的最后同步时间"""
+        state = self._state(target)
+        with self._locks[target]:
             return state.last_sync_time
 
     def set_scheduler(self, scheduler: BackgroundScheduler):
@@ -179,38 +201,48 @@ class InstrumentSyncManager:
         logger.error(f"【系统告警】{message}")
         # TODO: 可以在这里添加更多告警方式，如邮件、Webhook等
 
-    def check_symbols_exist(self, asset_class: str = "crypto") -> bool:
-        """检查某资产类别的标的数据是否存在（默认 crypto 保持健康检查口径）。"""
-        self._state(asset_class)  # 先校验取值
+    def check_symbols_exist(self, target: str = "crypto") -> bool:
+        """检查某同步目标的标的数据是否存在（默认 crypto 保持健康检查口径）。
+
+        stock 按市场拆：stock:us 只数 XNYS/XNAS 行，stock:cn_a 数其余（沪/深/北）行。
+        """
+        self._state(target)  # 先校验取值
+        asset_class, _, market = target.partition(":")
         model = _MODELS[asset_class]
         try:
             init_database_config()
             db = SessionLocal()
             try:
-                count = db.query(model).filter(model.status == "active").count()
+                query = db.query(model).filter(model.status == "active")
+                if asset_class == "stock":
+                    if market == "us":
+                        query = query.filter(model.venue.in_(US_VENUES))
+                    else:
+                        query = query.filter(model.venue.notin_(US_VENUES))
+                count = query.count()
                 # debug 级：/sync-status 与 /health 会高频轮询，info 会刷屏
-                logger.debug(f"{asset_class} 当前有效标的数量: {count}")
+                logger.debug(f"{target} 当前有效标的数量: {count}")
                 return count > 0
             finally:
                 db.close()
         except Exception as e:
-            logger.error(f"检查 {asset_class} 标的数据存在性失败: {e}")
+            logger.error(f"检查 {target} 标的数据存在性失败: {e}")
             return False
 
-    def perform_sync(self, asset_class: str) -> dict[str, Any]:
-        """执行同步操作（带重试）；asset_class 为 ASSET_CLASSES 之一。"""
-        state = self._state(asset_class)  # 先校验取值，非法类别立即抛错
-        lock = self._locks[asset_class]
+    def perform_sync(self, target: str) -> dict[str, Any]:
+        """执行同步操作（带重试）；target 为 SYNC_TARGETS 之一。"""
+        state = self._state(target)  # 先校验取值，非法目标立即抛错
+        lock = self._locks[target]
         with lock:
             if state.status == SyncStatus.RUNNING:
-                logger.warning(f"{asset_class} 同步任务已在运行中，跳过本次请求")
-                return {"success": False, "message": f"{asset_class} 同步任务已在运行中"}
+                logger.warning(f"{target} 同步任务已在运行中，跳过本次请求")
+                return {"success": False, "message": f"{target} 同步任务已在运行中"}
             state.status = SyncStatus.RUNNING
 
         # 暂停即将执行的定时同步任务（避免与手动同步打架）
         paused = self._pause_scheduled_sync()
         try:
-            result = self._do_sync_with_retry(asset_class)
+            result = self._do_sync_with_retry(target)
             with lock:
                 if result.get("success"):
                     state.status = SyncStatus.SUCCESS
@@ -221,7 +253,7 @@ class InstrumentSyncManager:
                     state.consecutive_failures += 1
                     if state.consecutive_failures >= 3:
                         self._send_alert(
-                            f"{asset_class} 标的同步连续失败 {state.consecutive_failures} 次，"
+                            f"{target} 标的同步连续失败 {state.consecutive_failures} 次，"
                             f"最后错误: {result.get('message', '未知错误')}"
                         )
             return result
@@ -235,8 +267,9 @@ class InstrumentSyncManager:
                     # 升级路径：把返回值校验前移到 perform_sync
                     state.status = SyncStatus.IDLE
 
-    def _sync_once(self, asset_class: str) -> dict[str, Any]:
-        """统一分发：三类标的各自的同步实现。"""
+    def _sync_once(self, target: str) -> dict[str, Any]:
+        """统一分发：各目标各自的同步实现。"""
+        asset_class, _, market = target.partition(":")
         if asset_class == "crypto":
             return sync_crypto_symbols(
                 exchange="binance",
@@ -248,14 +281,14 @@ class InstrumentSyncManager:
         # stock / futures 的同步实现接收 DB session，由调用方持有
         with SessionLocal() as db:
             if asset_class == "stock":
-                return sync_stock(db)
+                return sync_stock(db, market or "cn_a")
             return sync_futures(db)
 
-    def _do_sync_with_retry(self, asset_class: str) -> dict[str, Any]:
+    def _do_sync_with_retry(self, target: str) -> dict[str, Any]:
         """执行同步（带重试）
 
         Args:
-            asset_class: 资产类别
+            target: 同步目标键
 
         Returns:
             Dict[str, Any]: 同步结果
@@ -264,17 +297,17 @@ class InstrumentSyncManager:
 
         for attempt in range(1, self._max_retries + 1):
             try:
-                logger.info(f"开始第 {attempt}/{self._max_retries} 次同步尝试({asset_class})")
+                logger.info(f"开始第 {attempt}/{self._max_retries} 次同步尝试({target})")
                 logger.info(f"当前代理配置: enabled={self._proxy_config['enabled']}, url={self._proxy_config['url']}")
 
-                result = self._sync_once(asset_class)
+                result = self._sync_once(target)
 
                 if result.get("success"):
-                    logger.info(f"同步成功({asset_class}): {result.get('message')}")
+                    logger.info(f"同步成功({target}): {result.get('message')}")
                     return result
                 else:
                     last_error = result.get("message", "未知错误")
-                    logger.warning(f"第 {attempt} 次同步失败({asset_class}): {last_error}")
+                    logger.warning(f"第 {attempt} 次同步失败({target}): {last_error}")
 
                     if attempt < self._max_retries:
                         wait_time = attempt * 2  # 线性退避（2s、4s…）
@@ -283,7 +316,7 @@ class InstrumentSyncManager:
 
             except Exception as e:
                 last_error = str(e)
-                logger.error(f"第 {attempt} 次同步异常({asset_class}): {e}")
+                logger.error(f"第 {attempt} 次同步异常({target}): {e}")
 
                 if attempt < self._max_retries:
                     wait_time = attempt * 2
@@ -295,16 +328,9 @@ class InstrumentSyncManager:
         logger.error(error_msg)
         return {"success": False, "message": error_msg}
 
-    async def async_perform_sync(self, asset_class: str) -> dict[str, Any]:
-        """异步执行同步操作
-
-        Args:
-            asset_class: 资产类别（ASSET_CLASSES 之一）
-
-        Returns:
-            Dict[str, Any]: 同步结果
-        """
-        return await asyncio.to_thread(self.perform_sync, asset_class)
+    async def async_perform_sync(self, target: str) -> dict[str, Any]:
+        """异步执行同步操作（target 为 SYNC_TARGETS 之一）。"""
+        return await asyncio.to_thread(self.perform_sync, target)
 
 
 # 全局同步管理器实例
@@ -312,19 +338,19 @@ instrument_sync_manager = InstrumentSyncManager()
 
 
 async def sync_missing_asset_classes() -> list[str]:
-    """启动兜底：逐类检查标的目录，缺失的类触发同步；返回被同步的类别。"""
+    """启动兜底：逐个同步目标检查标的目录，缺失的才触发；返回被同步的目标键。"""
     synced: list[str] = []
-    for asset_class in ASSET_CLASSES:
-        if instrument_sync_manager.check_symbols_exist(asset_class):
-            logger.info(f"{asset_class} 标的目录数据已存在，跳过启动同步")
+    for target in SYNC_TARGETS:
+        if instrument_sync_manager.check_symbols_exist(target):
+            logger.info(f"{target} 标的目录数据已存在，跳过启动同步")
             continue
-        logger.warning(f"{asset_class} 标的目录缺失，触发启动同步...")
-        result = await instrument_sync_manager.async_perform_sync(asset_class=asset_class)
+        logger.warning(f"{target} 标的目录缺失，触发启动同步...")
+        result = await instrument_sync_manager.async_perform_sync(target)
         if result.get("success"):
-            synced.append(asset_class)
-            logger.info(f"{asset_class} 启动同步成功: {result.get('message')}")
+            synced.append(target)
+            logger.info(f"{target} 启动同步成功: {result.get('message')}")
         else:
-            logger.error(f"{asset_class} 启动同步失败: {result.get('message')}")
+            logger.error(f"{target} 启动同步失败: {result.get('message')}")
     return synced
 
 

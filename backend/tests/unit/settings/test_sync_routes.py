@@ -1,8 +1,9 @@
-"""同步入口路由单测：统一分发 / 失败映射 / per-asset 状态输出。"""
+"""同步入口路由单测：统一分发 / 失败映射 / per-target 状态输出。"""
 
 from __future__ import annotations
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
@@ -33,18 +34,38 @@ def manager(monkeypatch):
 async def test_trigger_sync_symbols_dispatches_asset_class(monkeypatch, manager):
     seen: dict[str, str] = {}
 
-    async def _fake(asset_class: str):
-        seen["asset_class"] = asset_class
+    async def _fake(target: str):
+        seen["target"] = target
         return {"success": True, "message": "ok", "count": 3}
 
     monkeypatch.setattr(manager, "async_perform_sync", _fake)
     resp = await routes.trigger_sync_symbols(asset_class="futures")
-    assert seen["asset_class"] == "futures"
+    assert seen["target"] == "futures"
     assert resp["code"] == 0 and resp["data"]["count"] == 3
 
 
+async def test_trigger_sync_symbols_passes_stock_market(monkeypatch, manager):
+    """market 参数必须转成 stock:us 目标键，不能落成默认 cn_a。"""
+    seen: dict[str, str] = {}
+
+    async def _fake(target: str):
+        seen["target"] = target
+        return {"success": True, "message": "ok"}
+
+    monkeypatch.setattr(manager, "async_perform_sync", _fake)
+    await routes.trigger_sync_symbols(asset_class="stock", market="us")
+    assert seen["target"] == "stock:us"
+
+
+async def test_trigger_sync_symbols_rejects_market_for_futures(manager):
+    """非 stock 传 market 属于参数错误（422），不给假参数。"""
+    with pytest.raises(HTTPException) as exc:
+        await routes.trigger_sync_symbols(asset_class="futures", market="us")
+    assert exc.value.status_code == 422
+
+
 async def test_trigger_sync_symbols_failure_maps_to_500(monkeypatch, manager):
-    async def _fake(asset_class: str):
+    async def _fake(target: str):
         return {"success": False, "message": "数据源异常，已重试 3 次"}
 
     monkeypatch.setattr(manager, "async_perform_sync", _fake)
@@ -53,19 +74,20 @@ async def test_trigger_sync_symbols_failure_maps_to_500(monkeypatch, manager):
     assert "数据源异常" in resp["message"]
 
 
-async def test_sync_status_returns_per_asset(manager):
+async def test_sync_status_returns_per_target(manager):
     # manager 无公开 setter，直接置私有状态模拟"同步中"
-    manager._states["stock"].status = SyncStatus.RUNNING
+    manager._states["stock:us"].status = SyncStatus.RUNNING
     # get_sync_status 是同步 def（走线程池避免阻塞事件循环），直接调用取返回值
     resp = routes.get_sync_status()
     data = resp["data"]
-    assert set(data) == {"crypto", "stock", "futures"}
-    assert data["stock"]["status"] == "running"
+    assert set(data) == {"crypto", "stock:cn_a", "stock:us", "futures"}
+    assert data["stock:us"]["status"] == "running"
+    assert data["stock:cn_a"]["status"] == "idle"  # 两个股票市场状态互不串
     assert data["crypto"]["status"] == "idle"
     assert data["crypto"]["has_symbols_data"] is False
 
 
-async def test_health_check_reports_per_asset_sync_status(manager):
+async def test_health_check_reports_per_target_sync_status(manager):
     # health_check 是同步 def（走线程池避免阻塞事件循环），直接调用取返回值
     resp = routes.health_check()
-    assert set(resp["data"]["sync_status"]) == {"crypto", "stock", "futures"}
+    assert set(resp["data"]["sync_status"]) == {"crypto", "stock:cn_a", "stock:us", "futures"}

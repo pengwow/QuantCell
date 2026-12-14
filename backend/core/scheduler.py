@@ -11,7 +11,7 @@ from typing import Any
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
-from services.instrument_sync import ASSET_CLASSES, instrument_sync_manager
+from services.instrument_sync import SYNC_TARGETS, instrument_sync_manager
 from services.retrain_policy import AUTO_RETRAIN_ENV, env_flag
 from utils.logger import LogType, get_logger
 
@@ -110,22 +110,22 @@ def run_agent_dream_job() -> bool:
 
 
 def run_instrument_sync_job() -> dict[str, Any]:
-    """定时标的同步 job 体：crypto → stock → futures 串行执行（天然错峰）。
+    """定时标的同步 job 体：按 SYNC_TARGETS 逐个串行执行（天然错峰）。
 
-    单类失败只记日志不中断其他类；job 级不抛异常，避免 APScheduler 按失败
+    单目标失败只记日志不中断其他目标；job 级不抛异常，避免 APScheduler 按失败
     策略处理后续触发。
     """
     summary: dict[str, bool] = {}
-    for asset_class in ASSET_CLASSES:
-        if instrument_sync_manager.is_syncing(asset_class):
-            logger.info(f"{asset_class} 主动同步正在进行中，跳过本次定时同步")
+    for target in SYNC_TARGETS:
+        if instrument_sync_manager.is_syncing(target):
+            logger.info(f"{target} 主动同步正在进行中，跳过本次定时同步")
             continue
-        result = instrument_sync_manager.perform_sync(asset_class=asset_class)
-        summary[asset_class] = bool(result.get("success"))
+        result = instrument_sync_manager.perform_sync(target)
+        summary[target] = bool(result.get("success"))
         if result.get("success"):
-            logger.info(f"定时同步成功({asset_class}): {result.get('message')}")
+            logger.info(f"定时同步成功({target}): {result.get('message')}")
         else:
-            logger.error(f"定时同步失败({asset_class}): {result.get('message')}")
+            logger.error(f"定时同步失败({target}): {result.get('message')}")
     return summary
 
 

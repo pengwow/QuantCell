@@ -294,7 +294,7 @@ async def lifespan(app: FastAPI):
 
     # 延迟执行标的目录同步，避免阻塞启动流程
     async def delayed_instrument_sync():
-        """延迟同步标的目录：逐类检查，缺失的类别才触发（crypto/stock/futures）"""
+        """延迟同步标的目录：按目标键（crypto / stock:cn_a / stock:us / futures）逐个检查，缺失的才触发"""
         try:
             # 延迟30秒，等待系统完全启动
             await asyncio.sleep(30)
@@ -303,7 +303,7 @@ async def lifespan(app: FastAPI):
             if synced:
                 logger.info(f"标的目录缺失同步完成: {', '.join(synced)}")
             else:
-                logger.info("三类标的目录数据均存在，无需同步")
+                logger.info("所有同步目标的标的目录数据均存在，无需同步")
         except Exception as e:
             logger.error(f"延迟标的目录同步时发生错误: {e}")
 

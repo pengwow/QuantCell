@@ -811,32 +811,32 @@ def get_system_info():
 
 @system_router.get("/sync-status", response_model=ApiResponse)
 def get_sync_status():
-    """获取标的目录同步状态（crypto / stock / futures 逐类返回）
+    """获取标的目录同步状态（crypto / stock:cn_a / stock:us / futures 逐目标返回）
 
     同步查库（check_symbols_exist 是 COUNT 查询），用 def 让 FastAPI 放入线程池执行，
     避免阻塞事件循环。
 
     Returns:
-        ApiResponse: data 为三个 key（crypto / stock / futures），各含字段：
+        ApiResponse: data 以同步目标键平铺（crypto / stock:cn_a / stock:us / futures），各含字段：
             - status: 枚举字符串 idle / running / failed / success
             - is_syncing: 是否同步中（由同一次 status 快照派生，保证与 status 一致）
             - consecutive_failures: 连续失败次数
             - last_sync_time: 最近同步时间（ISO 字符串）或 null
-            - has_symbols_data: 该类别标的有效数据是否存在
+            - has_symbols_data: 该目标标的有效数据是否存在
     """
     data = {}
     manager = instrument_sync.instrument_sync_manager
-    for asset_class in instrument_sync.ASSET_CLASSES:
-        # 每类只取一次状态快照：status / is_syncing / last_sync_time 同源，
+    for target in instrument_sync.SYNC_TARGETS:
+        # 每个目标只取一次状态快照：status / is_syncing / last_sync_time 同源，
         # 避免多次加锁分别读取导致互相矛盾（如 status=running 但 is_syncing=False）
-        st = manager.status(asset_class)
-        last = manager.last_sync_time(asset_class)
-        data[asset_class] = {
+        st = manager.status(target)
+        last = manager.last_sync_time(target)
+        data[target] = {
             "status": st.value,
             "is_syncing": st is instrument_sync.SyncStatus.RUNNING,  # 与 status 同源派生，天然一致
-            "consecutive_failures": manager.consecutive_failures(asset_class),
+            "consecutive_failures": manager.consecutive_failures(target),
             "last_sync_time": last.isoformat() if last else None,
-            "has_symbols_data": manager.check_symbols_exist(asset_class),
+            "has_symbols_data": manager.check_symbols_exist(target),
         }
     return {
         "code": 0,
@@ -846,18 +846,27 @@ def get_sync_status():
 
 
 @system_router.post("/sync-symbols", response_model=ApiResponse)
-async def trigger_sync_symbols(asset_class: Literal["crypto", "stock", "futures"] = "crypto"):
+async def trigger_sync_symbols(
+    asset_class: Literal["crypto", "stock", "futures"] = "crypto",
+    market: Literal["cn_a", "us"] | None = None,
+):
     """手动触发标的目录同步（crypto / stock / futures 统一入口）
 
-    服务端串行执行完才返回；同一类别已在同步中会直接拒绝。
+    服务端串行执行完才返回；同一目标已在同步中会直接拒绝。
 
     Args:
         asset_class: 资产类别，非法值由 FastAPI 返回 422
+        market: 股票市场（cn_a / us），仅 asset_class=stock 可传；缺省 cn_a
 
     Returns:
         ApiResponse: 同步结果（success / message / count 等）
     """
-    result = await instrument_sync.instrument_sync_manager.async_perform_sync(asset_class=asset_class)
+    try:
+        target = instrument_sync.resolve_target(asset_class, market)
+    except ValueError as exc:
+        # market 与资产类别不匹配（如 futures+us）属于参数错误，统一 422
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    result = await instrument_sync.instrument_sync_manager.async_perform_sync(target)
     if result.get("success"):
         return {"code": 0, "message": result.get("message", "同步完成"), "data": result}
     return {"code": 500, "message": result.get("message", "同步失败"), "data": result}
@@ -871,7 +880,7 @@ def health_check():
     避免阻塞事件循环。
 
     Returns:
-        ApiResponse: 健康状态（sync_status 为三类资产各自的同步状态）
+        ApiResponse: 健康状态（sync_status 为各同步目标的状态）
     """
     return {
         "code": 0,
@@ -879,7 +888,8 @@ def health_check():
         "data": {
             "status": "healthy",
             "sync_status": {
-                ac: instrument_sync.instrument_sync_manager.status(ac).value for ac in instrument_sync.ASSET_CLASSES
+                target: instrument_sync.instrument_sync_manager.status(target).value
+                for target in instrument_sync.SYNC_TARGETS
             },
             # 健康检查口径保持 crypto 单类（历史语义：核心交易链路只依赖 crypto 目录）
             "has_symbols_data": instrument_sync.instrument_sync_manager.check_symbols_exist(),
