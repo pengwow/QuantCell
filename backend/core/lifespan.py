@@ -33,8 +33,8 @@ from plugins.event_bus import event_bus
 from realtime.engine import RealtimeEngine
 from realtime.routes import setup_routes
 from realtime.ws_push import make_aggtrade_push_consumer, make_depth_push_consumer
+from services.instrument_sync import instrument_sync_manager, sync_missing_asset_classes
 from services.model_registry import seed_demo_models
-from services.symbol_sync import symbol_sync_manager
 from settings.schema import backfill_descriptions
 from utils.config_manager import get_flag, load_system_configs
 from utils.secret_key_manager import initialize_secret_key
@@ -270,7 +270,7 @@ async def lifespan(app: FastAPI):
     proxy_enabled_bool = str(proxy_enabled).strip().lower() in ["1", "true", "yes"]
 
     # 配置同步管理器的代理设置
-    symbol_sync_manager.set_proxy_config(
+    instrument_sync_manager.set_proxy_config(
         enabled=proxy_enabled_bool,
         url=proxy_url if proxy_url is not None else "",
         username=proxy_username if proxy_username is not None else "",
@@ -287,35 +287,30 @@ async def lifespan(app: FastAPI):
     )
 
     # 将调度器设置到同步管理器
-    symbol_sync_manager.set_scheduler(traditional_scheduler)
+    instrument_sync_manager.set_scheduler(traditional_scheduler)
 
     # 将同步管理器保存到应用状态
-    app.state.symbol_sync_manager = symbol_sync_manager
+    app.state.instrument_sync_manager = instrument_sync_manager
 
-    # 延迟执行货币对数据同步，避免阻塞启动流程
-    async def delayed_symbol_sync():
-        """延迟同步货币对数据，确保系统配置已完全加载"""
+    # 延迟执行标的目录同步，避免阻塞启动流程
+    async def delayed_instrument_sync():
+        """延迟同步标的目录：逐类检查，缺失的类别才触发（crypto/stock/futures）"""
         try:
             # 延迟30秒，等待系统完全启动
             await asyncio.sleep(30)
-            logger.info("开始延迟同步货币对数据...")
-
-            if not symbol_sync_manager.check_symbols_exist():
-                logger.warning("未检测到有效的货币对数据，触发主动同步...")
-                sync_result = await symbol_sync_manager.async_perform_sync(exchange="binance")
-                if sync_result.get("success"):
-                    logger.info(f"货币对数据同步成功: {sync_result.get('message')}")
-                else:
-                    logger.error(f"货币对数据同步失败: {sync_result.get('message')}")
+            logger.info("开始延迟标的目录同步检查...")
+            synced = await sync_missing_asset_classes()
+            if synced:
+                logger.info(f"标的目录缺失同步完成: {', '.join(synced)}")
             else:
-                logger.info("货币对数据检查通过，无需同步")
+                logger.info("三类标的目录数据均存在，无需同步")
         except Exception as e:
-            logger.error(f"延迟同步货币对数据时发生错误: {e}")
+            logger.error(f"延迟标的目录同步时发生错误: {e}")
 
     # 启动后台任务执行同步，不阻塞主流程
-    symbol_sync_task = asyncio.create_task(delayed_symbol_sync())
-    app.state.symbol_sync_task = symbol_sync_task
-    logger.info("货币对数据同步将在30秒后异步执行")
+    instrument_sync_task = asyncio.create_task(delayed_instrument_sync())
+    app.state.instrument_sync_task = instrument_sync_task
+    logger.info("标的目录同步检查将在30秒后异步执行")
 
     # 异步启动新的定时任务管理器
     await asyncio.to_thread(scheduled_task_manager.start)
@@ -568,8 +563,8 @@ async def lifespan(app: FastAPI):
 
     # 步骤 6: 取消后台任务
     try:
-        if hasattr(app.state, "symbol_sync_task") and not app.state.symbol_sync_task.done():
-            app.state.symbol_sync_task.cancel()
+        if hasattr(app.state, "instrument_sync_task") and not app.state.instrument_sync_task.done():
+            app.state.instrument_sync_task.cancel()
             logger.info("已取消货币对同步任务")
     except Exception as e:
         logger.error(f"取消货币对同步任务失败: {e}")

@@ -52,7 +52,7 @@ Binance / OKX / 股票 / 期货数据源
 | `indicator_alert_rules` | 新增 `instrument_id`，`symbol`/`market_type`/`crypto_type` 降级为派生字段 | 提醒评估要按 venue 取行情（OKX 与永续此前会拉到 Binance 现货价）；旧行留 NULL 不猜 venue，仍按 Binance 现货口径评估并在 UI 标「待迁移」，删旧建新即完成迁移 |
 | `task_details.symbol`、采集任务进度、数据池原始资产 | 保留 `symbol` | 描述“某交易所某原始代码”的下载/池成分，不是策略身份 |
 | `leverage_brackets.symbol` | 当前保留 raw；跨所使用时新增 venue/instrument_id | 当前唯一键和查询来自交易所规则缓存；只改列名会丢失 venue 语义 |
-| `services/symbol_sync.py`、CCXT/axon exchange adapter | 保留/显式 `raw_symbol` | 与交易所接口同步的是原生市场代码 |
+| `services/instrument_sync.py`、CCXT/axon exchange adapter | 保留/显式 `raw_symbol` | 与交易所接口同步的是原生市场代码 |
 | 数据文件路径、下载文件名 | 保留 raw 命名 | 文件是原始采集产物；规范 ID 含 `.`，直接做文件名会引入新的路径/兼容性问题。通过元数据或加载映射关联 |
 
 ## 4. axon_quant 修改矩阵

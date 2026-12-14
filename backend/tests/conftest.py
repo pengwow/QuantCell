@@ -48,7 +48,16 @@ if _real_db.exists():
     _src.backup(_dst)  # SQLite backup API：一致性快照，不受运行中服务并发写影响
     _src.close()
     _dst.close()
-os.environ.setdefault("DB_FILE", _TEST_DB_FILE)
+# xdist worker 会继承主进程已 setdefault 的 DB_FILE，setdefault 不再生效，导致全部
+# worker 共享主进程同一副本库；而 xdist 默认按测试项级分发，同一文件内有
+# delete→set 顺序依赖的测试（如 test_config_schema）被拆到不同 worker 并发执行时
+# 会对同一行读写竞态，产生随机失败。worker 改用本进程刚复制的独立副本消除竞态。
+# 注意：xdist 分支是**有意**无条件覆盖外部 DB_FILE——worker 必须用本进程副本才有效，
+# 尊重外部值会重新引入共享竞态；非 xdist 路径仍用 setdefault 尊重外部显式配置。
+if "PYTEST_XDIST_WORKER" in os.environ:
+    os.environ["DB_FILE"] = _TEST_DB_FILE
+else:
+    os.environ.setdefault("DB_FILE", _TEST_DB_FILE)
 
 
 @pytest.fixture(autouse=True)

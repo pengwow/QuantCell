@@ -83,26 +83,3 @@ async def get_market_data(request: MarketDataRequest):
         return ApiResponse(code=0, message="获取市场数据成功", data=result)
     except Exception as e:
         return ApiResponse(code=500, message=f"获取市场数据失败: {e!s}", data=None)
-
-
-@router.post("/sync-symbols", response_model=ApiResponse)
-async def sync_symbols(exchange: str = "binance"):
-    """手动同步货币对列表
-
-    从交易所获取所有货币对并保存到数据库
-
-    Args:
-        exchange: 交易所名称，默认binance
-
-    Returns:
-        ApiResponse: 同步结果
-    """
-    try:
-        symbols = await market_data_service.sync_symbols(exchange)
-        return ApiResponse(
-            code=0,
-            message=f"成功同步{len(symbols)}个货币对",
-            data={"count": len(symbols)},
-        )
-    except Exception as e:
-        return ApiResponse(code=500, message=f"同步货币对失败: {e!s}", data=None)

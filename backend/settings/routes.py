@@ -23,7 +23,7 @@
 """
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import bcrypt
 from fastapi import APIRouter, Body, Depends, HTTPException, Path, Request
@@ -807,50 +807,51 @@ def get_system_info():
 
 @system_router.get("/sync-status", response_model=ApiResponse)
 async def get_sync_status():
-    """获取货币对同步状态
+    """获取标的目录同步状态（crypto / stock / futures 逐类返回）
 
     Returns:
-        ApiResponse: 同步状态信息
+        ApiResponse: 每个资产类别的同步状态（status / is_syncing / 失败计数 / 最近同步时间 / 数据是否存在）
     """
-    from services.symbol_sync import symbol_sync_manager
+    from services.instrument_sync import ASSET_CLASSES, instrument_sync_manager
 
     return {
         "code": 0,
         "message": "获取同步状态成功",
         "data": {
-            "status": symbol_sync_manager.status.value,
-            "is_syncing": symbol_sync_manager.is_syncing,
-            "consecutive_failures": symbol_sync_manager.consecutive_failures,
-            "last_sync_time": symbol_sync_manager.last_sync_time.isoformat()
-            if symbol_sync_manager.last_sync_time
-            else None,
-            "has_symbols_data": symbol_sync_manager.check_symbols_exist(),
+            asset_class: {
+                "status": instrument_sync_manager.status(asset_class).value,
+                "is_syncing": instrument_sync_manager.is_syncing(asset_class),
+                "consecutive_failures": instrument_sync_manager.consecutive_failures(asset_class),
+                "last_sync_time": (
+                    instrument_sync_manager.last_sync_time(asset_class).isoformat()
+                    if instrument_sync_manager.last_sync_time(asset_class)
+                    else None
+                ),
+                "has_symbols_data": instrument_sync_manager.check_symbols_exist(asset_class),
+            }
+            for asset_class in ASSET_CLASSES
         },
     }
 
 
 @system_router.post("/sync-symbols", response_model=ApiResponse)
-async def trigger_sync_symbols(exchange: str = "binance"):
-    """手动触发货币对同步
+async def trigger_sync_symbols(asset_class: Literal["crypto", "stock", "futures"] = "crypto"):
+    """手动触发标的目录同步（crypto / stock / futures 统一入口）
+
+    服务端串行执行完才返回；同一类别已在同步中会直接拒绝。
 
     Args:
-        exchange: 交易所名称，默认为binance
+        asset_class: 资产类别，非法值由 FastAPI 返回 422
 
     Returns:
-        ApiResponse: 同步结果
+        ApiResponse: 同步结果（success / message / count 等）
     """
-    from services.symbol_sync import symbol_sync_manager
+    from services.instrument_sync import instrument_sync_manager
 
-    result = await symbol_sync_manager.async_perform_sync(exchange=exchange)
-
+    result = await instrument_sync_manager.async_perform_sync(asset_class=asset_class)
     if result.get("success"):
-        return {"code": 0, "message": "同步任务已启动", "data": result}
-    else:
-        return {
-            "code": 500,
-            "message": result.get("message", "同步失败"),
-            "data": result,
-        }
+        return {"code": 0, "message": result.get("message", "同步完成"), "data": result}
+    return {"code": 500, "message": result.get("message", "同步失败"), "data": result}
 
 
 @system_router.get("/health", response_model=ApiResponse)
@@ -858,17 +859,18 @@ async def health_check():
     """系统健康检查
 
     Returns:
-        ApiResponse: 健康状态
+        ApiResponse: 健康状态（sync_status 为三类资产各自的同步状态）
     """
-    from services.symbol_sync import symbol_sync_manager
+    from services.instrument_sync import ASSET_CLASSES, instrument_sync_manager
 
     return {
         "code": 0,
         "message": "系统运行正常",
         "data": {
             "status": "healthy",
-            "sync_status": symbol_sync_manager.status.value,
-            "has_symbols_data": symbol_sync_manager.check_symbols_exist(),
+            "sync_status": {ac: instrument_sync_manager.status(ac).value for ac in ASSET_CLASSES},
+            # 健康检查口径保持 crypto 单类（历史语义：核心交易链路只依赖 crypto 目录）
+            "has_symbols_data": instrument_sync_manager.check_symbols_exist(),
         },
     }
 
