@@ -54,8 +54,10 @@ async def test_trigger_sync_symbols_failure_maps_to_500(monkeypatch, manager):
 
 
 async def test_sync_status_returns_per_asset(manager):
+    # manager 无公开 setter，直接置私有状态模拟"同步中"
     manager._states["stock"].status = SyncStatus.RUNNING
-    resp = await routes.get_sync_status()
+    # get_sync_status 是同步 def（走线程池避免阻塞事件循环），直接调用取返回值
+    resp = routes.get_sync_status()
     data = resp["data"]
     assert set(data) == {"crypto", "stock", "futures"}
     assert data["stock"]["status"] == "running"
@@ -64,5 +66,6 @@ async def test_sync_status_returns_per_asset(manager):
 
 
 async def test_health_check_reports_per_asset_sync_status(manager):
-    resp = await routes.health_check()
+    # health_check 是同步 def（走线程池避免阻塞事件循环），直接调用取返回值
+    resp = routes.health_check()
     assert set(resp["data"]["sync_status"]) == {"crypto", "stock", "futures"}

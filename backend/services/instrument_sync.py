@@ -188,7 +188,8 @@ class InstrumentSyncManager:
             db = SessionLocal()
             try:
                 count = db.query(model).filter(model.status == "active").count()
-                logger.info(f"{asset_class} 当前有效标的数量: {count}")
+                # debug 级：/sync-status 与 /health 会高频轮询，info 会刷屏
+                logger.debug(f"{asset_class} 当前有效标的数量: {count}")
                 return count > 0
             finally:
                 db.close()

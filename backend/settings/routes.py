@@ -74,6 +74,10 @@ from collector.db.models import UserBusiness
 
 # 导入统一的ApiResponse模型
 from common.schemas import ApiResponse
+
+# 标的目录同步：整模块导入而非 from-import，调用时按模块属性取 manager 单例，
+# 这样测试可以 monkeypatch services.instrument_sync.instrument_sync_manager 生效
+from services import instrument_sync
 from settings.models import SystemConfigBusiness as SystemConfig
 from settings.models import is_sensitive_key, mask_config_value
 
@@ -806,31 +810,38 @@ def get_system_info():
 
 
 @system_router.get("/sync-status", response_model=ApiResponse)
-async def get_sync_status():
+def get_sync_status():
     """获取标的目录同步状态（crypto / stock / futures 逐类返回）
 
-    Returns:
-        ApiResponse: 每个资产类别的同步状态（status / is_syncing / 失败计数 / 最近同步时间 / 数据是否存在）
-    """
-    from services.instrument_sync import ASSET_CLASSES, instrument_sync_manager
+    同步查库（check_symbols_exist 是 COUNT 查询），用 def 让 FastAPI 放入线程池执行，
+    避免阻塞事件循环。
 
+    Returns:
+        ApiResponse: data 为三个 key（crypto / stock / futures），各含字段：
+            - status: 枚举字符串 idle / running / failed / success
+            - is_syncing: 是否同步中（由同一次 status 快照派生，保证与 status 一致）
+            - consecutive_failures: 连续失败次数
+            - last_sync_time: 最近同步时间（ISO 字符串）或 null
+            - has_symbols_data: 该类别标的有效数据是否存在
+    """
+    data = {}
+    manager = instrument_sync.instrument_sync_manager
+    for asset_class in instrument_sync.ASSET_CLASSES:
+        # 每类只取一次状态快照：status / is_syncing / last_sync_time 同源，
+        # 避免多次加锁分别读取导致互相矛盾（如 status=running 但 is_syncing=False）
+        st = manager.status(asset_class)
+        last = manager.last_sync_time(asset_class)
+        data[asset_class] = {
+            "status": st.value,
+            "is_syncing": st is instrument_sync.SyncStatus.RUNNING,  # 与 status 同源派生，天然一致
+            "consecutive_failures": manager.consecutive_failures(asset_class),
+            "last_sync_time": last.isoformat() if last else None,
+            "has_symbols_data": manager.check_symbols_exist(asset_class),
+        }
     return {
         "code": 0,
         "message": "获取同步状态成功",
-        "data": {
-            asset_class: {
-                "status": instrument_sync_manager.status(asset_class).value,
-                "is_syncing": instrument_sync_manager.is_syncing(asset_class),
-                "consecutive_failures": instrument_sync_manager.consecutive_failures(asset_class),
-                "last_sync_time": (
-                    instrument_sync_manager.last_sync_time(asset_class).isoformat()
-                    if instrument_sync_manager.last_sync_time(asset_class)
-                    else None
-                ),
-                "has_symbols_data": instrument_sync_manager.check_symbols_exist(asset_class),
-            }
-            for asset_class in ASSET_CLASSES
-        },
+        "data": data,
     }
 
 
@@ -846,31 +857,32 @@ async def trigger_sync_symbols(asset_class: Literal["crypto", "stock", "futures"
     Returns:
         ApiResponse: 同步结果（success / message / count 等）
     """
-    from services.instrument_sync import instrument_sync_manager
-
-    result = await instrument_sync_manager.async_perform_sync(asset_class=asset_class)
+    result = await instrument_sync.instrument_sync_manager.async_perform_sync(asset_class=asset_class)
     if result.get("success"):
         return {"code": 0, "message": result.get("message", "同步完成"), "data": result}
     return {"code": 500, "message": result.get("message", "同步失败"), "data": result}
 
 
 @system_router.get("/health", response_model=ApiResponse)
-async def health_check():
+def health_check():
     """系统健康检查
+
+    同步查库（check_symbols_exist 是 COUNT 查询），用 def 让 FastAPI 放入线程池执行，
+    避免阻塞事件循环。
 
     Returns:
         ApiResponse: 健康状态（sync_status 为三类资产各自的同步状态）
     """
-    from services.instrument_sync import ASSET_CLASSES, instrument_sync_manager
-
     return {
         "code": 0,
         "message": "系统运行正常",
         "data": {
             "status": "healthy",
-            "sync_status": {ac: instrument_sync_manager.status(ac).value for ac in ASSET_CLASSES},
+            "sync_status": {
+                ac: instrument_sync.instrument_sync_manager.status(ac).value for ac in instrument_sync.ASSET_CLASSES
+            },
             # 健康检查口径保持 crypto 单类（历史语义：核心交易链路只依赖 crypto 目录）
-            "has_symbols_data": instrument_sync_manager.check_symbols_exist(),
+            "has_symbols_data": instrument_sync.instrument_sync_manager.check_symbols_exist(),
         },
     }
 
