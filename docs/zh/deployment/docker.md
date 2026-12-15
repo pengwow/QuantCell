@@ -1,3 +1,8 @@
+---
+title: Docker 部署（Web）
+description: 一键安装 backend + web 双容器、配置项、备份恢复与故障排查
+---
+
 # Docker 部署（Web 版）
 
 QuantCell 的 Web 版以两个容器运行：`backend`（FastAPI + 引擎，进程内驱动 worker）与
@@ -16,8 +21,12 @@ QuantCell 的 Web 版以两个容器运行：`backend`（FastAPI + 引擎，进�
 ## 前置条件
 
 - Docker Engine 24+ / Docker Desktop，含 `docker compose` v2
-- 磁盘 ≥ 15GB（全量镜像含 torch 的 CUDA 传递依赖，venv 约 6.2GB）
+- 磁盘 ≥ 15GB（全量镜像含 torch 的 CUDA 传递依赖，成品约 6.4GB、venv 约 6.2GB，构建期还需要额外空间）
 - 无需宿主机安装 Python / Node / uv
+- 只提供 amd64 镜像：arm64 宿主（Apple Silicon、ARM 服务器）需在 `compose.yaml` 的两个
+  service 下加 `platform: linux/amd64` 走仿真——PyPI 没有 `axon-quant` 的 linux-aarch64 wheel
+- 宿主若禁用非特权 user namespace（或 seccomp 拦截 `unshare`/`mount`），容器内自定义指标
+  会 fail-closed；当前属已知限制，见下文「已知限制 → Docker 内指标沙箱不可用」
 
 ## 一键安装
 
@@ -46,7 +55,7 @@ git clone <repo> && cd QuantCell
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `QC_HTTP_PORT` | `8080` | 对外唯一端口（映射到 web 的 8080） |
-| `QC_BACKEND_PORT` | `8000` | 后端容器内端口，仅容器网络内可达 |
+| `QC_BACKEND_PORT` | `8000` | **固定 8000，改这里无效**：`compose.yaml` 显式写死该值，`docker/nginx.conf` 也硬编码反代到 `backend:8000`。仅容器网络内可达 |
 | `QC_TIMEZONE` | `Asia/Shanghai` | 容器 TZ 与 `APP_TIMEZONE` |
 | `QC_ADMIN_USER` / `QC_ADMIN_PASSWORD` | `admin` / 随机 | 首次 init 时创建的管理员 |
 | `QC_IMAGE_TAG` | `local` | 镜像 tag |
@@ -57,6 +66,16 @@ git clone <repo> && cd QuantCell
 
 `config/config.toml` 里只有 `[app].secret_key` 与 `[security]` 两项，其余配置走代码内默认值。
 改完 `config.toml` 需要 `docker compose restart backend`（后端配置是进程内单例，不热更）。
+
+### 端口
+
+- 宿主机只需关心 `QC_HTTP_PORT`（默认 8080 → web 容器的 8080）。
+- `backend` 容器内端口固定 8000，不对宿主机暴露；nginx 的反代目标写死在
+  `docker/nginx.conf`（`proxy_pass http://backend:8000`）。
+- 因此「换后端端口」不是改 `.env` 能完成的：要同时改 `compose.yaml` 的
+  `QC_BACKEND_PORT`、`docker/nginx.conf` 的三处 `proxy_pass` 与镜像内 `HEALTHCHECK`，
+  没有必要不要动。
+- 端口被占用只改 `QC_HTTP_PORT`，然后 `docker compose up -d`。
 
 ## 认证
 
@@ -147,6 +166,12 @@ config.toml           # 恢复到 /app/backend/config.toml
 - SQLite 单写者：只支持单 backend 副本，不要 `--scale`，也不要把 `/data` 放 NFS/SMB。
 - 公网部署请在前面再加一层 TLS 终止（或给 web 挂证书），并考虑 `QC_LIVE_TRADING=false`。
 - 插件目录里的代码会在后端进程内加载，等同任意代码执行，仅安装可信插件。
+- **市场能力边界**（能力矩阵见 `backend/markets/capabilities.py`）：
+  - Worker / paper / live 仅支持加密 **Binance 永续**；现货、股票、期货均不可启动。
+  - 回测支持加密现货/永续，以及股票（XSHG/XSHE/XNYS/XNAS）与中金所股指期货的**日线**回测；
+    股票/期货没有分钟级、tick 与盘口撮合。
+  - 研究、因子、Ensemble、指标提醒目前仅支持加密标的。
+  - 数据采集支持加密与股票，期货采集未接入。
 
 ## 故障排查
 
@@ -158,3 +183,8 @@ config.toml           # 恢复到 /app/backend/config.toml
 | `web` 502 | backend 未 healthy；`docker compose logs backend` 看 `init_db.py` 是否失败 |
 | `no matching distribution found for axon-quant` | 私有镜像源缺包或 glibc < 2.38；改用 `docker/wheels/` 本地 wheel |
 | 端口被占 | 改 `.env` 的 `QC_HTTP_PORT` 后 `docker compose up -d` |
+| 指标分析/预览 400，日志含 `bubblewrap` / `bwrap` | **Docker 内已知限制**：容器拿不到 userns + mount 能力，fail-closed。改用桌面端或裸机 Linux；不要用 `seccomp=unconfined` / `CAP_SYS_ADMIN` 绕过 |
+| 指标分析报 `setting up uid map: Permission denied` | 同上（AppArmor `userns` 限制 + seccomp 拦 `mount`）；当前无容器内解法，等 Landlock 方案 |
+| `exec format error` / 镜像拉不起来 | 在 arm64 宿主上跑了 amd64 镜像；给两个 service 加 `platform: linux/amd64` |
+| 首次 `build` 很久或超时 | 全量依赖 + torch CUDA 体积大；预留下载与构建时间，失败后重跑会命中层缓存 |
+| 升级后接口 500，日志提示表/字段不存在 | 启动期迁移未跑完或被中断；先备份，再 `docker compose restart backend` 重跑迁移 |
