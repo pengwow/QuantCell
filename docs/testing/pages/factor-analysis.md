@@ -53,5 +53,8 @@
 - **因子页标的已迁到 `instrument_id`**（2026-12-08，阶段 4）：`FactorCompare` / `FactorAnalyzePanel` 的标的字段改为市场三元组 + `InstrumentSelect`，提交值与 URL `?syms=` 预填都走完整 `SYMBOL.VENUE`；后端 `load_raw_ohlcv` 按 ID 解析 Venue 与 spot/future 后按分区读盘。三处不要再退回去：① 周期下拉取市场目录的 `intervals`（`/factor/instruments` 的逐品种交集已不再驱动 UI，缺数据交给守卫）；② 缺数据预检走 `instrument_ids` 并带 `asset_class+venue`，否则后端 400；③ 下载用「本次所选 ID ∩ 缺失 raw」反查，别把 ID 拍平成 raw 再用 Binance 默认值拼回去（OKX 标的会被指到 Binance 行情）。
 - **工具栏状态筛选是 `.qc-ichip`（26px 胶囊）**，表格内状态是 `.qc-chip`（10px 徽章），是两个原语，不许混用（spec §6.6/§6.2）。
 - **抽屉无标题栏**：详情抽屉不带 title，靠内容里的展示名/英文标识识别；自动化断言请取 `body.innerText` 而不是找 `.ant-drawer-title`。
+- **（2026-12-15）沙箱内存防线两处已修，别按老数字改回去**：① 子进程峰值内存改用 Linux 的 `/proc/self/status:VmHWM`（`ru_maxrss` 会跨 exec 继承父进程峰值——父 pytest 吃到 1.1GB 时，任何合法因子都被判「峰值 1126MB 超限」）；② 限额 `SandboxLimits.memory_mb` 由 400 上调到 512（Linux + Python 3.15 下 400MB 连 `import pandas` 都 MemoryError）。480MB 内存炸弹仍被拦（Linux 走 RLIMIT_AS，macOS 走峰值 RSS 兜底）。
+- **（2026-12-15）缺 `quote_volume` 的 parquet 不再 KeyError**：老采集 / 股票 / 期货数据没有该列，`factor.engine._column_env` 与 `factor.sandbox.with_derived_columns` 已统一按 `volume*close` 合成（vwap 退化为 close）。分析报错「KeyError: quote_volume」属回归，按这两处排查。
+- **（2026-12-15）CLI `factor list/get` 会先同步内置因子**：档案表读取方只认 DB 行，全新库（从未调过档案接口）此前列不出任何内置因子。现 `list` / `get` 入口幂等 `sync_builtins`，与 `catalog` 命令同口径。
 - **图标按钮无文本**：列表操作列是纯图标（查看详情/删除），只能用 Tooltip 文案或 `aria-label` 定位，文本扫描会漏。
 - **`FactorFormModal` 曾漏登记 4 个词条**（`factor_lib_form_label` / `_label_hint` / `_label_ph` / `factor_ai_polish`）：i18next 缺键时返回 key 本身（truthy），代码里的 `t('k') || '中文兜底'` 兜不住，弹窗直接显示 `factor_lib_form_label`。已在 zh/en 两侧补键；**以后再写 `|| '中文'` 兜底必须先确认词条存在**，否则等于没兜。

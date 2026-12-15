@@ -64,18 +64,32 @@ def _apply_limits(limits: dict) -> None:
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
         # 32 个 FD：stdin/out/err 之外几乎无余量，socket 连接无法建立
         resource.setrlimit(resource.RLIMIT_NOFILE, (32, 32))
-    except ImportError, OSError, ValueError:
+    except (ImportError, OSError, ValueError):
         # 非 POSIX 平台退化为仅 wall-clock 超时
         pass
 
 
 def _peak_rss_bytes() -> int:
-    """返回进程峰值物理内存（ru_maxrss）：macOS 单位为字节，Linux 单位为 KB。"""
+    """返回本进程峰值物理内存（字节）。
+
+    Linux 读 /proc/self/status 的 VmHWM：ru_maxrss 会跨 exec 继承父进程的峰值
+    （实测父 pytest 进程吃到 1.1GB 时，任何子进程一启动就报 1126MB，合法因子
+    全被误杀），而 VmHWM 由 exec 重置，反映的才是本进程真实峰值。
+    macOS 无 /proc，继续用 ru_maxrss（单位为字节）。
+    """
     import resource
     import sys
 
-    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return peak if sys.platform == "darwin" else peak * 1024
+    if sys.platform != "darwin":
+        try:
+            with open("/proc/self/status", encoding="ascii") as fh:
+                for line in fh:
+                    if line.startswith("VmHWM:"):
+                        return int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 
 def _write_result(result: dict) -> None:

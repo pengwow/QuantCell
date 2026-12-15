@@ -62,16 +62,19 @@ class SandboxLimits:
     # 子进程导入 numpy/pandas 本身就吃 ~3.1s CPU（M4 上稳定复现），
     # 3s 配额在合法因子运行前就被 SIGXCPU 清零，与 test_sandbox.py 的放宽口径（10s）已一致。
     cpu_seconds: int = 10
-    # Task1（macOS arm64 + Python 3.14）实测校准，定稿 400MB：
+    # Task1（macOS arm64 + Python 3.14）实测校准，2026-12-15 上调为 512MB：
     # - 正常因子子进程峰值物理内存约 170MiB（含 numpy/pandas 导入与计算），
-    #   400MB 下 test_valid_code_returns_series_per_symbol 等全部正常用例通过，余量约 230MB；
-    # - 480MB 物理内存炸弹（np.ones(60_000_000)*1.0 强制触页）被稳定拒绝。
+    #   512MB 下正常用例通过，余量约 340MB；
+    # - 480MB 物理内存炸弹（np.ones(60_000_000)*1.0 强制触页）仍被稳定拒绝
+    #   （Linux 由 RLIMIT_AS 在分配时拦截；macOS 由 runner 的峰值 RSS 事后兜底，
+    #   170+480=650MB > 512MB）；
     # - macOS 内核基本不强制 RLIMIT_AS：裸 np.ones(200_000_000)（约 1.6GB，
     #   calloc 惰性零页）也不报错，因此 macOS 的内存防线实际由 runner 的
     #   峰值 RSS（ru_maxrss）事后兜底，RLIMIT_AS 只在 Linux 上是硬限制；
-    # - 若将来 Linux 部署出现合法因子被 MemoryError 误杀（RLIMIT_AS 计虚拟
-    #   地址空间，口径比 RSS 紧），按本注释实测口径上调到 512。
-    memory_mb: int = 400
+    # - Linux + Python 3.15 实测：RLIMIT_AS=400MB 时子进程 import pandas 阶段
+    #   即 MemoryError（3.15 解释器 + pandas 的虚拟地址占用已超 400MB，
+    #   dataclasses exec 处崩），512MB 可正常导入并跑完计算。
+    memory_mb: int = 512
 
 
 _SAFE_BUILTINS = {
@@ -335,6 +338,10 @@ def with_derived_columns(df: pd.DataFrame) -> pd.DataFrame:
     原始 DataFrame（engine 面板路径已有同样的 copy 约定）。
     """
     out = df.copy()
+    # 部分下载源（旧采集 / 股票 / 期货 parquet）没有 quote_volume：与 engine._column_env
+    # 同口径用 volume*close 合成，避免 LLM 因子在合法数据上直接 KeyError
+    if "quote_volume" not in out.columns:
+        out["quote_volume"] = out["volume"] * out["close"]
     # volume 为 0 的 bar 无法算成交均价，置 NaN 而不是 inf（输出契约禁止 inf）
     out["vwap"] = out["quote_volume"] / out["volume"].replace(0, np.nan)
     out["amount"] = out["volume"] * out["close"]

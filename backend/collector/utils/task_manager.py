@@ -759,7 +759,7 @@ def compensate_interrupted_tasks() -> int:
     for task_id, task_type, params_raw in stale:
         try:
             params = json.loads(params_raw) if params_raw else {}
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             params = {}
         _notify_terminal(
             {"task_id": task_id, "task_type": task_type or "", "params": params},

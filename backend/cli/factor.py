@@ -177,6 +177,23 @@ def _catalog_after_delete(name: str) -> None:
         console.print(f"[yellow]⚠ 因子档案清理失败（因子已删除）：{exc}[/yellow]")
 
 
+def _sync_builtins() -> None:
+    """确保内置因子已进 factor_catalog（幂等，只补缺失项）。
+
+    factor_service.get_factor_details() 只认 DB 行，内置因子的行由 FACTOR_META
+    灌入；catalog 命令一直先 sync 再查，list/get 漏了这一步，于是在从未调用过
+    档案接口的库（含全新环境）上一条内置因子都列不出来。失败只告警，不影响
+    其余只读展示。
+    """
+    try:
+        from utils.db_session import get_db_session
+
+        with get_db_session() as db:
+            _catalog_service().sync_builtins(db)
+    except Exception as exc:
+        console.print(f"[yellow]⚠ 内置因子同步失败：{exc}[/yellow]")
+
+
 # ----------------------------- 列表与明细 -----------------------------
 
 
@@ -186,6 +203,7 @@ def list_factors(
     as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     """列出全部因子（内置 + 表达式 + 代码 + 合成）。"""
+    _sync_builtins()
     svc = _service()
     details = svc.get_factor_details()
     if kind != "all":
@@ -223,6 +241,7 @@ def get_factor(
     as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
 ):
     """查看单个因子明细（表达式/代码/合成规格不直接回显敏感内容，仅元信息）。"""
+    _sync_builtins()
     svc = _service()
     detail = next((d for d in svc.get_factor_details() if d["name"] == name), None)
     if detail is None:

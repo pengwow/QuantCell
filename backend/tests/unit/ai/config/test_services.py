@@ -70,12 +70,17 @@ class TestOpenAIAdapter:
     @pytest.mark.asyncio
     async def test_check_availability_timeout(self):
         """测试OpenAI服务可用性检查-超时"""
+        import httpx
         from openai import APITimeoutError
 
         from ai.config.services import OpenAIAdapter
 
         mock_models = AsyncMock()
-        mock_models.list.side_effect = APITimeoutError("Timeout")
+        # openai 2.x 的 APITimeoutError 必须带 httpx.Request（内部要读 request.headers），
+        # 旧写法 APITimeoutError("Timeout") 会在构造期就抛 AttributeError
+        mock_models.list.side_effect = APITimeoutError(
+            request=httpx.Request("GET", "https://api.openai.com/v1/models")
+        )
 
         mock_client = AsyncMock()
         mock_client.models = mock_models

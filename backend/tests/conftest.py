@@ -62,13 +62,24 @@ else:
 
 @pytest.fixture(autouse=True)
 def _auth_check_enabled_by_default(monkeypatch):
-    """隔离 config.toml 的 security.auth_enabled 运行值。
+    """测试基线 = 服务端 Web 部署：强制 JWT 校验，不随本机配置/环境变量漂移。
 
-    既有测试按「校验开启」语义编写（401/403 断言），而开发环境可能在
-    config.toml 关闭校验——不隔离会让鉴权测试随本地配置漂移。
-    默认 patch 为校验开启；开关本身的行为在 test_auth.py / test_rbac.py
-    有专项用例显式覆盖。
+    既有测试按「校验开启」语义编写（401/403 断言），而 utils.auth._auth_disabled
+    的四个豁免输入在开发机上任意一个为真就会让它们全部失效：
+    - config.toml security.auth_enabled=false（开发调试开关）
+    - DEBUG=1 / APP_ENV=dev|debug（debug 模式豁免，且 IS_DEBUG_MODE 在 import
+      期就固化了，光清环境变量不够）
+    - QUANTCELL_DESKTOP_LOCAL=1（桌面 sidecar local 豁免）
+    不隔离会让 60+ 条 401 断言随本机环境随机红/绿（实测 DEBUG=true 时全绿变全红）。
+    此处把前三类统一钉死为「未豁免」；APP_ENV=production 的 fail-closed 不做覆盖，
+    因为它只会更严。桌面放行 / 生产强制 / config 开关三态语义由
+    tests/unit/test_desktop_auth.py 与 test_auth.py、test_rbac.py 专项用例自行
+    setenv/patch 覆盖（monkeypatch 会恢复，互不干扰）。
     """
+    monkeypatch.delenv("DEBUG", raising=False)
+    monkeypatch.delenv("QUANTCELL_DESKTOP_LOCAL", raising=False)
+    monkeypatch.setattr("utils.auth.IS_DEBUG_MODE", False)
+    monkeypatch.setattr("utils.auth._is_debug_mode", lambda: False)
     monkeypatch.setattr("utils.auth.is_auth_check_disabled", lambda: False)
     monkeypatch.setattr("utils.rbac.is_auth_check_disabled", lambda: False)
 

@@ -5,13 +5,9 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-# 用 fixture + monkeypatch 设置 DEBUG，测试后自动恢复 env：
-# 模块级 os.environ["DEBUG"]="true" 是进程级全局泄漏，会把后续其它测试
-# （如 ai_model 认证测试，它们 patch utils.auth.IS_DEBUG_MODE=False 强制认证）
-# 污染成 debug 直通，导致 401 断言失败。
-@pytest.fixture(autouse=True)
-def _debug_mode(monkeypatch):
-    monkeypatch.setenv("DEBUG", "true")
+# 认证语义：测试基线锁定为 Web 部署（强制 JWT），本文件不再用 DEBUG 直通，
+# 而是给 TestClient 带上有效 token（与产品一致，鉴权链路真实执行）。
+from fixtures.mocks.auth_mock import auth_headers
 
 
 def _make_app():
@@ -19,7 +15,7 @@ def _make_app():
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, headers=auth_headers())
 
 
 def test_train_endpoint_success():

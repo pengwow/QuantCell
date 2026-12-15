@@ -22,10 +22,7 @@ from fastapi.testclient import TestClient
 from services import rl_task_runner as runner
 from services.rl_service import DEPLOY_STRATEGY_PREFIX, KERNEL_SPEC_VERSION
 
-
-@pytest.fixture(autouse=True)
-def _debug_mode(monkeypatch):
-    monkeypatch.setenv("DEBUG", "true")
+from fixtures.mocks.auth_mock import auth_headers
 
 
 @pytest.fixture(autouse=True)
@@ -59,7 +56,7 @@ def _make_client() -> TestClient:
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, headers=auth_headers())
 
 
 def _artifact(tmp_path, model_id: str, *, spec_version: str = KERNEL_SPEC_VERSION) -> str:

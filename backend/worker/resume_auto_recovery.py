@@ -157,7 +157,7 @@ def _load_reconcile_report(journal_path: str | None) -> dict[str, Any] | None:
     try:
         report_path = Path(journal_path).with_suffix(".reconcile.json")
         return json.loads(report_path.read_text(encoding="utf-8"))
-    except OSError, json.JSONDecodeError:
+    except (OSError, json.JSONDecodeError):
         return None
 
 

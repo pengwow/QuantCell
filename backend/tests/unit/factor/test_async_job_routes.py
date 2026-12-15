@@ -13,8 +13,12 @@ from fastapi.testclient import TestClient
 from utils import get_source_data_dir
 from utils.auth import get_current_user
 
-if not (get_source_data_dir() / "crypto/spot/klines/1h/BTCUSDT.parquet").exists():
-    pytest.skip("本地无 BTCUSDT 1h parquet，跳过异步任务 HTTP 检查", allow_module_level=True)
+if not all(
+    (get_source_data_dir() / f"crypto/spot/klines/1h/{symbol}.parquet").exists() for symbol in ("BTCUSDT", "ETHUSDT")
+):
+    # compare 用例要两个品种同周期数据；只查 BTCUSDT 会在只有单品种的机器上
+    # 让后台任务以「未找到 ETHUSDT parquet」判 failed，误报成接口缺陷
+    pytest.skip("本地缺 BTCUSDT/ETHUSDT 1h parquet，跳过异步任务 HTTP 检查", allow_module_level=True)
 
 import factor.routes as factor_routes
 from factor.models import FactorSnapshot

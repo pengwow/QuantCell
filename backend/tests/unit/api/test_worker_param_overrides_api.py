@@ -5,16 +5,13 @@ import uuid
 import pytest
 from fastapi.testclient import TestClient
 
+from fixtures.mocks.auth_mock import auth_headers
 from main import app
 from utils.db_session import get_db_session
 from worker import crud as worker_crud
 
-client = TestClient(app)
-
-
-@pytest.fixture(autouse=True)
-def _disable_auth(monkeypatch):
-    monkeypatch.setenv("DEBUG", "true")
+# 鉴权按 Web 部署基线带有效 token（不再靠 DEBUG 豁免）
+client = TestClient(app, headers=auth_headers())
 
 
 @pytest.fixture

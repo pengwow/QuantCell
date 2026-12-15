@@ -263,3 +263,19 @@ def mock_get_current_user(mocker, user_id: str = "test_user_123"):
     mock_user = {"sub": user_id, "name": "test_user"}
 
     return mocker.patch("utils.auth.get_current_user", return_value=mock_user)
+
+
+def auth_headers(user_id: str = "test_user_123", role: str = "admin") -> dict[str, str]:
+    """Web 部署基线（强制 JWT）下的有效请求头。
+
+    测试基线由 tests/conftest.py 锁定为「服务端 web 部署」：DEBUG / 桌面 local
+    等豁免一律失效，所以打路由级 Depends(get_current_user) 的端点在单测里必须
+    真的带 token——否则一律 401。用法：
+
+        client = TestClient(app, headers=auth_headers())
+
+    要断言 401/403 的用例显式覆盖 headers 即可（TestClient 的默认头会被
+    request 级 headers 覆盖，不是追加）。
+    """
+    token = MockJWTToken.create_token_with_claims({"sub": user_id, "role": role})
+    return {"Authorization": f"Bearer {token}"}

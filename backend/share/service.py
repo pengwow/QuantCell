@@ -82,7 +82,7 @@ def _extract_instrument_ids_from_trading_config(trading_config_str: str) -> list
         return []
     try:
         cfg = json.loads(trading_config_str)
-    except json.JSONDecodeError, TypeError:
+    except (json.JSONDecodeError, TypeError):
         return []
     section = cfg.get("instruments_config", {}) or {}
     items = section.get("instrument_ids") or []
@@ -111,7 +111,7 @@ def _safe_get_trading_cfg_field(trading_cfg_str: str, field: str):
     """从 trading_config 中安全读取字段"""
     try:
         cfg = json.loads(trading_cfg_str)
-    except json.JSONDecodeError, TypeError:
+    except (json.JSONDecodeError, TypeError):
         return None
     val = cfg.get(field)
     return val if val is not None else None

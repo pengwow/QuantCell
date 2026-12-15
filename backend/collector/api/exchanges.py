@@ -261,7 +261,7 @@ def _balance_rows(balance: dict, quote: str, prices: dict[str, float]) -> list[d
         try:
             free = float(bal.get("available") or 0)
             used = float(bal.get("locked") or 0)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             continue
         total = free + used
         if total <= 0:
@@ -296,7 +296,7 @@ def _futures_account_totals(balance: dict, positions: list[dict], quote: str) ->
     def f(x) -> float:
         try:
             return float(x or 0)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return 0.0
 
     wallet_balance = balance.get(quote) or {}
@@ -317,7 +317,7 @@ def _norm_position(p: dict) -> dict | None:
     杠杆/两平价/强平价/初始保证金由引擎直出（此前 ccxt demo 的推算逻辑已废）。"""
     try:
         qty = float(p.get("quantity") or 0)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
     if qty <= 0:
         return None

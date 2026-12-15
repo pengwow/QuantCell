@@ -7,10 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-@pytest.fixture(autouse=True)
-def _debug_mode(monkeypatch):
-    """裸 app 无官方 token,依赖 tests/unit/api/_debug_mode 风格放行 get_current_user。"""
-    monkeypatch.setenv("DEBUG", "true")
+from fixtures.mocks.auth_mock import auth_headers
 
 
 @pytest.fixture()
@@ -162,7 +159,7 @@ def test_unified_endpoint(tmp_path, _model_storage):
 
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
     resp = client.get("/api/v1/models/unified")
     assert resp.status_code == 200
     body = resp.json()
@@ -267,7 +264,7 @@ def test_unified_endpoint_passes_training_meta(tmp_path, _model_storage):
 
     app = FastAPI()
     app.include_router(router)
-    resp = TestClient(app).get("/api/v1/models/unified")
+    resp = TestClient(app, headers=auth_headers()).get("/api/v1/models/unified")
     assert resp.status_code == 200
     row = resp.json()["data"][0]
     assert row["obs_mode"] == "ohlcv_window"

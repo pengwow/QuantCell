@@ -159,7 +159,7 @@ def _install_audit_hook() -> None:
             if not os.path.isabs(path):
                 return False
             normalized = os.path.normpath(path)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             return False
         return any(normalized == root or normalized.startswith(root + os.sep) for root in allowed_read_dirs)
 

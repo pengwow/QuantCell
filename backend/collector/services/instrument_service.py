@@ -37,7 +37,7 @@ def _json_or_empty(value: str | None) -> dict:
     try:
         parsed = json.loads(value)
         return parsed if isinstance(parsed, dict) else {}
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return {}
 
 

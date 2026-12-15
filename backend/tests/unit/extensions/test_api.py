@@ -7,6 +7,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from extensions import installer, manifest
+from fixtures.mocks.auth_mock import auth_headers
 
 
 def _make_app() -> FastAPI:
@@ -17,10 +18,13 @@ def _make_app() -> FastAPI:
     return app
 
 
+def _client() -> TestClient:
+    """带有效 JWT 的客户端：测试基线为 Web 部署（强制 JWT），不再用 DEBUG 直通。"""
+    return TestClient(_make_app(), headers=auth_headers())
+
+
 @pytest.fixture(autouse=True)
 def _desktop_env(tmp_path, monkeypatch):
-    # DEBUG=true 走 utils.auth 的鉴权豁免（对齐 tests/unit/api/test_rl_routes.py）
-    monkeypatch.setenv("DEBUG", "true")
     monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path / "data"))
     uv = tmp_path / "uv"
     uv.write_text("#!/usr/bin/env bash\nexit 0\n")
@@ -33,7 +37,7 @@ def _desktop_env(tmp_path, monkeypatch):
 
 
 def test_list_uninstalled():
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         r = client.get("/api/v1/extensions")
         assert r.status_code == 200
         items = r.json()["data"]
@@ -45,7 +49,7 @@ def test_list_uninstalled():
 
 
 def test_status_unknown_extension_404():
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.get("/api/v1/extensions/nope/status").status_code == 404
 
 
@@ -53,7 +57,7 @@ def test_status_installed_reflects_fs(tmp_path):
     sp = tmp_path / "data" / "extensions" / "rl" / "site-packages"
     sp.mkdir(parents=True)
     (sp / "torch-2.5.1.dist-info").mkdir()
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         data = client.get("/api/v1/extensions/rl/status").json()["data"]
         assert data["installed"] is True
         assert data["versions"] == {"torch": "2.5.1"}
@@ -61,13 +65,13 @@ def test_status_installed_reflects_fs(tmp_path):
 
 def test_list_requires_data_dir(monkeypatch):
     monkeypatch.delenv("QUANTCELL_DATA_DIR")
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.get("/api/v1/extensions").status_code == 503
 
 
 def test_install_requires_uv_bin(monkeypatch):
     monkeypatch.delenv("QUANTCELL_UV_BIN")
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.post("/api/v1/extensions/rl/install").status_code == 503
 
 
@@ -80,7 +84,7 @@ def test_install_starts_task_and_progress_reads_it(monkeypatch):
         return tid
 
     monkeypatch.setattr(installer, "start_install", fake_start)
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         r = client.post("/api/v1/extensions/rl/install")
         assert r.status_code == 200
         assert r.json()["data"]["task_id"] == "t-1"
@@ -90,17 +94,17 @@ def test_install_starts_task_and_progress_reads_it(monkeypatch):
 
 def test_install_conflict_returns_409(monkeypatch):
     monkeypatch.setattr(installer, "running_task_id", lambda ext_id: "existing")
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.post("/api/v1/extensions/rl/install").status_code == 409
 
 
 def test_install_unknown_extension_404():
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.post("/api/v1/extensions/nope/install").status_code == 404
 
 
 def test_progress_idle_when_no_task():
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         data = client.get("/api/v1/extensions/rl/progress").json()["data"]
         assert data["status"] == "idle"
         assert data["task_id"] is None
@@ -108,20 +112,20 @@ def test_progress_idle_when_no_task():
 
 
 def test_progress_unknown_extension_404():
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.get("/api/v1/extensions/nope/progress").status_code == 404
 
 
 def test_uninstall_blocks_while_running(monkeypatch):
     monkeypatch.setattr(installer, "running_task_id", lambda ext_id: "x")
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.post("/api/v1/extensions/rl/uninstall").status_code == 409
 
 
 def test_uninstall_calls_installer_and_unknown_404(monkeypatch):
     seen = {}
     monkeypatch.setattr(installer, "uninstall", lambda data_dir, ext_id: seen.update(ext=ext_id))
-    with TestClient(_make_app()) as client:
+    with _client() as client:
         assert client.post("/api/v1/extensions/nope/uninstall").status_code == 404
         r = client.post("/api/v1/extensions/rl/uninstall")
         assert r.status_code == 200

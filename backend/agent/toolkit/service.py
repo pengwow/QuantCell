@@ -78,7 +78,7 @@ def record_to_dict(record: AgentToolRecord, *, include_manifest: bool = False) -
     """ORM → API dict。manifest_json 解析失败不阻断列表（adapter 给 None 并保留原文）。"""
     try:
         manifest = json.loads(record.manifest_json)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         logger.warning(f"[tool_registry] 记录 {record.id} manifest_json 解析失败")
         manifest = {}
     item = {
