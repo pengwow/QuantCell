@@ -130,6 +130,8 @@ nav:
   - Getting started:
       - Installation: getting-started/installation.md
       - Quickstart: getting-started/quickstart.md
+  - Deployment:
+      - Docker (web): deployment/docker.md
   - User guide:
       - Architecture: user-guide/architecture.md
       - Strategy development: user-guide/strategy-development.md
