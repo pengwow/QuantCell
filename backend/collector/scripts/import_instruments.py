@@ -14,10 +14,9 @@ import argparse
 import csv
 import sys
 from datetime import date
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-
-from decimal import Decimal, InvalidOperation
 
 from collector.db.models import FuturesInstrument, StockInstrument
 from instrument_ids import InstrumentId
@@ -34,7 +33,7 @@ FUTURES_HEADER = [
     "status",
 ]
 VENUES = {"XSHG", "XSHE", "BJSE"}
-FUTURES_VENUES = {"CFFEX", "SHFE", "DCE", "CZCE", "INE"}
+FUTURES_VENUES = {"CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"}
 BOARDS = {"主板", "创业板", "科创板", "北交所"}
 STATUSES = {"active", "suspended", "delisted"}
 

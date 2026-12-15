@@ -18,8 +18,8 @@ from collector.db.models import InstrumentSpecRecord
 
 
 @dataclass(frozen=True, slots=True)
-class EquitySpec:
-    """股票规格的通用字段；市场专属扩展放 extra（写入 spec_json）。"""
+class InstrumentSpec:
+    """跨市场合约规格；市场专属扩展放 extra（写入 spec_json）。"""
 
     instrument_id: str
     venue: str
@@ -35,6 +35,22 @@ class EquitySpec:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+# 股票与既有调用方继续使用 EquitySpec 名称；通用注册/校验逻辑对所有类别一致。
+EquitySpec = InstrumentSpec
+
+
+@dataclass(frozen=True, slots=True)
+class FuturesSpec(InstrumentSpec):
+    """期货合约规格；最后交易日只能来自交易所参数或审核样本。"""
+
+    instrument_class: str = "futures"
+    t_plus_one: bool = False
+    last_trade_date: str | None = None
+    listed_at: str | None = None
+    settlement_currency: str | None = None
+    cash_settlement: bool = True
+
+
 @dataclass(frozen=True, slots=True)
 class MarketProfile:
     market: str
@@ -45,19 +61,21 @@ class MarketProfile:
     dataset_source: str
     spec_version: str
     allowed_intervals: tuple[str, ...]
-    # 回测准入时期望的规格值（require_active_equity_spec 校验）
+    # 回测准入时期望的规格值（require_active_spec 校验）
     expected_currency: str
     expected_lot_size: int
     expected_t_plus_one: bool
-    parse: Callable[[str], EquitySpec]
+    parse: Callable[[str], InstrumentSpec]
     # 各市场可在实现中增加可选的文案关键字参数（如 reverse_message）。
     validate_request_dates: Callable[..., tuple[str, str]]
     load_backtest_data: Callable[[object, list[str], str, str], tuple[dict[str, dict], dict[str, dict]]]
     precheck: Callable[..., dict]
     fee_config: Callable[[dict], dict]
     # 可选：保留各市场既有错误文案；未提供时使用 base 的通用文案。
-    spec_not_registered_message: Callable[[EquitySpec], str] | None = None
-    spec_rules_mismatch_message: Callable[[EquitySpec], str] | None = None
+    spec_not_registered_message: Callable[[InstrumentSpec], str] | None = None
+    spec_rules_mismatch_message: Callable[[InstrumentSpec], str] | None = None
+    expected_multiplier: Decimal | None = None
+    expected_price_tick: Decimal | None = None
 
 
 MARKET_PROFILES: dict[str, MarketProfile] = {}
@@ -89,7 +107,7 @@ def profile_for_instrument(instrument_id: str) -> MarketProfile:
     return profile_for_venue(InstrumentId(instrument_id).venue)
 
 
-def register_equity_spec(db, spec: EquitySpec) -> InstrumentSpecRecord:
+def register_spec(db, spec: InstrumentSpec) -> InstrumentSpecRecord:
     """幂等注册/更新；active 不被下载任务重新启用（沿用原 cn_a 语义）。"""
     record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
     values = {
@@ -117,7 +135,7 @@ def register_equity_spec(db, spec: EquitySpec) -> InstrumentSpecRecord:
     return record
 
 
-def require_active_equity_spec(db, spec: EquitySpec, profile: MarketProfile) -> InstrumentSpecRecord:
+def require_active_spec(db, spec: InstrumentSpec, profile: MarketProfile) -> InstrumentSpecRecord:
     """回测准入：存在 + active + 身份/市场一致 + profile 期望的交易规则。"""
     record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
     if record is None:
@@ -132,15 +150,25 @@ def require_active_equity_spec(db, spec: EquitySpec, profile: MarketProfile) -> 
         raise ValueError(f"{spec.instrument_id} 规格注册的 venue/raw 与身份不一致")
     if record.market != spec.market or record.instrument_class != spec.instrument_class:
         raise ValueError(f"{spec.instrument_id} 注册的不是 {spec.market}/{spec.instrument_class} 规格")
-    if (
+    rules_mismatch = (
         record.currency != profile.expected_currency
         or record.lot_size != profile.expected_lot_size
         or record.t_plus_one is not profile.expected_t_plus_one
-    ):
+    )
+    if profile.expected_multiplier is not None:
+        rules_mismatch = rules_mismatch or record.multiplier != profile.expected_multiplier
+    if profile.expected_price_tick is not None:
+        rules_mismatch = rules_mismatch or record.price_tick != profile.expected_price_tick
+    if rules_mismatch:
         if profile.spec_rules_mismatch_message is not None:
             raise ValueError(profile.spec_rules_mismatch_message(spec))
         raise ValueError(
             f"{spec.instrument_id} 的 {profile.expected_currency}/"
-            f"{profile.expected_lot_size} 股整手/T+1={profile.expected_t_plus_one} 规格与回测要求不一致"
+            f"lot={profile.expected_lot_size}/T+1={profile.expected_t_plus_one} 规格与回测要求不一致"
         )
     return record
+
+
+# 旧市场调用名保留为同一实现的别名，避免无意义改动 A 股/美股。
+register_equity_spec = register_spec
+require_active_equity_spec = require_active_spec

@@ -16,7 +16,10 @@
 """
 
 import json
+import threading
 from bisect import bisect_left, bisect_right
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -27,8 +30,23 @@ from backtest import stop_control
 from backtest.progress_tracker import get_progress_tracker
 from backtest.result_analysis import ResultAnalyzer
 from instrument_ids import InstrumentId, to_raw_symbol
+from utils.atomic_io import atomic_write_json
 from utils.paths import get_persistent_dir
 from vocab import normalize_side
+
+# 同一 task 的「读 JSON → 改字段 → 写回」必须串行，否则停止/完成/摘要更新会互相覆盖。
+# 模块级共享，保证多个 BacktestService 实例也用同一把锁。
+_task_locks: dict[str, threading.RLock] = {}
+_task_locks_guard = threading.Lock()
+
+
+@contextmanager
+def _task_file_lock(task_file: Path) -> Iterator[None]:
+    key = str(task_file.resolve())
+    with _task_locks_guard:
+        lock = _task_locks.setdefault(key, threading.RLock())
+    with lock:
+        yield
 
 
 class BacktestService:
@@ -103,8 +121,8 @@ class BacktestService:
 
         # 保存任务信息
         task_file = self._get_task_file(task_id)
-        with open(task_file, "w", encoding="utf-8") as f:
-            json.dump(task_data, f, indent=2, ensure_ascii=False, default=str)
+        with _task_file_lock(task_file):
+            atomic_write_json(task_file, task_data)
 
         self.logger.info(f"创建回测任务: {task_id}")
 
@@ -120,9 +138,12 @@ class BacktestService:
         config = task.get("config", {}) or {}
         if config.get("data_type", "kline") != "kline":
             return
-        if config.get("asset_class") == "stock":
-            # A 股只允许 market adapter 的完整 ID 下载；绝不能把 600000 当
-            # Binance raw symbol 交给 CCXT。是否缺数据由 engine 的专用表门禁判定。
+        if config.get("asset_class") == "stock" or (
+            config.get("asset_class") == "futures" and config.get("venue") == "CFFEX"
+        ):
+            # A 股/CFFEX IF 只允许各自 market adapter 的完整 ID 与专用数据源下载；
+            # 不能把 600000/IF2512 当 Binance raw symbol。是否缺数据由 engine
+            # 的注册规格、dataset 覆盖和交易日历门禁判定。
             return
         start_raw, end_raw = config.get("start_time"), config.get("end_time")
         if not start_raw or not end_raw:
@@ -457,7 +478,25 @@ class BacktestService:
             return {instrument_id: entry for instrument_id, entry in by_instrument.items() if isinstance(entry, dict)}
 
         entries: dict[str, dict[str, Any]] = {}
-        for entry in results.values():
+        # 顶层 market_metadata 也带 instrument_id，account/portfolio 是组合块；
+        # 它们都不是品种回测 entry。若参与遍历，metadata 会按字典顺序覆盖同 ID
+        # 的真实结果，导致详情/报告拿到只有数据来源字段的空壳。
+        reserved_keys = {
+            "account",
+            "portfolio",
+            "_meta",
+            "capital_mode",
+            "market_metadata",
+            "fee_model",
+            "decisions",
+            "results_by_instrument",
+            "results_by_symbol",
+            "skipped_instrument_ids",
+            "currency",
+        }
+        for key, entry in results.items():
+            if key in reserved_keys:
+                continue
             instrument_id = entry.get("instrument_id") if isinstance(entry, dict) else None
             if isinstance(instrument_id, str) and instrument_id:
                 entries[instrument_id] = entry
@@ -502,9 +541,46 @@ class BacktestService:
         """
         entries = BacktestService.extract_instrument_entries(results)
         portfolio = results.get("portfolio") if isinstance(results, dict) else None
+        # 订单计数口径：
+        # - 共享账户：品种条目复制同一份账户计数。优先读 portfolio 块；旧中间版本
+        #   portfolio 尚未落计数时回退首个品种条目（账户副本），绝不能对 entries 求和。
+        # - 独立资金池：portfolio 有汇总就读汇总，否则按品种条目求和。
+        shared_account = isinstance(results, dict) and results.get("capital_mode") == "shared"
+        order_count_keys = ("orders_accepted", "orders_rejected", "orders_cancelled")
+        first_entry = next(iter(entries.values()), {})
+
+        def portfolio_value(key: str):
+            return portfolio.get(key) if isinstance(portfolio, dict) and key in portfolio else None
+
+        # 逐字段回退：旧结果可能只落了部分计数键，不能因一个键缺失就整块弃用 portfolio。
+        order_counts: dict[str, int] = {}
+        for key in order_count_keys:
+            explicit = portfolio_value(key)
+            if explicit is not None:
+                order_counts[key] = int(explicit or 0)
+            elif shared_account:
+                # 共享账户的品种条目是同一份账户副本，只取一份，不能求和
+                order_counts[key] = int(first_entry.get(key) or 0)
+            else:
+                order_counts[key] = sum(int(entry.get(key) or 0) for entry in entries.values())
+
+        raw_reasons = portfolio_value("orders_rejected_by_reason")
+        if raw_reasons is not None:
+            rejection_reasons = {str(reason): int(count or 0) for reason, count in raw_reasons.items()}
+        elif shared_account:
+            raw_reasons = first_entry.get("orders_rejected_by_reason") or {}
+            rejection_reasons = {str(reason): int(count or 0) for reason, count in raw_reasons.items()}
+        else:
+            rejection_reasons = {}
+            for entry in entries.values():
+                for reason, count in (entry.get("orders_rejected_by_reason") or {}).items():
+                    rejection_reasons[reason] = rejection_reasons.get(reason, 0) + int(count or 0)
+        rejection_reasons = dict(sorted(rejection_reasons.items()))
         metrics = portfolio.get("metrics") if isinstance(portfolio, dict) else None
         metrics = metrics if isinstance(metrics, list) else []
         currency = portfolio.get("currency") if isinstance(portfolio, dict) else None
+        # IF 各合约是独立资金池，这里只透传按完整 ID 索引的报告，不做账户合并。
+        futures = portfolio.get("futures") if isinstance(portfolio, dict) else None
 
         # 交易/持仓拼接：交易 timestamp 为秒级，直接按其排序
         all_trades: list[dict[str, Any]] = []
@@ -551,6 +627,9 @@ class BacktestService:
         return {
             "metrics": metrics,
             "currency": currency,
+            **order_counts,
+            "orders_rejected_by_reason": rejection_reasons,
+            "futures": futures,
             "trades": all_trades,
             "equity_curve": merged_curve,
             "positions": all_positions,
@@ -1311,15 +1390,14 @@ class BacktestService:
             return json.load(f)
 
     def _update_task_status(self, task_id: Any, status: str):
-        """更新任务状态"""
-        task = self._load_task(task_id)
-        if task:
-            task["status"] = status
-            task["updated_at"] = datetime.now().isoformat()
-
-            task_file = self._get_task_file(task_id)
-            with open(task_file, "w", encoding="utf-8") as f:
-                json.dump(task, f, indent=2, ensure_ascii=False, default=str)
+        """更新任务状态（持锁读改写，避免与摘要/停止写入互相覆盖）。"""
+        task_file = self._get_task_file(task_id)
+        with _task_file_lock(task_file):
+            task = self._load_task(task_id)
+            if task:
+                task["status"] = status
+                task["updated_at"] = datetime.now().isoformat()
+                atomic_write_json(task_file, task)
 
     def _metrics_summary_from_result(self, result: dict) -> dict:
         """提取列表页摘要指标（total_return / max_drawdown）+ 完整指标字典 metrics。
@@ -1473,16 +1551,13 @@ class BacktestService:
         return self._metrics_summary_from_result(result)
 
     def _save_task_file(self, task_file: Path, task: dict) -> None:
-        with open(task_file, "w", encoding="utf-8") as f:
-            json.dump(task, f, indent=2, ensure_ascii=False, default=str)
+        with _task_file_lock(task_file):
+            atomic_write_json(task_file, task)
 
     def _save_result(self, task_id: Any, result: dict):
-        """保存回测结果"""
+        """保存回测结果（原子替换，避免进程中断留下截断 JSON）"""
         result_file = self._get_result_file(task_id)
-
-        with open(result_file, "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2, ensure_ascii=False, default=str)
-
+        atomic_write_json(result_file, result)
         self.logger.info(f"保存回测结果: {result_file}")
 
     def complete_task(self, task_id: Any, result: dict) -> None:

@@ -22,10 +22,13 @@ ASSET_MODELS = {
     "futures": FuturesInstrument,
 }
 
-_VIEW_COLUMNS = (
-    "instrument_id, asset_class, instrument_class, venue, raw_symbol, "
-    "name, status, listed_at, delisted_at"
-)
+#: 股票市场 → venue 集合；market 只对 stock 生效（crypto/futures 没有市场维度）
+STOCK_MARKET_VENUES: dict[str, tuple[str, ...]] = {
+    "cn_a": ("XSHG", "XSHE", "BJSE"),
+    "us": ("XNYS", "XNAS"),
+}
+
+_VIEW_COLUMNS = "instrument_id, asset_class, instrument_class, venue, raw_symbol, name, status, listed_at, delisted_at"
 
 
 def _json_or_empty(value: str | None) -> dict:
@@ -34,7 +37,7 @@ def _json_or_empty(value: str | None) -> dict:
     try:
         parsed = json.loads(value)
         return parsed if isinstance(parsed, dict) else {}
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return {}
 
 
@@ -88,10 +91,16 @@ def _asset_query(
     product: str | None,
     quote: str | None,
     instrument_ids: list[str] | None = None,
+    market: str | None = None,
 ):
     query = db.query(model)
     if venue:
         query = query.filter(model.venue == venue.strip().upper())
+    if market:
+        venues = STOCK_MARKET_VENUES.get(market)
+        if venues is None:
+            raise ValueError(f"未知股票市场: {market!r}（可选 {', '.join(STOCK_MARKET_VENUES)}）")
+        query = query.filter(model.venue.in_(venues))
     if status:
         query = query.filter(model.status == status)
     if q:
@@ -124,6 +133,7 @@ def list_instruments(
     instrument_ids: list[str] | None = None,
     limit: int = 100,
     offset: int = 0,
+    market: str | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     if asset_class:
         model = ASSET_MODELS[asset_class]
@@ -138,6 +148,7 @@ def list_instruments(
             product=product,
             quote=quote,
             instrument_ids=instrument_ids,
+            market=market,
         )
         total = query.count()
         rows = query.offset(offset).limit(limit).all()

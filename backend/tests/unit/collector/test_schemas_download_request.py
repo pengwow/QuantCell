@@ -1,8 +1,9 @@
 """DownloadCryptoRequest 校验测试。
 
-请求只认 ``instrument_ids``；旧字段（symbols/exchange/market/candle_type/
-asset_class/save_dir）由 ``extra="forbid"`` 直接 422。data_type × 市场口径的
-相容性校验在 ``instrument_resolver.validate_collection_data_type``，
+请求只认 ``instrument_ids``；旧字段（symbols/exchange/candle_type/
+asset_class/save_dir）由 ``extra="forbid"`` 直接 422。``market`` 自美股采集起是
+合法字段（cn_a / us，只对 stock 生效），非法值由 Literal 拒绝。
+data_type × 市场口径的相容性校验在 ``instrument_resolver.validate_collection_data_type``，
 见 ``test_instrument_resolver.py``。
 """
 
@@ -36,7 +37,6 @@ class TestIdentity:
         [
             ("symbols", ["BTCUSDT"]),
             ("exchange", "binance"),
-            ("market", "spot"),
             ("candle_type", "spot"),
             ("asset_class", "crypto"),
             ("save_dir", "/tmp/x"),
@@ -46,6 +46,29 @@ class TestIdentity:
         """旧字段必须 422：同时接受两套口径会出现自相矛盾的请求。"""
         with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
             DownloadCryptoRequest(**make_req(interval=["15m"], **{legacy_field: value}))
+
+
+class TestStockMarketScope:
+    """market / scope / only_missing 的取值与组合约束（美股采集入口）。"""
+
+    def test_market_accepts_only_stock_markets(self):
+        assert DownloadCryptoRequest(**make_req(interval=["15m"], market="us")).market == "us"
+        with pytest.raises(ValidationError, match="cn_a"):
+            DownloadCryptoRequest(**make_req(interval=["15m"], market="spot"))
+
+    def test_scope_market_requires_us_market(self):
+        with pytest.raises(ValidationError, match="scope=market"):
+            DownloadCryptoRequest(scope="market", interval=["1d"])
+        with pytest.raises(ValidationError, match="scope=market"):
+            DownloadCryptoRequest(scope="market", market="cn_a", interval=["1d"])
+
+    def test_scope_market_rejects_instrument_ids(self):
+        with pytest.raises(ValidationError, match="不要传 instrument_ids"):
+            DownloadCryptoRequest(scope="market", market="us", instrument_ids=["AAPL.XNAS"], interval=["1d"])
+
+    def test_only_missing_requires_market_scope(self):
+        with pytest.raises(ValidationError, match="only_missing"):
+            DownloadCryptoRequest(**make_req(interval=["1d"], only_missing=True))
 
 
 class TestDataTypeAndInterval:
@@ -93,3 +116,19 @@ def test_max_workers_validation():
         DownloadCryptoRequest(**make_req(interval=["15m"], max_workers=0))
     with pytest.raises(ValidationError):
         DownloadCryptoRequest(**make_req(interval=["15m"], max_workers=9))
+
+
+def test_quick_collect_payload_from_symbols_pane_accepted():
+    """前端标的页快捷批量采集的请求形状：只含 ID 与采集参数，后端必须接受。"""
+    payload = {
+        "instrument_ids": ["BTCUSDT.BINANCE", "ETHUSDT-PERP.BINANCE"],
+        "interval": ["15m", "1h", "1d"],
+        "start": "2026-11-11",
+        "end": "2026-12-11",
+        "max_workers": 4,
+        "mode": "inc",
+        "data_type": "kline",
+    }
+    req = DownloadCryptoRequest(**payload)
+    assert req.instrument_ids == payload["instrument_ids"]
+    assert req.interval == payload["interval"]

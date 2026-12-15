@@ -69,6 +69,20 @@ def test_default_leverage_keeps_parity():
     assert _decide(1.0) == pytest.approx(10.0, rel=1e-6)
 
 
+def test_if_passes_ratio_to_rust_single_multiplier_sizing_point():
+    strategy = _AlwaysBuy()
+    adapter = RustStrategyAdapter(
+        strategy,
+        initial_cash=10_000.0,
+        instrument_id="IF2512.CFFEX",
+        future_target_ratio=True,
+    )
+    bar = {"close": 4000.0, "open": 4000.0, "high": 4000.0, "low": 4000.0, "volume": 1.0}
+    decision = adapter.decide(bar)
+    # 0.1 是权益比例，不是 0.1 手或已经除过 300 的数量；Rust sink 负责取整。
+    assert decision["target_position"] == pytest.approx(0.1, rel=1e-6)
+
+
 class _EventStrategy(_AlwaysBuy):
     def __init__(self):
         super().__init__()

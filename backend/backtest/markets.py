@@ -83,24 +83,30 @@ def _stock_instrument_classes() -> list[dict[str, Any]]:
 
 def get_capabilities() -> dict[str, Any]:
     """回测专用旧描述符；由共享目录 + backtest 能力矩阵重建。"""
-    markets = {(item["asset_class"], item["instrument_class"]): item for item in get_feature_markets("backtest")}
+    feature_entries = get_feature_markets("backtest")
+    markets = {(item["asset_class"], item["venue"], item["instrument_class"]): item for item in feature_entries}
     asset_classes: list[dict[str, Any]] = []
     for catalog_asset in get_asset_catalog():
         asset_key = catalog_asset["key"]
-        ready = any(item["asset_class"] == asset_key and item["status"] == "ready" for item in markets.values())
+        asset_entries = [item for item in feature_entries if item["asset_class"] == asset_key]
+        ready = any(item["status"] == "ready" for item in asset_entries)
         disabled_reason = None
         if not ready:
             disabled_reason = next(
-                (
-                    item["disabled_reason"]
-                    for item in markets.values()
-                    if item["asset_class"] == asset_key and item.get("disabled_reason")
-                ),
+                (item["disabled_reason"] for item in asset_entries if item.get("disabled_reason")),
                 None,
             )
         instrument_classes: list[dict[str, Any]] = []
         for item in catalog_asset["instrument_classes"]:
-            market = markets.get((asset_key, item["key"]))
+            # 同一 class 在不同 venue 的可用性不同；期货描述符取唯一 ready 的 CFFEX。
+            market = next(
+                (
+                    entry
+                    for (asset, _venue, class_name), entry in markets.items()
+                    if asset == asset_key and class_name == item["key"] and entry["status"] == "ready"
+                ),
+                None,
+            )
             payload: dict[str, Any] = {
                 "key": item["key"],
                 "intervals": list(market.get("intervals", item["intervals"])) if market else list(item["intervals"]),
@@ -124,7 +130,12 @@ def get_capabilities() -> dict[str, Any]:
             "venues": [venue["key"] for venue in catalog_asset["venues"]],
             "instrument_classes": instrument_classes,
         }
-        if disabled_reason:
+        if asset_key == "futures" and ready:
+            # 共享 catalog 保留全部交易所；当前回测只暴露已实现的 CFFEX IF。
+            futures_class = next(item for item in instrument_classes if item["key"] == "futures")
+            futures_class["market"] = "cffex_if"
+            entry["venues"] = ["CFFEX"]
+        if disabled_reason and not (asset_key == "futures" and ready):
             entry["disabled_reason"] = disabled_reason
         asset_classes.append(entry)
     return {"asset_classes": asset_classes}
@@ -170,7 +181,22 @@ def resolve_selection(
 
     if asset == "futures":
         ensure_supported("backtest", "futures", normalized_venue, "futures")
-        raise AssertionError("unreachable: futures backtest must stay disabled")
+        # 函数内 import：仅期货选择加载 IF 身份规则，不影响 crypto/stock 冷启动。
+        from market.cffex_if.share import cffex_if_spec
+
+        for item in parsed:
+            try:
+                cffex_if_spec(str(item))
+            except ValueError as exc:
+                raise MarketSelectionError("invalid_futures_spec", str(exc)) from exc
+        return ResolvedSelection(
+            asset_class="futures",
+            venue=normalized_venue,
+            instrument_class="futures",
+            instrument_ids=tuple(str(item) for item in parsed),
+            currency="CNY",
+            market="cffex_if",
+        )
 
     if asset == "crypto":
         classes = {"swap" if _is_crypto_swap(str(item)) else "spot" for item in parsed}

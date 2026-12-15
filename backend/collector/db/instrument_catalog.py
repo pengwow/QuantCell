@@ -1,7 +1,7 @@
 """旧 `crypto_symbols` 行 → `crypto_instruments` 行的纯转换函数。
 
 放在 db 层而不是迁移文件里，是为了让单测直接覆盖转换规则，不依赖
-Alembic/SQLite；迁移 54 只负责建表、批量写入和 legacy 降级。
+Alembic/SQLite；目录迁移 55（原 54）负责建表并调用这里的合并、降级逻辑。
 """
 
 from __future__ import annotations
@@ -15,6 +15,9 @@ from typing import Any
 import sqlalchemy as sa
 
 from instrument_ids import crypto_instrument_id
+from utils.logger import LogType, get_logger
+
+logger = get_logger(__name__, LogType.DATABASE)
 
 CRYPTO_INSTRUMENT_CLASSES = frozenset({"spot", "swap"})
 INSTRUMENT_STATUSES = frozenset({"active", "suspended", "delisted"})
@@ -107,53 +110,59 @@ INSERT INTO crypto_instruments (
 
 
 def migrate_legacy_crypto(connection: sa.Connection) -> dict[str, int]:
-    """把 crypto_symbols 数据搬进 crypto_instruments，并降级旧表。
+    """把 crypto_symbols 中缺失的数据并入 crypto_instruments，再降级旧表。
 
-    幂等：新表已有数据时跳过（启动时 create_all 可能已建空表）；
-    旧表不存在时也跳过（新库 / 已迁移）。仅供启动流程和迁移 54 调用。
+    新表已有行以新表为准，不能用整表非空作为跳过条件：上次迁移可能只写入
+    一部分，或新表在迁移前已有其他标的。旧表派生 ID 若在旧表内部重复，
+    无法判断保留哪一行，必须在任何写入和改名之前报错；若只与新表重复，
+    记录审计日志后跳过。旧表不存在表示新库或已完成迁移，保持无操作。
     """
     inspector = sa.inspect(connection)
     if not inspector.has_table("crypto_symbols"):
         return {"legacy_rows": 0, "inserted": 0, "skipped": 1}
     if not inspector.has_table("crypto_instruments"):
         raise RuntimeError("crypto_symbols 存在但 crypto_instruments 不存在，无法迁移")
-
-    existing = connection.execute(sa.text("SELECT COUNT(*) FROM crypto_instruments")).scalar_one()
-    if existing:
-        return {"legacy_rows": existing, "inserted": 0, "skipped": 1}
     if inspector.has_table("crypto_symbols_legacy"):
         raise RuntimeError("crypto_symbols_legacy 已存在，无法降级 crypto_symbols")
 
     rows = connection.execute(
         sa.text(
-            "SELECT symbol, base, quote, exchange, active, is_deleted, "
+            "SELECT id, symbol, base, quote, exchange, active, is_deleted, "
             "precision, limits, type, created_at, updated_at FROM crypto_symbols"
         )
     ).mappings()
     legacy_rows = [dict(row) for row in rows]
-    dated = [row for row in legacy_rows if is_dated_future(row.get("symbol"))]
+    dated_count = sum(is_dated_future(row.get("symbol")) for row in legacy_rows)
     converted = [legacy_crypto_to_row(row) for row in legacy_rows if not is_dated_future(row.get("symbol"))]
 
-    duplicates = sorted(
-        value for value, count in Counter(row["instrument_id"] for row in converted).items() if count > 1
-    )
+    id_counts = Counter(row["instrument_id"] for row in converted)
+    duplicates = sorted(instrument_id for instrument_id, count in id_counts.items() if count > 1)
     if duplicates:
         raise RuntimeError(f"crypto_symbols 迁移出现重复 instrument_id: {duplicates}")
 
-    if converted:
-        connection.execute(sa.text(_INSERT_SQL), converted)
+    existing_ids = set(connection.execute(sa.text("SELECT instrument_id FROM crypto_instruments")).scalars().all())
+    pending = [row for row in converted if row["instrument_id"] not in existing_ids]
+    overlapping_ids = sorted({row["instrument_id"] for row in converted} & existing_ids)
+    if overlapping_ids:
+        logger.warning("crypto_symbols 迁移保留新表已有行，跳过旧表重复 instrument_id: " + ", ".join(overlapping_ids))
 
-    old_count = connection.execute(sa.text("SELECT COUNT(*) FROM crypto_symbols")).scalar_one()
-    new_count = connection.execute(sa.text("SELECT COUNT(*) FROM crypto_instruments")).scalar_one()
-    if new_count != len(converted):
-        raise RuntimeError(f"crypto_symbols 迁移行数不一致: 应插入 {len(converted)}，实际 {new_count}")
+    if pending:
+        connection.execute(sa.text(_INSERT_SQL), pending)
+
+    # 校验本次需要保留的旧身份全部存在，而不是比较新表总数和本次转换数；
+    # 新表在迁移前已有的无关标的不能计入本次插入，也不能造成误判。
+    expected_ids = {row["instrument_id"] for row in converted}
+    verified_ids = set(connection.execute(sa.text("SELECT instrument_id FROM crypto_instruments")).scalars().all())
+    missing_ids = sorted(expected_ids - verified_ids)
+    if missing_ids:
+        raise RuntimeError(f"crypto_symbols 迁移后缺少 instrument_id: {missing_ids}")
 
     connection.execute(sa.text("ALTER TABLE crypto_symbols RENAME TO crypto_symbols_legacy"))
     return {
-        "legacy_rows": old_count,
-        "inserted": new_count,
+        "legacy_rows": len(legacy_rows),
+        "inserted": len(pending),
         "skipped": 0,
-        "skipped_dated": len(dated),
+        "skipped_dated": dated_count,
     }
 
 

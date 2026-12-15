@@ -33,6 +33,9 @@ import type { MetricColor } from './metricCards';
 import { formatMetricValue, visibleMetricCards } from './metricCards';
 import TradeTable, { type Trade } from '../../components/TradeTable';
 import EquityResultPanel from './EquityResultPanel';
+import FuturesResultPanel from './FuturesResultPanel';
+import OrderStats from './OrderStats';
+import { isCffexMetadata } from './futuresResult';
 import {
   buildLeverageMap,
   type BacktestFill,
@@ -179,6 +182,10 @@ interface BacktestResponse {
     end_time: string;
     initial_cash?: number;
     capital_mode?: string;
+    asset_class?: string;
+    venue?: string;
+    currency?: string;
+    futures_account?: import('@/types/backtest').FuturesAccountAssumptions | null;
     // 创建回测时的杠杆配置（提交体落在 backtest_config 里，旧任务缺失）
     margin_specs?: EffectiveMarginSpec[];
     // 创建回测时的策略参数（后端入库时随 backtest_config 保存；旧任务可能缺失）
@@ -210,10 +217,18 @@ interface BacktestResponse {
   shortfall_count?: number;
   liquidation_events?: LiquidationEventRecord[];
   insurance_fund_loss?: number;
+  /** 订单守门计数：后端详情按当前品种/组合视图返回，旧结果缺省 */
+  orders_accepted?: number;
+  orders_rejected?: number;
+  orders_cancelled?: number;
+  /** 当前品种或组合视图的拒单原因码计数；旧任务缺省。 */
+  orders_rejected_by_reason?: Record<string, number>;
   // cascade 策略决策记录（回测结束后从录制 JSONL 采集；非 cascade 策略无此字段）
   decisions?: CascadeDecisionRecord[];
-  market_metadata?: import('@/types/backtest').MarketMetadata | Record<string, import('@/types/backtest').MarketMetadata> | null;
+  market_metadata?: import('@/types/backtest').AnyMarketMetadata | Record<string, import('@/types/backtest').AnyMarketMetadata> | null;
   fee_model?: import('@/types/backtest').MarketFeeModel | null;
+  /** CFFEX IF 账户、费用与事件；旧结果整体缺失时由结果面板安全降级。 */
+  futures?: import('@/types/backtest').FuturesResult | Record<string, import('@/types/backtest').FuturesResult> | null;
   currency?: string | null;
   status: string;
   created_at: string;
@@ -468,11 +483,21 @@ const BacktestDetail = () => {
             ? String(t('backtest_contract_futures'))
             : undefined;
   const venueLabel = typeof backtestConfig.venue === 'string' && backtestConfig.venue ? backtestConfig.venue : '—';
+  const metadataForMarket = backtestData.market_metadata;
+  const hasCffexMetadata = metadataForMarket && typeof metadataForMarket === 'object'
+    ? ('market' in metadataForMarket || 'instrument_class' in metadataForMarket || 'instrument_id' in metadataForMarket)
+      ? isCffexMetadata(metadataForMarket)
+      : Object.values(metadataForMarket).some((item) => isCffexMetadata(item))
+    : false;
+  const isFuturesResult =
+    backtestConfig.asset_class === 'futures' || Boolean(backtestData.futures) || hasCffexMetadata;
   const currency = legacyConfig
     ? '—'
-    : typeof backtestConfig.base_currency === 'string' && backtestConfig.base_currency
-      ? backtestConfig.base_currency
-      : backtestConfig.asset_class === 'stock' ? 'CNY' : 'USDT';
+    : typeof backtestConfig.currency === 'string' && backtestConfig.currency
+      ? backtestConfig.currency
+      : typeof backtestConfig.base_currency === 'string' && backtestConfig.base_currency
+        ? backtestConfig.base_currency
+        : backtestConfig.asset_class === 'stock' || isFuturesResult ? 'CNY' : 'USDT';
   // 生效规格优先（引擎回填的实际值）；旧任务没有结果字段，回退到任务配置，
   // 后者没有 bracket_source，前端标注为「配置回显」
   const effectiveSpecs: EffectiveMarginSpec[] =
@@ -647,6 +672,14 @@ const BacktestDetail = () => {
               </div>
             )}
           </div>
+          {/* 订单守门计数：非期货在此展示原因；期货原因已在专用结果面板展示 */}
+          <OrderStats
+            accepted={backtestData.orders_accepted}
+            rejected={backtestData.orders_rejected}
+            cancelled={backtestData.orders_cancelled}
+            reasons={backtestData.orders_rejected_by_reason}
+            showReasons={!isFuturesResult}
+          />
           {/* 策略参数独占一块：参数条目数量不定，塞进 Descriptions 格子会显示不全 */}
           <div>
             <div className="bt-subhead">{t('strategy_params')}</div>
@@ -778,8 +811,25 @@ const BacktestDetail = () => {
           </Flex>
         </Card>
 
-        {backtestData.market_metadata && (
-          <EquityResultPanel metadata={backtestData.market_metadata} feeModel={backtestData.fee_model} />
+        {isFuturesResult ? (
+          <FuturesResultPanel
+            metadata={backtestData.market_metadata}
+            futures={backtestData.futures}
+            feeModel={backtestData.backtest_config?.futures_account ?? backtestData.fee_model}
+            forceFutures
+            instrumentIds={instrumentIds}
+            selectedInstrument={selectedInstrument}
+            requestedStart={backtestConfig.start_time}
+            requestedEnd={backtestConfig.end_time}
+            rejectionReasons={backtestData.orders_rejected_by_reason}
+          />
+        ) : (
+          backtestData.market_metadata && (
+            <EquityResultPanel
+              metadata={backtestData.market_metadata as import('@/types/backtest').MarketMetadata | Record<string, import('@/types/backtest').MarketMetadata>}
+              feeModel={backtestData.fee_model}
+            />
+          )
         )}
 
         {/* 绩效分析图表 */}

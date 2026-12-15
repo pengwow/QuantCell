@@ -145,7 +145,8 @@ def test_map_rust_result_passes_margin_fields():
     class _FakeRustResult:
         total_pnl = 0.0
         orders_accepted = 0
-        orders_rejected = 0
+        orders_rejected = 2
+        orders_rejected_by_reason = {"insufficient_margin": 2}
         fills = 0
         final_nav = 10_000.0
         max_drawdown_pct = 0.0
@@ -204,6 +205,7 @@ def test_map_rust_result_passes_margin_fields():
     ]
     assert mapped.liquidation_count == 1
     assert mapped.shortfall_count == 2
+    assert mapped.orders_rejected_by_reason == {"insufficient_margin": 2}
 
 
 def test_map_rust_result_defaults_when_margin_fields_absent():
@@ -233,3 +235,4 @@ def test_map_rust_result_defaults_when_margin_fields_absent():
     assert mapped.margin_specs_effective == []
     assert mapped.liquidation_count == 0
     assert mapped.shortfall_count == 0
+    assert mapped.orders_rejected_by_reason == {}

@@ -8,27 +8,33 @@ import { ASSET_CLASS_BY_KEY, type AssetClass } from './assetCatalog';
 /**
  * 非加密资产的水位卡。
  *
- * - stock：读真实 `GET /data/archive/watermark?asset_class=stock`（行数 / 标的数 / 交易日区间），
- *   K 线已统一存 parquet，体积在「存储用量」按数据类型统计；
+ * - stock：读真实 `GET /data/archive/watermark?asset_class=stock&market=...`，A 股与美股
+ *   分两行 KPI（行数 / 标的数 / 交易日区间），**不把美股行数算进 A 股卡**；
  * - futures：归档根未接，只展示目标路径，不补 0 行。
  */
 export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetClass, 'crypto'> }) {
   const { t } = useTranslation();
   const spec = ASSET_CLASS_BY_KEY[asset];
-  const [stockWm, setStockWm] = useState<ArchiveWatermarkResponse | null>(null);
+  const [stockWm, setStockWm] = useState<Partial<Record<'cn_a' | 'us', ArchiveWatermarkResponse>>>({});
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    if (asset !== 'stock') return;
+    if (asset !== 'stock') return undefined;
     let cancelled = false;
     setLoading(true);
-    dataApi
-      .getArchiveWatermark({ asset_class: 'stock' })
-      .then((res) => {
-        if (!cancelled) setStockWm(res);
-      })
-      .catch((error) => {
-        console.error('Load stock watermark failed:', error);
+    Promise.all(
+      (['cn_a', 'us'] as const).map((market) =>
+        dataApi
+          .getArchiveWatermark({ asset_class: 'stock', market })
+          .then((res) => [market, res] as const)
+          .catch((error) => {
+            console.error(`Load stock watermark failed (${market}):`, error);
+            return [market, undefined] as const;
+          }),
+      ),
+    )
+      .then((pairs) => {
+        if (!cancelled) setStockWm(Object.fromEntries(pairs));
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -39,7 +45,6 @@ export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetCla
   }, [asset]);
 
   if (asset === 'stock') {
-    const watermarks = stockWm?.watermarks ?? [];
     return (
       <Card
         className="qc-card"
@@ -48,23 +53,38 @@ export default function AssetWatermarkStrip({ asset }: { asset: Exclude<AssetCla
       >
         {loading ? (
           <div className="qc-empty">{t('loading')}</div>
-        ) : watermarks.length === 0 ? (
-          <div className="qc-empty">{t('dm_asset_wm_stock_empty')}</div>
         ) : (
           <div className="qc-kpi-grid">
-            {watermarks.map((wm) => (
-              <div className="qc-kpi" key={wm.kind}>
-                <div className="qc-kpi-top">
-                  <span className="qc-kpi-lb qc-mono">{t('dm_kind_stock_kline')}</span>
-                  <span className="qc-chip ok">{t('dm_asset_ready')}</span>
+            {(['cn_a', 'us'] as const).map((market) => {
+              const wm = stockWm[market]?.watermarks?.[0];
+              const marketLabel = t(market === 'us' ? 'dm_market_us' : 'dm_market_cn_a');
+              if (!wm) {
+                // 该市场还没采集：给一张明确的空卡，不混进另一个市场的行数里
+                return (
+                  <div className="qc-kpi" key={market}>
+                    <div className="qc-kpi-top">
+                      <span className="qc-kpi-lb qc-mono">{marketLabel}</span>
+                      <span className="qc-chip quiet">{t('dm_stock_daily_missing')}</span>
+                    </div>
+                    <div className="qc-kpi-num">0</div>
+                    <div className="qc-kpi-sub">{t('dm_asset_no_data')}</div>
+                  </div>
+                );
+              }
+              return (
+                <div className="qc-kpi" key={market}>
+                  <div className="qc-kpi-top">
+                    <span className="qc-kpi-lb qc-mono">{marketLabel}</span>
+                    <span className="qc-chip ok">{t('dm_asset_ready')}</span>
+                  </div>
+                  <div className="qc-kpi-num">{wm.total_rows.toLocaleString()}</div>
+                  <div className="qc-kpi-sub">
+                    {wm.symbol_count} {t('dm_col_symbol')}
+                    {wm.earliest_date && wm.latest_date ? ` · ${wm.earliest_date} ~ ${wm.latest_date}` : ''}
+                  </div>
                 </div>
-                <div className="qc-kpi-num">{wm.total_rows.toLocaleString()}</div>
-                <div className="qc-kpi-sub">
-                  {wm.symbol_count} {t('dm_col_symbol')}
-                  {wm.earliest_date && wm.latest_date ? ` · ${wm.earliest_date} ~ ${wm.latest_date}` : ''}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
         <div className="qc-footnote">

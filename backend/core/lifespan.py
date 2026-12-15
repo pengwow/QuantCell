@@ -13,6 +13,7 @@ import threading
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime
+from pathlib import Path
 
 from collector.db import init_db
 from observability.memory_sentinel import memory_sentinel_loop
@@ -32,8 +33,8 @@ from plugins.event_bus import event_bus
 from realtime.engine import RealtimeEngine
 from realtime.routes import setup_routes
 from realtime.ws_push import make_aggtrade_push_consumer, make_depth_push_consumer
+from services.instrument_sync import instrument_sync_manager, sync_missing_asset_classes
 from services.model_registry import seed_demo_models
-from services.symbol_sync import symbol_sync_manager
 from settings.schema import backfill_descriptions
 from utils.config_manager import get_flag, load_system_configs
 from utils.secret_key_manager import initialize_secret_key
@@ -191,7 +192,12 @@ async def lifespan(app: FastAPI):
     # 启动时异步初始化数据库
     await asyncio.to_thread(init_database)
 
-    # 恢复扫描：上一进程残留的 running worker 线程已不存在，经状态机收口为 interrupted。
+    # 死驱动线程监护必须在生产 lifespan 显式启动；initialize() 仅保留给旧恢复路径。
+    from worker.strategy_manager import worker_system
+
+    worker_system.start_monitoring()
+
+    # 恢复扫描：只有能取得 Worker 所有权锁，才说明旧所有者已消失。
     # 在主 loop 直接 await（不走 to_thread 短暂 loop），让状态变更事件能正常派发到前端
     await _mark_interrupted_workers()
 
@@ -264,7 +270,7 @@ async def lifespan(app: FastAPI):
     proxy_enabled_bool = str(proxy_enabled).strip().lower() in ["1", "true", "yes"]
 
     # 配置同步管理器的代理设置
-    symbol_sync_manager.set_proxy_config(
+    instrument_sync_manager.set_proxy_config(
         enabled=proxy_enabled_bool,
         url=proxy_url if proxy_url is not None else "",
         username=proxy_username if proxy_username is not None else "",
@@ -281,35 +287,30 @@ async def lifespan(app: FastAPI):
     )
 
     # 将调度器设置到同步管理器
-    symbol_sync_manager.set_scheduler(traditional_scheduler)
+    instrument_sync_manager.set_scheduler(traditional_scheduler)
 
     # 将同步管理器保存到应用状态
-    app.state.symbol_sync_manager = symbol_sync_manager
+    app.state.instrument_sync_manager = instrument_sync_manager
 
-    # 延迟执行货币对数据同步，避免阻塞启动流程
-    async def delayed_symbol_sync():
-        """延迟同步货币对数据，确保系统配置已完全加载"""
+    # 延迟执行标的目录同步，避免阻塞启动流程
+    async def delayed_instrument_sync():
+        """延迟同步标的目录：按目标键（crypto / stock:cn_a / stock:us / futures）逐个检查，缺失的才触发"""
         try:
             # 延迟30秒，等待系统完全启动
             await asyncio.sleep(30)
-            logger.info("开始延迟同步货币对数据...")
-
-            if not symbol_sync_manager.check_symbols_exist():
-                logger.warning("未检测到有效的货币对数据，触发主动同步...")
-                sync_result = await symbol_sync_manager.async_perform_sync(exchange="binance")
-                if sync_result.get("success"):
-                    logger.info(f"货币对数据同步成功: {sync_result.get('message')}")
-                else:
-                    logger.error(f"货币对数据同步失败: {sync_result.get('message')}")
+            logger.info("开始延迟标的目录同步检查...")
+            synced = await sync_missing_asset_classes()
+            if synced:
+                logger.info(f"标的目录缺失同步完成: {', '.join(synced)}")
             else:
-                logger.info("货币对数据检查通过，无需同步")
+                logger.info("所有同步目标的标的目录数据均存在，无需同步")
         except Exception as e:
-            logger.error(f"延迟同步货币对数据时发生错误: {e}")
+            logger.error(f"延迟标的目录同步时发生错误: {e}")
 
     # 启动后台任务执行同步，不阻塞主流程
-    symbol_sync_task = asyncio.create_task(delayed_symbol_sync())
-    app.state.symbol_sync_task = symbol_sync_task
-    logger.info("货币对数据同步将在30秒后异步执行")
+    instrument_sync_task = asyncio.create_task(delayed_instrument_sync())
+    app.state.instrument_sync_task = instrument_sync_task
+    logger.info("标的目录同步检查将在30秒后异步执行")
 
     # 异步启动新的定时任务管理器
     await asyncio.to_thread(scheduled_task_manager.start)
@@ -449,6 +450,16 @@ async def lifespan(app: FastAPI):
     task_notices.bind_event_loop(asyncio.get_running_loop())
 
     def _run_task_compensations() -> None:
+        # 多 uvicorn worker 时每个进程都会走 lifespan；补偿会把其他进程正在运行的
+        # 任务误判为 interrupted，因此用数据目录文件锁选主，只有 leader 执行。
+        from utils.paths import get_persistent_dir
+        from utils.process_leader import try_acquire_startup_leadership
+
+        data_dir = get_persistent_dir("data", Path(__file__).resolve().parent.parent / "data")
+        if not try_acquire_startup_leadership(data_dir):
+            logger.info("[启动补偿] 其他进程已持有启动领导权，本进程跳过任务补偿")
+            return
+
         # 函数内 import：五个任务域模块较重（引擎/采集栈），且 lifespan 顶层
         # import 会放大环引风险（routes → services → lifespan 的模块图不稳定）
         from backtest.routes import compensate_interrupted_tasks as _backtest_comp
@@ -552,8 +563,8 @@ async def lifespan(app: FastAPI):
 
     # 步骤 6: 取消后台任务
     try:
-        if hasattr(app.state, "symbol_sync_task") and not app.state.symbol_sync_task.done():
-            app.state.symbol_sync_task.cancel()
+        if hasattr(app.state, "instrument_sync_task") and not app.state.instrument_sync_task.done():
+            app.state.instrument_sync_task.cancel()
             logger.info("已取消货币对同步任务")
     except Exception as e:
         logger.error(f"取消货币对同步任务失败: {e}")
@@ -705,18 +716,34 @@ async def _mark_interrupted_workers():
 
         stale_ids = await asyncio.to_thread(_scan_stale_ids)
         marked = 0
+        skipped_live_owners = 0
         for worker_id in stale_ids:
-            # pid=None：旧进程的驱动线程已消亡，残留 pid 不再有效
-            if await worker_state_manager.transition(worker_id, "interrupted", pid=None):
-                marked += 1
-                # P2-01：worker 重启收口计数（本次启动补记上次会话中断数，语义见指标 help）
-                inc_worker_restart(worker_id)
-            else:
-                # 转换表拒绝（如该 worker 已被并发标为 stopped），尊重现值跳过
-                logger.info(f"Worker {worker_id} 恢复收口被状态机拒绝，保持现有状态")
+            # 函数内 import 避免 lifespan 模块加载期拉起完整 worker 依赖链。
+            from worker.worker_ownership import WorkerOwnership
+
+            ownership = WorkerOwnership(worker_id)
+            if not ownership.acquire():
+                skipped_live_owners += 1
+                logger.info(f"Worker {worker_id} 仍被其他后端进程持有，跳过 interrupted 收口")
+                continue
+            try:
+                # 持有所有权直到状态迁移完成，避免解锁后、标记前另一进程启动，
+                # 被这里迟到的 interrupted 覆盖。旧 pid 同时清空。
+                if await worker_state_manager.transition(worker_id, "interrupted", pid=None):
+                    marked += 1
+                    # P2-01：worker 重启收口计数（本次启动补记上次会话中断数）
+                    inc_worker_restart(worker_id)
+                else:
+                    # 转换表拒绝（如该 worker 已被并发标为 stopped），尊重现值跳过
+                    logger.info(f"Worker {worker_id} 恢复收口被状态机拒绝，保持现有状态")
+            finally:
+                ownership.release()
+        if skipped_live_owners:
+            logger.warning(f"跳过 {skipped_live_owners} 个仍由存活后端进程持有的 Worker 恢复收口")
         if stale_ids:
             logger.warning(
-                f"检测到 {len(stale_ids)} 个上次进程残留的 running worker，已收口 interrupted {marked} 个: {stale_ids}"
+                f"检测到 {len(stale_ids)} 个 running worker，已收口 interrupted {marked} 个，"
+                f"存活所有者跳过 {skipped_live_owners} 个: {stale_ids}"
             )
     except Exception:
         # 恢复扫描失败不阻断启动，状态修正等下次重启再补

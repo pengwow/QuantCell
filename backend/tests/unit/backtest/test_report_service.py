@@ -103,6 +103,95 @@ def patched_sources(monkeypatch):
     return install
 
 
+def test_if_report_renders_futures_ledger_without_equity_fee_assumptions(patched_sources):
+    instrument_id = "IF2512.CFFEX"
+    entry = _instrument_entry(instrument_id, [])
+    entry["market_metadata"] = {
+        "instrument_id": instrument_id,
+        "market": "cffex_if",
+        "multiplier": 300,
+        "price_tick": 0.2,
+        "lot_size": 1,
+        "last_trade_date": "2025-12-19",
+        "effective_start": "2025-12-18",
+        "effective_end": "2025-12-19",
+        "limitations": ["固定费率"],
+    }
+    entry["futures"] = {
+        "accounts": [{"instrument_id": instrument_id, "equity": 1_205_999.7, "position": 0.0, "delivered": True}],
+        "settlements": [
+            {"instrument_id": instrument_id, "trade_date": "2025-12-19", "settle_price": 4020.0, "cash_delta": 3000.0}
+        ],
+        "risk_events": [
+            {
+                "instrument_id": instrument_id,
+                "event_type": "delivery",
+                "trade_date": "2025-12-19",
+                "price": 4020.0,
+                "quantity": 1.0,
+            }
+        ],
+    }
+    results = {
+        "results": {
+            "fee_model": {
+                "margin_rate": 0.1,
+                "maintenance_margin_rate": 0.1,
+                "open_fee_rate": 0.000023,
+                "close_fee_rate": 0.000023,
+                "close_today_fee_rate": 0.00023,
+                "delivery_fee_rate": 0.000023,
+            },
+            "market_metadata": entry["market_metadata"],
+            "results_by_instrument": {instrument_id: entry},
+        }
+    }
+    meta = {
+        **_FAKE_META,
+        "backtest_config": {**_FAKE_META["backtest_config"], "asset_class": "futures", "venue": "CFFEX"},
+    }
+    patched_sources(meta=meta, result_obj=results)
+
+    html = rs.render_backtest_report("if-task", instrument_id)
+    assert "CFFEX IF 独立期货账户与结算" in html
+    assert "每日无负债结算" in html
+    assert "现金交割" in html
+    assert "2025-12-19" in html
+    assert "0.00023" in html
+    assert "印花税" not in html
+    assert "T+1=" not in html
+
+
+def test_if_flat_result_report_keeps_entry_after_top_level_metadata(patched_sources):
+    """真实单合约落盘是扁平结构；顶层 metadata 不得覆盖指标/成交/期货账户。"""
+    instrument_id = "IF2512.CFFEX"
+    entry = _instrument_entry(instrument_id, [])
+    entry["futures"] = {
+        "accounts": [{"instrument_id": instrument_id, "equity": 1_205_999.7, "position": 0.0, "delivered": True}],
+        "settlements": [{"instrument_id": instrument_id, "trade_date": "2025-12-19", "settle_price": 4020.0}],
+        "risk_events": [
+            {"instrument_id": instrument_id, "event_type": "delivery", "trade_date": "2025-12-19", "price": 4020.0}
+        ],
+    }
+    results = {
+        "results": {
+            f"{instrument_id}_1d": entry,
+            "portfolio": {},
+            "account": {},
+            "market_metadata": {"instrument_id": instrument_id, "market": "cffex_if", "last_trade_date": "2025-12-19"},
+        }
+    }
+    patched_sources(
+        meta={**_FAKE_META, "backtest_config": {**_FAKE_META["backtest_config"], "asset_class": "futures"}},
+        result_obj=results,
+    )
+
+    data = rs._collect_report_data("if-task", instrument_id)
+    assert data["metrics"] == entry["metrics"]
+    assert data["equity_curve"] == entry["equity_curve"]
+    assert data["futures"] == entry["futures"]
+
+
 def test_render_portfolio_report_contains_core_sections(patched_sources):
     """多标的缺省 instrument_id → 组合视角报告：图内嵌 base64、多品种摘要、成交 symbol 可见。"""
     patched_sources()

@@ -46,6 +46,7 @@ from .models import WorkerStatusHistory
 from .paper_trade_sync import PaperTradeSync
 from .pump_client import PaperKline, as_kline, fetch_paper_klines
 from .risk_config import RiskPnlFeeder, apply_risk_config
+from .worker_ownership import WorkerOwnership
 from .worker_state import worker_state_manager
 
 logger = get_logger(__name__, LogType.APPLICATION)
@@ -284,6 +285,8 @@ class StrategyManager:
         # pop/shutdown/finalize 全程互斥。threading.Lock 可跨 asyncio.run 工作线程。
         # start 使用非阻塞获取拒绝并发；stop 可等待，但等待过程可取消且不占线程。
         self._start_locks: dict[int, threading.Lock] = {}
+        # 跨进程所有权：句柄存活期间其他后端不能启动/收口同一 Worker。
+        self._ownership: dict[int, WorkerOwnership] = {}
         self._starting_workers: set[int] = set()
         self._stopping_workers: set[int] = set()
         self._locks_guard = threading.Lock()
@@ -317,6 +320,10 @@ class StrategyManager:
         self._start_worker_monitor()
 
         logger.info("[StrategyManager] 初始化完成")
+
+    def start_monitoring(self) -> None:
+        """启动与数据库恢复无关的运行时监护，供 FastAPI lifespan 显式调用。"""
+        self._start_worker_monitor()
 
     def _start_worker_monitor(self) -> None:
         """启动进程内 worker 监护线程（幂等，daemon 不阻塞退出）。
@@ -391,6 +398,7 @@ class StrategyManager:
                 self._mark_rl_live_error(worker_id, "驱动线程意外退出且未自愈（监护线程兜底清理）")
                 if self._kernel_runs.get(worker_id) is run:
                     self._kernel_runs.pop(worker_id, None)
+                self._release_ownership(worker_id)
             finally:
                 self._rule_paper_start_lock(worker_id).release()
 
@@ -628,6 +636,7 @@ class StrategyManager:
             return False
         with self._locks_guard:
             self._starting_workers.add(worker_id)
+        acquired_new = False
         try:
             try:
                 with get_db_session() as db:
@@ -648,6 +657,13 @@ class StrategyManager:
                     if axon_worker.install_rust_logging():
                         logger.info("[StrategyManager] Rust 日志桥已安装（WARN+ 转发至 axon_quant.rust logger）")
 
+                    # 先拒绝本进程内尚未收口的旧 Driver，再占跨进程所有权。
+                    self._reject_residual_start(worker_id)
+                    # 先占跨进程所有权，再写 starting：另一个后端仍持有该 Worker
+                    # 时，本进程不能创建第二个 Driver，也不能改写对方状态。
+                    allowed, acquired_new = self._acquire_ownership(worker_id)
+                    if not allowed:
+                        raise WorkerAlreadyRunningException(worker_id)
                     # 必须等生命周期锁到手后再写 starting。否则并发 A 尚未完成
                     # error 收口时，B 会先写 starting，随后抢锁失败且无人收口。
                     started_transition = await worker_state_manager.transition(worker_id, "starting")
@@ -682,11 +698,78 @@ class StrategyManager:
         finally:
             with self._locks_guard:
                 self._starting_workers.discard(worker_id)
+            # 启动失败/被拒且没有运行实例时归还所有权；成功启动的实例继续持有。
+            if acquired_new and worker_id not in self._kernel_runs:
+                self._release_ownership(worker_id)
             lock.release()
 
     def _rule_paper_start_lock(self, worker_id: int) -> threading.Lock:
         with self._locks_guard:
             return self._start_locks.setdefault(worker_id, threading.Lock())
+
+    def _reject_residual_start(self, worker_id: int) -> None:
+        """停止超时留下的活 Driver 必须保留所有权，禁止任何新启动尝试。"""
+        from .state import strategy_registry
+
+        run = self._kernel_runs.get(worker_id)
+        if run is None:
+            return
+        runtime = strategy_registry.get(worker_id)
+        if run.get("stop_requested") or (runtime is not None and runtime.status == "error"):
+            raise RuntimeError("旧 driver 尚未退出并完成收口，请先确认停止状态后再启动")
+        raise WorkerAlreadyRunningException(worker_id)
+
+    def _acquire_ownership(self, worker_id: int) -> tuple[bool, bool]:
+        """启动专用：已有句柄时拒绝重入，避免旧驱动收尾误释放新一代锁。"""
+        with self._locks_guard:
+            existing = self._ownership.get(worker_id)
+        if existing is not None and existing.held:
+            return False, False
+        ownership = WorkerOwnership(worker_id)
+        if not ownership.acquire():
+            return False, False
+        with self._locks_guard:
+            self._ownership[worker_id] = ownership
+        return True, True
+
+    def _release_ownership(self, worker_id: int) -> None:
+        # 部分隔离测试用 __new__ 构造仅含被测字段的 manager；未初始化所有权
+        # 表等同于“没有持有锁”，不能让异常收尾再抛 AttributeError。
+        locks_guard = getattr(self, "_locks_guard", None)
+        ownerships = getattr(self, "_ownership", None)
+        if locks_guard is None or ownerships is None:
+            return
+        with locks_guard:
+            ownership = ownerships.pop(worker_id, None)
+        if ownership is not None:
+            ownership.release()
+
+    def begin_stop_ownership(self, worker_id: int) -> tuple[bool, bool]:
+        """停止前占位。返回 (是否允许, 是否本次新取得)；已有活动所有者不算新取得。"""
+        with self._locks_guard:
+            existing = self._ownership.get(worker_id)
+        if existing is not None and existing.held:
+            return True, False
+        ownership = WorkerOwnership(worker_id)
+        if not ownership.acquire():
+            return False, False
+        with self._locks_guard:
+            self._ownership[worker_id] = ownership
+        return True, True
+
+    def release_prepared_stop(self, worker_id: int, *, acquired_new: bool, only_if_idle: bool = False) -> None:
+        """只回滚停止方本次新取得的句柄；acquired_new=False 时不得碰启动方锁。
+
+        only_if_idle 用于后台停止任务异常：Manager 可能仍持有未退出的 Driver，
+        此时必须保留所有权。状态预检失败的即时回滚不需要该条件。
+        """
+        if not acquired_new:
+            return
+        if only_if_idle and (
+            worker_id in self._kernel_runs or worker_id in self._starting_workers or worker_id in self._stopping_workers
+        ):
+            return
+        self._release_ownership(worker_id)
 
     async def _acquire_lifecycle_lock(self, worker_id: int, *, wait: bool) -> threading.Lock | None:
         """获取 worker 生命周期锁。
@@ -722,9 +805,16 @@ class StrategyManager:
         lock = await self._acquire_lifecycle_lock(worker_id, wait=False)
         if lock is None:
             raise WorkerAlreadyRunningException(worker_id)
+        acquired_new = False
         try:
+            self._reject_residual_start(worker_id)
+            allowed, acquired_new = self._acquire_ownership(worker_id)
+            if not allowed:
+                raise WorkerAlreadyRunningException(worker_id)
             return await self._do_start_strategy_locked(worker_id, worker, db, ref_price)
         finally:
+            if acquired_new and worker_id not in self._kernel_runs:
+                self._release_ownership(worker_id)
             lock.release()
 
     async def _do_start_strategy_locked(
@@ -754,13 +844,7 @@ class StrategyManager:
             logger.info(f"[StrategyManager] Worker {worker.id} 未在注册表中，已兜底注册后继续启动")
 
         if worker_id in self._kernel_runs:
-            residual = self._kernel_runs[worker_id]
-            if residual.get("stop_requested") or runtime.status == "error":
-                # 停止 join 超时后会保留活线程和 run。此时手动启动不是良性的
-                # “重复启动”，必须向 start_strategy 外层抛错并保留/更新 error，
-                # 不能静默返回 False 让 core 的 starting 悬挂。
-                raise RuntimeError("旧 driver 尚未退出并完成收口，请先确认停止状态后再启动")
-            raise WorkerAlreadyRunningException(worker_id)
+            self._reject_residual_start(worker_id)
         if runtime.is_running:
             raise WorkerAlreadyRunningException(worker_id)
 
@@ -1678,6 +1762,7 @@ class StrategyManager:
                     )
                     # 线程已死，原地清掉运行态，避免残留条目让后续 stop/restart 摸到僵尸驱动
                     self._kernel_runs.pop(worker_id, None)
+                    self._release_ownership(worker_id)
                     return
                 delay = min(_LIVE_SELFHEAL_BACKOFF_S * 2 ** (streak["count"] - 1), _LIVE_SELFHEAL_BACKOFF_CAP_S)
                 wlog.warning(
@@ -2520,6 +2605,9 @@ class StrategyManager:
         with self._locks_guard:
             self._stopping_workers.add(worker_id)
         try:
+            allowed, _new_owner = self.begin_stop_ownership(worker_id)
+            if not allowed:
+                raise WorkerOperationException("停止", worker_id, "Worker 正由另一个后端进程运行，请在 Owner 进程停止")
             # stopped 幂等判断必须在锁内：启动装配期间 registry 可能仍是 stopped，
             # 在锁外提前返回会让 stop 成功而启动继续。
             if (
@@ -2583,6 +2671,9 @@ class StrategyManager:
         finally:
             with self._locks_guard:
                 self._stopping_workers.discard(worker_id)
+            # 超时/异常但运行条目仍在时保留所有权，防止其他进程启动第二个 Driver。
+            if worker_id not in self._kernel_runs:
+                self._release_ownership(worker_id)
             lock.release()
 
     async def delete_strategy(self, worker_id: int) -> bool:
@@ -2779,6 +2870,13 @@ class StrategyManager:
         self._kernel_runs.clear()
 
         self._rl_kernels.clear()
+        # 正常关闭已退出的 Driver 不再需要跨进程所有权；未退出的运行条目在上面
+        # 被跳过时也已 clear，进程即将退出，由 OS 统一释放剩余文件锁。
+        with self._locks_guard:
+            ownerships = list(self._ownership.values())
+            self._ownership.clear()
+        for ownership in ownerships:
+            ownership.release()
 
         elapsed = time.monotonic() - start_time
         logger.info(

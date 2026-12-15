@@ -11,8 +11,8 @@ from typing import Any
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from services.instrument_sync import SYNC_TARGETS, instrument_sync_manager
 from services.retrain_policy import AUTO_RETRAIN_ENV, env_flag
-from services.symbol_sync import symbol_sync_manager
 from utils.logger import LogType, get_logger
 
 # 获取模块日志器
@@ -109,6 +109,26 @@ def run_agent_dream_job() -> bool:
     return updated
 
 
+def run_instrument_sync_job() -> dict[str, Any]:
+    """定时标的同步 job 体：按 SYNC_TARGETS 逐个串行执行（天然错峰）。
+
+    单目标失败只记日志不中断其他目标；job 级不抛异常，避免 APScheduler 按失败
+    策略处理后续触发。
+    """
+    summary: dict[str, bool] = {}
+    for target in SYNC_TARGETS:
+        if instrument_sync_manager.is_syncing(target):
+            logger.info(f"{target} 主动同步正在进行中，跳过本次定时同步")
+            continue
+        result = instrument_sync_manager.perform_sync(target)
+        summary[target] = bool(result.get("success"))
+        if result.get("success"):
+            logger.info(f"定时同步成功({target}): {result.get('message')}")
+        else:
+            logger.error(f"定时同步失败({target}): {result.get('message')}")
+    return summary
+
+
 def start_scheduler(
     proxy_enabled: bool = False,
     proxy_url: str = "",
@@ -132,27 +152,14 @@ def start_scheduler(
     MOUNTED_JOBS.clear()
     global _SCHEDULER  # 只读暴露用（get_scheduler）
 
-    # 添加定时任务：每周日凌晨2点执行一次，同步加密货币对
-    # 使用同步管理器执行，确保与主动同步的协调
-    def scheduled_sync():
-        """定时同步任务包装器"""
-        # 检查是否正在主动同步
-        if symbol_sync_manager.is_syncing:
-            logger.info("主动同步正在进行中，跳过本次定时同步")
-            return
-
-        # 执行同步
-        result = symbol_sync_manager.perform_sync(exchange="binance")
-        if result.get("success"):
-            logger.info(f"定时同步成功: {result.get('message')}")
-        else:
-            logger.error(f"定时同步失败: {result.get('message')}")
-
+    # 添加定时任务：每周日凌晨2点依次同步 crypto / stock / futures 标的目录
+    # job 体与主动同步协调（正在同步的类别跳过），job id 与 InstrumentSyncManager
+    # 暂停定时任务的查找 id 保持一致
     scheduler.add_job(
-        func=scheduled_sync,
+        func=run_instrument_sync_job,
         trigger=CronTrigger(day_of_week=6, hour=2, minute=0),  # 每周日凌晨2点
-        id="sync_crypto_symbols",
-        name="Sync cryptocurrency symbols",
+        id="sync_instruments",
+        name="Sync instrument directories",
         replace_existing=True,
     )
 
@@ -245,5 +252,5 @@ def start_scheduler(
     scheduler.start()
     # start 之后 job.next_run_time 才有值，写入模块级引用供只读端点取
     _SCHEDULER = scheduler
-    logger.info("定时任务调度器已启动，货币对同步任务将在每周日凌晨2点执行")
+    logger.info("定时任务调度器已启动，标的目录同步任务将在每周日凌晨2点执行")
     return scheduler

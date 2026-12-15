@@ -28,7 +28,7 @@ import {
   Tag,
   theme,
 } from 'antd';
-import { PlusOutlined, InfoCircleOutlined, EyeOutlined, ArrowLeftOutlined } from '@ant-design/icons';
+import { PlusOutlined, InfoCircleOutlined, EyeOutlined, ArrowLeftOutlined, DownloadOutlined } from '@ant-design/icons';
 import { backtestApi, configApi } from '../../api';
 import { dataApi } from '../../api/dataApi';
 import { factorApi } from '../../api/factor';
@@ -65,6 +65,15 @@ import {
   type MarginSpecRow,
 } from './marginSpecs';
 import { cryptoFormPayload, equityFormPayload, isUsVenue, validateEquityForm } from './equityConfig';
+import {
+  buildFuturesCreateRequest,
+  FUTURES_DEFAULT_ACCOUNT,
+  marketSpecificFormReset,
+  validateFuturesForm,
+  type FuturesAccountFormValues,
+} from './futuresConfig';
+import CffexIfDownloadModal from './CffexIfDownloadModal';
+import { downloadCffexIfDailyBatch } from './cffexIfDownload';
 import { formatCashGrouped, formatFeePercent } from './bcFormat';
 import type { Dayjs } from 'dayjs';
 import {
@@ -134,6 +143,14 @@ interface BacktestFormValues {
   params_by_instrument?: Record<InstrumentId, Record<string, unknown>>;
   // 以 instrument_id 为键存行值，避免增删品种后下标错位。
   margin_specs?: Record<InstrumentId, MarginSpecRow>;
+  marginRate?: number;
+  maintenanceMarginRate?: number;
+  openFeeRate?: number;
+  closeFeeRate?: number;
+  closeTodayFeeRate?: number;
+  deliveryFeeRate?: number;
+  /** 表单固定 kernel；不提供 legacy/python/rust 选项。 */
+  runner?: string;
 }
 
 const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy: propStrategy }) => {
@@ -157,12 +174,17 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   // 美股 venue 必须显式（ticker 无法推导交易所）；cn_a 仍按代码段推导
   const isUsStock = isStock && isUsVenue(watchedVenue);
   const isCrypto = watchedAssetClass === 'crypto';
+  const isCffexFutures =
+    watchedAssetClass === 'futures' &&
+    watchedVenue === 'CFFEX' &&
+    watchedInstrumentClass === 'futures';
   // 行渲染只依赖已注册的 symbols：若反过来依赖 margin_specs 的 watch 值，
   // 字段又要先渲染才注册，两者互锁会导致整个区块永远不渲染
   const specInstrumentIds = pickDirectSymbols(watchedInstrumentIds);
   // 页头副标取表单实时值（真实口径）：初始资金/手续费随表单联动，runner 取后端默认 kernel
   const watchedCommission = Form.useWatch('commission', form);
   const watchedCommissionRate = Form.useWatch('commissionRate', form);
+  const watchedMarginRate = Form.useWatch('marginRate', form) as number | undefined;
   const watchedInitialCash = Form.useWatch('initialCash', form);
 
   // 设置页面标题
@@ -215,6 +237,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   const [precheckDownloading, setPrecheckDownloading] = useState(false);
   const [precheckDownloadProgress, setPrecheckDownloadProgress] = useState(0);
   const [precheckDownloadMsg, setPrecheckDownloadMsg] = useState('');
+  const [ifDownloadOpen, setIfDownloadOpen] = useState(false);
   // 逐品种下载进度: { symbol, interval, percentage, status }
   const [precheckSymbolsProgress, setPrecheckSymbolsProgress] = useState<
     { symbol: string; interval: string; percentage: number; status: string }[]
@@ -278,7 +301,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
   // 资金使用方式（.qc-seg 形制）：value 沿用后端契约 per_symbol/shared，文案沿用既有词条
   const capitalOptions = [
     { value: 'per_symbol', label: t('backtest_capital_per_symbol'), disabled: !allowedCapitalModes.includes('per_symbol') },
-    { value: 'shared', label: t('backtest_capital_shared'), disabled: !allowedCapitalModes.includes('shared') },
+    { value: 'shared', label: t('backtest_capital_shared'), disabled: isCffexFutures || !allowedCapitalModes.includes('shared') },
   ];
 
   const loadSystemConfig = async () => {
@@ -407,6 +430,9 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       if (config.transferFeeRate !== undefined) form.setFieldsValue({ transferFeeRate: config.transferFeeRate });
       if (config.regulatoryFeeRate !== undefined) form.setFieldsValue({ regulatoryFeeRate: config.regulatoryFeeRate });
       if (config.capitalMode !== undefined) form.setFieldsValue({ capitalMode: config.capitalMode });
+      for (const key of Object.keys(FUTURES_DEFAULT_ACCOUNT) as Array<keyof FuturesAccountFormValues>) {
+        if (config[key] !== undefined) form.setFieldsValue({ [key]: config[key] });
+      }
       if (config.startTime && config.endTime) {
         form.setFieldsValue({ timeRange: [dayjs(config.startTime), dayjs(config.endTime)] });
       }
@@ -435,6 +461,12 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         regulatoryFeeRate: values.regulatoryFeeRate,
         initialCash: values.initialCash,
         capitalMode: values.capitalMode,
+        marginRate: values.marginRate,
+        maintenanceMarginRate: values.maintenanceMarginRate,
+        openFeeRate: values.openFeeRate,
+        closeFeeRate: values.closeFeeRate,
+        closeTodayFeeRate: values.closeTodayFeeRate,
+        deliveryFeeRate: values.deliveryFeeRate,
         startTime: values.timeRange?.[0]?.format('YYYY-MM-DD HH:mm:ss'),
         endTime: values.timeRange?.[1]?.format('YYYY-MM-DD HH:mm:ss'),
         paramsByInstrument: values.params_by_instrument,
@@ -937,24 +969,28 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     const classChanged = next.instrumentClass !== prev.instrumentClass;
     const venueChanged = next.venue !== prev.venue;
 
+    const nextIsCffex =
+      next.assetClass === 'futures' && next.venue === 'CFFEX' && next.instrumentClass === 'futures';
+    const wasCffex =
+      prev.assetClass === 'futures' && prev.venue === 'CFFEX' && prev.instrumentClass === 'futures';
+
     if (assetChanged) {
       clearInstrumentSelection();
-      form.setFieldsValue({ capitalMode: 'per_symbol' });
-      if (next.assetClass === 'stock') {
-        form.setFieldsValue({
-          commissionRate: 0.00025,
-          stampDutyRate: 0.0005,
-          transferFeeRate: 0.00001,
-        });
-      } else {
-        form.setFieldsValue({ commissionRate: null, stampDutyRate: 0, transferFeeRate: 0, regulatoryFeeRate: 0 });
-      }
+      form.setFieldsValue({
+        ...marketSpecificFormReset(next.assetClass ?? 'crypto'),
+        capitalMode: 'per_symbol',
+      });
     } else if (classChanged || venueChanged) {
       // 切换 venue/class 后旧完整 ID 可能指向另一交易所或另一品种，不做静默改写。
       clearInstrumentSelection();
+      if (wasCffex !== nextIsCffex) {
+        form.setFieldsValue(marketSpecificFormReset(next.assetClass ?? 'crypto'));
+      }
     }
 
-    if (classChanged && next.instrumentClass) {
+    if (nextIsCffex && (assetChanged || classChanged || venueChanged)) {
+      form.setFieldsValue({ interval: '1d', capitalMode: 'per_symbol' });
+    } else if (classChanged && next.instrumentClass) {
       const entry = getMarketEntry(catalog ?? undefined, 'backtest', next);
       form.setFieldsValue({ interval: entry?.intervals?.[0] ?? '15m' });
     }
@@ -970,6 +1006,39 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     const missingIntervals = [...new Set(precheckMissing.map(m => m.interval))];
     const missingSymbols = [...new Set(missingInstrumentIds.map(instrumentIdToRawSymbol))];
     const cfg = pendingData.backtest_config;
+
+    if (cfg.asset_class === 'futures' && cfg.venue === 'CFFEX') {
+      const startDate = String(cfg.start_time ?? '').slice(0, 10);
+      const endDate = String(cfg.end_time ?? '').slice(0, 10);
+      setPrecheckDownloading(true);
+      setPrecheckDownloadProgress(0);
+      setPrecheckDownloadMsg(t('cffex_if_download_hint'));
+      try {
+        const summary = await downloadCffexIfDailyBatch({
+          instrumentIds: missingInstrumentIds,
+          startDate,
+          endDate,
+          onProgress: (completed, total) => {
+            setPrecheckDownloadProgress(Math.round((completed / total) * 100));
+            setPrecheckDownloadMsg(t('cffex_if_download_progress', { completed, total }));
+          },
+        });
+        setPrecheckVisible(false);
+        setProgressVisible(true);
+        message.success(t('cffex_if_download_done', {
+          fetched: summary.rowsFetched,
+          added: summary.rowsAdded,
+        }));
+        await executeBacktest(pendingData);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : t('backtest_unknown_error');
+        setPrecheckDownloadMsg(t('cffex_if_download_failed', { message: detail }));
+        message.error(detail);
+      } finally {
+        setPrecheckDownloading(false);
+      }
+      return;
+    }
 
     if (cfg.asset_class === 'stock') {
       const startDate = String(cfg.start_time ?? '').slice(0, 10);
@@ -1181,6 +1250,25 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           return;
         }
       }
+      if (isCffexFutures || values.assetClass === 'futures') {
+        const [start, end] = values.timeRange;
+        const futuresError = validateFuturesForm({
+          instrumentIds,
+          venue: values.venue,
+          interval: values.interval,
+          capitalMode: values.capitalMode,
+          runner: values.runner,
+          initialCash: values.initialCash,
+          startTime: start?.format('YYYY-MM-DD'),
+          endTime: end?.format('YYYY-MM-DD'),
+          account: values,
+        });
+        if (futuresError) {
+          message.error(t(futuresError));
+          setLoading(false);
+          return;
+        }
+      }
 
       // 逐 instrument_id 过滤空值、剔除空覆盖（留空=继承公共参数）。
       const cleanedByInstrument = Object.fromEntries(
@@ -1209,30 +1297,47 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         strategyParams.factor_name = values.factorNames[0];
       }
 
+      const futuresAccount: FuturesAccountFormValues = {
+        marginRate: values.marginRate ?? FUTURES_DEFAULT_ACCOUNT.marginRate,
+        maintenanceMarginRate: values.maintenanceMarginRate ?? FUTURES_DEFAULT_ACCOUNT.maintenanceMarginRate,
+        openFeeRate: values.openFeeRate ?? FUTURES_DEFAULT_ACCOUNT.openFeeRate,
+        closeFeeRate: values.closeFeeRate ?? FUTURES_DEFAULT_ACCOUNT.closeFeeRate,
+        closeTodayFeeRate: values.closeTodayFeeRate ?? FUTURES_DEFAULT_ACCOUNT.closeTodayFeeRate,
+        deliveryFeeRate: values.deliveryFeeRate ?? FUTURES_DEFAULT_ACCOUNT.deliveryFeeRate,
+      };
       const backtestData = {
         strategy_config: {
           strategy_name: values.strategy,
           params: strategyParams,
           strategy_params_by_instrument: cleanedByInstrument,
         },
-        backtest_config: {
-          asset_class: values.assetClass,
-          venue: values.venue,
-          instrument_ids: instrumentIds,
-          start_time: startTime.format('YYYY-MM-DD HH:mm:ss'),
-          end_time: endTime.format('YYYY-MM-DD HH:mm:ss'),
-          interval: values.interval,
-          commission: values.commission,
-          initial_cash: values.initialCash,
-          factor_names: values.factorNames && values.factorNames.length > 0 ? values.factorNames : null,
-          capital_mode: isStock ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
-          ...(isStock ? equityFormPayload(values, values.venue) : cryptoFormPayload()),
-          // 只有加密永续允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
-          margin_specs:
-            isCrypto && values.instrumentClass === 'swap'
-              ? buildMarginSpecsPayload(values.margin_specs, instrumentIds)
-              : [],
-        },
+        backtest_config: isCffexFutures
+          ? buildFuturesCreateRequest({
+              instrumentIds,
+              startTime: startTime.format('YYYY-MM-DD HH:mm:ss'),
+              endTime: endTime.format('YYYY-MM-DD HH:mm:ss'),
+              initialCash: values.initialCash ?? 0,
+              factorNames: values.factorNames,
+              account: futuresAccount,
+            })
+          : {
+              asset_class: values.assetClass,
+              venue: values.venue,
+              instrument_ids: instrumentIds,
+              start_time: startTime.format('YYYY-MM-DD HH:mm:ss'),
+              end_time: endTime.format('YYYY-MM-DD HH:mm:ss'),
+              interval: values.interval,
+              commission: values.commission,
+              initial_cash: values.initialCash,
+              factor_names: values.factorNames && values.factorNames.length > 0 ? values.factorNames : null,
+              capital_mode: isStock ? 'per_symbol' : (values.capitalMode || 'per_symbol'),
+              ...(isStock ? equityFormPayload(values, values.venue) : cryptoFormPayload()),
+              // 只有加密永续允许杠杆配置；按本次实际提交的品种过滤，残留键自然丢弃
+              margin_specs:
+                isCrypto && values.instrumentClass === 'swap'
+                  ? buildMarginSpecsPayload(values.margin_specs, instrumentIds)
+                  : [],
+            },
       };
 
       // 回测前数据预检：资产类别/venue 由服务端推导 candle_type，前端不再猜。
@@ -1242,7 +1347,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           asset_class: values.assetClass,
           venue: values.venue,
           intervals: [values.interval || '15m'],
-          ...(isStock
+          ...(isStock || isCffexFutures
             ? {
                 start_date: startTime.format('YYYY-MM-DD'),
                 end_date: endTime.format('YYYY-MM-DD'),
@@ -1341,20 +1446,24 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
     <PageContainer
       title={t('backtest_config')}
       onBack={handleBack}
-      subtitle={isUsStock
-        ? t('us_subtitle', {
-            cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-            fee: formatFeePercent(watchedCommissionRate ?? 0),
+      subtitle={isCffexFutures
+        ? t('cffex_if_subtitle', {
+            marginRate: formatFeePercent(watchedMarginRate ?? FUTURES_DEFAULT_ACCOUNT.marginRate),
           })
-        : isStock
-          ? t('cn_a_subtitle', {
+        : isUsStock
+          ? t('us_subtitle', {
               cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-              fee: formatFeePercent(watchedCommissionRate ?? 0.00025),
+              fee: formatFeePercent(watchedCommissionRate ?? 0),
             })
-          : t('bc_subtitle', {
-              cash: formatCashGrouped(watchedInitialCash ?? 1000000),
-              fee: formatFeePercent(watchedCommission ?? 0.001),
-            })}
+          : isStock
+            ? t('cn_a_subtitle', {
+                cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+                fee: formatFeePercent(watchedCommissionRate ?? 0.00025),
+              })
+            : t('bc_subtitle', {
+                cash: formatCashGrouped(watchedInitialCash ?? 1000000),
+                fee: formatFeePercent(watchedCommission ?? 0.001),
+              })}
       actions={
         <>
           <Button
@@ -1413,6 +1522,12 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                 fieldNames={{ assetClass: 'assetClass', venue: 'venue', instrumentClass: 'instrumentClass' }}
                 onSelectionChange={handleMarketSelectionChange}
               />
+
+              {isCffexFutures && (
+                <div className="bt-note" style={{ marginTop: -4 }}>
+                  {t('cffex_if_market_note')}
+                </div>
+              )}
 
               <Form.Item
                 name="strategy"
@@ -1475,12 +1590,28 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
 
               <Form.Item
                 name="instrumentIds"
-                label={t('backtest_instruments')}
+                label={
+                  <Flex gap="small" align="center" justify="space-between" style={{ width: '100%' }}>
+                    <span>{t('backtest_instruments')}</span>
+                    {isCffexFutures && (
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<DownloadOutlined />}
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={() => setIfDownloadOpen(true)}
+                      >
+                        {t('cffex_if_download_data')}
+                      </Button>
+                    )}
+                  </Flex>
+                }
                 rules={[{ required: true, message: t('backtest_instruments_required') }]}
               >
                 <InstrumentSelect
                   // 美股目录无 ticker 清单，tags 模式允许自由输入 ticker + 显式 venue 构造
                   mode={isUsStock ? 'tags' : 'multiple'}
+                  allowPools={!isCffexFutures}
                   assetClass={watchedAssetClass ?? 'crypto'}
                   venue={watchedVenue}
                   instrumentClass={watchedInstrumentClass}
@@ -1496,7 +1627,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                   style={{ width: '100%' }}
                   // 股票直接选标的 + stock 自选组；不展示加密交易对。
                   source={isStock ? { dataPools: stockPoolsForVenue, directSymbols: stockSymbols } : undefined}
-                  query={!isStock && watchedVenue ? {
+                  query={!isStock && !isCffexFutures && watchedVenue ? {
                     type: watchedInstrumentClass === 'swap' ? 'future' : 'spot',
                     exchange: watchedVenue,
                   } : undefined}
@@ -1535,7 +1666,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                   className="qc-mono"
                   options={INTERVAL_OPTIONS.map((option) => ({
                     ...option,
-                    disabled: allowedIntervals.length > 0 && !allowedIntervals.includes(option.value),
+                    disabled: isCffexFutures || (allowedIntervals.length > 0 && !allowedIntervals.includes(option.value)),
                   }))}
                 />
               </Form.Item>
@@ -1551,7 +1682,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
             {/* 卡 2 · 成本与账户 */}
             <Card title={t('backtest_cost_account')} className="qc-card bc-card">
               <div className="bc-m2col">
-                {isStock ? (
+                {!isCffexFutures && (isStock ? (
                   <Form.Item
                     name="commissionRate"
                     label={t(isUsStock ? 'us_commission_rate' : 'cn_a_commission_rate')}
@@ -1574,11 +1705,15 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                       style={{ width: '100%' }}
                     />
                   </Form.Item>
-                )}
+                ))}
 
                 <Form.Item
                   name="initialCash"
-                  label={isUsStock ? t('us_initial_cash_usd') : isStock ? t('cn_a_initial_cash_cny') : t('backtest_initial_cash')}
+                  label={isCffexFutures || (!isUsStock && isStock)
+                    ? t('cn_a_initial_cash_cny')
+                    : isUsStock
+                      ? t('us_initial_cash_usd')
+                      : t('backtest_initial_cash')}
                   rules={[{ required: true, message: t('backtest_initial_cash_placeholder') }]}
                 >
                   <InputNumber
@@ -1590,6 +1725,46 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                   />
                 </Form.Item>
               </div>
+
+              {isCffexFutures && (
+                <Space orientation="vertical" size="small" style={{ display: 'flex', width: '100%', marginBottom: 16 }}>
+                  <div className="bt-subhead" style={{ marginTop: 0 }}>{t('cffex_if_fixed_assumptions')}</div>
+                  <div className="bc-m2col">
+                    <Form.Item
+                      name="marginRate"
+                      label={t('cffex_if_margin_rate')}
+                      initialValue={FUTURES_DEFAULT_ACCOUNT.marginRate}
+                      rules={[{ required: true, message: t('cffex_if_margin_rate_invalid') }]}
+                    >
+                      <InputNumber min={0.0001} max={1} step={0.01} precision={6} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item
+                      name="maintenanceMarginRate"
+                      label={t('cffex_if_maintenance_margin_rate')}
+                      initialValue={FUTURES_DEFAULT_ACCOUNT.maintenanceMarginRate}
+                      rules={[{ required: true, message: t('cffex_if_maintenance_rate_invalid') }]}
+                    >
+                      <InputNumber min={0.0001} max={1} step={0.01} precision={6} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="openFeeRate" label={t('cffex_if_open_fee_rate')} initialValue={FUTURES_DEFAULT_ACCOUNT.openFeeRate}>
+                      <InputNumber min={0} max={1} step={0.000001} precision={8} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="closeFeeRate" label={t('cffex_if_close_fee_rate')} initialValue={FUTURES_DEFAULT_ACCOUNT.closeFeeRate}>
+                      <InputNumber min={0} max={1} step={0.000001} precision={8} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="closeTodayFeeRate" label={t('cffex_if_close_today_fee_rate')} initialValue={FUTURES_DEFAULT_ACCOUNT.closeTodayFeeRate}>
+                      <InputNumber min={0} max={1} step={0.00001} precision={8} style={{ width: '100%' }} />
+                    </Form.Item>
+                    <Form.Item name="deliveryFeeRate" label={t('cffex_if_delivery_fee_rate')} initialValue={FUTURES_DEFAULT_ACCOUNT.deliveryFeeRate}>
+                      <InputNumber min={0} max={1} step={0.000001} precision={8} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </div>
+                  <div className="bt-note">{t('cffex_if_fixed_assumptions_hint')}</div>
+                  <div className="bt-note">{t('cffex_if_fee_rate_hint')}</div>
+                  <div className="bt-note">{t('cffex_if_integer_lots_note')}</div>
+                  <div className="bt-note">{t('cffex_if_expiry_note')}</div>
+                </Space>
+              )}
 
               {isStock && !isUsStock && (
                 <div className="bc-m2col">
@@ -1613,20 +1788,21 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
               <Form.Item
                 name="capitalMode"
                 label={t('backtest_capital_mode')}
-                initialValue="per_symbol"
                 extra={
-                  isUsStock
-                    ? t('us_capital_mode_hint')
-                    : isStock
-                      ? t('cn_a_capital_mode_hint')
-                      : isMultiSymbol
-                        ? t('backtest_capital_mode_multi_hint')
-                        : t('backtest_capital_mode_single_hint')
+                  isCffexFutures
+                    ? t('cffex_if_account_hint')
+                    : isUsStock
+                      ? t('us_capital_mode_hint')
+                      : isStock
+                        ? t('cn_a_capital_mode_hint')
+                        : isMultiSymbol
+                          ? t('backtest_capital_mode_multi_hint')
+                          : t('backtest_capital_mode_single_hint')
                 }
               >
-                {/* 股票只允许每标的独立现金池（cn_a CNY / us USD）；shared 不提供，避免提交非法组合。 */}
+                {/* 股票/IF 只允许每标的独立现金池；shared 不提供，避免提交非法组合。 */}
                 <Segmented
-                  disabled={!isMultiSymbol || allowedCapitalModes.length < 2}
+                  disabled={isCffexFutures || !isMultiSymbol || allowedCapitalModes.length < 2}
                   options={capitalOptions}
                 />
               </Form.Item>
@@ -1850,6 +2026,13 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           </div>
         </Space>
       </Modal>
+
+      <CffexIfDownloadModal
+        open={ifDownloadOpen}
+        initialInstrumentIds={watchedInstrumentIds ?? []}
+        initialRange={watchedTimeRange}
+        onCancel={() => setIfDownloadOpen(false)}
+      />
 
       <BacktestProgressModal
         visible={progressVisible}

@@ -52,9 +52,13 @@ class RustStrategyAdapter:
         initial_cash: float = 100_000.0,
         instrument_id: str | None = None,
         leverage: float = 1.0,
+        future_target_ratio: bool = False,
     ):
         self._strategy = strategy
         self._initial_cash = initial_cash
+        # IF 的 target_position 保留“权益比例”，由 Rust sink 用动态权益和
+        # 合约乘数唯一换算成整数手；旧市场仍在本适配器预换算为绝对数量。
+        self._future_target_ratio = future_target_ratio
         # 每品种杠杆，仅用于 decide 里的仓位换算（Rust 侧不再乘）
         self._leverage = float(leverage)
         configured_id = instrument_id if instrument_id is not None else getattr(strategy.config, "instrument_id", "")
@@ -131,12 +135,17 @@ class RustStrategyAdapter:
         # 仅 buy/sell 更新目标位；hold 保持上次目标（对齐 BacktestLoop 行为）
         if action_type in ("buy", "sell"):
             ratio = float(getattr(action, "target_position", 0.0) or 0.0)
-            price = float(bar["close"])
-            # 杠杆只在这里乘一次：Rust 侧收到的已是绝对数量，再乘会变成 leverage²。
-            # sizing_base 是静态 initial_cash（parity 依赖的既有口径），不要换成动态权益。
-            self._last_target_qty = (
-                ratio_to_target_qty(ratio * self._leverage, self._initial_cash, price) if price > 0 else 0.0
-            )
+            if self._future_target_ratio:
+                # 不在 Python 换算：Rust 每笔决策使用当时权益，且 IF 必须除以
+                # price × multiplier 后向零取整为整数手。
+                self._last_target_qty = ratio
+            else:
+                price = float(bar["close"])
+                # 杠杆只在这里乘一次：Rust 侧收到的已是绝对数量，再乘会变成 leverage²。
+                # sizing_base 是静态 initial_cash（parity 依赖的既有口径），不要换成动态权益。
+                self._last_target_qty = (
+                    ratio_to_target_qty(ratio * self._leverage, self._initial_cash, price) if price > 0 else 0.0
+                )
 
         return {
             "action_type": action_type,

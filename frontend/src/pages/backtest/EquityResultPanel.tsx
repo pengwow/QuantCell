@@ -3,6 +3,9 @@ import { Alert, Card, Descriptions, Flex, Space, Tag, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { MarketFeeModel, MarketMetadata } from '@/types/backtest';
 
+/** 股票面板只接受股票 metadata；期货由 FuturesResultPanel 分派。 */
+type EquityMetadata = MarketMetadata | Record<string, MarketMetadata>;
+
 const { Text } = Typography;
 
 function pct(value: number | undefined): string {
@@ -13,7 +16,7 @@ export default function EquityResultPanel({
   metadata,
   feeModel,
 }: {
-  metadata?: MarketMetadata | Record<string, MarketMetadata> | null;
+  metadata?: EquityMetadata | null;
   feeModel?: MarketFeeModel | null;
 }) {
   const { t } = useTranslation();

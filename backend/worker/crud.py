@@ -449,7 +449,9 @@ def update_worker_status(db: Session, worker_id: int, status: str, pid: int | No
         return None
 
     worker.status = status
-    if pid is not None:
+    if pid is not None or status == "interrupted":
+        # interrupted 表示旧进程所有者已消失，必须清掉残留 pid；其他状态
+        # 沿用 pid=None 表示“不更新”的历史调用约定。
         worker.pid = pid
 
     if status == "running":

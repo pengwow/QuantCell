@@ -208,7 +208,14 @@ def get_data(
         )
         return {"success": True, "supported": True, "asset_class": "stock", **result}
     if asset_class == "futures":
-        return {"success": True, "supported": False, "asset_class": "futures", "total": 0, "rows": [], "truncated": False}
+        return {
+            "success": True,
+            "supported": False,
+            "asset_class": "futures",
+            "total": 0,
+            "rows": [],
+            "truncated": False,
+        }
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
         result = kline_browse_service.query_data(market_e.value, symbol, start_time, end_time, limit, offset, interval)
@@ -256,7 +263,11 @@ def get_meta(
         return {"success": True, "supported": False, "asset_class": "futures", "meta": None}
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
-        return {"success": True, "supported": True, "meta": kline_browse_service.get_meta(market_e.value, symbol, interval)}
+        return {
+            "success": True,
+            "supported": True,
+            "meta": kline_browse_service.get_meta(market_e.value, symbol, interval),
+        }
     kind_e, market_e = _parse_kind_market(kind, market)
     svc = _get_service()
     meta = svc.get_meta(kind_e, market_e, symbol)
@@ -332,6 +343,7 @@ def get_watermark(
         description="资产类别：crypto / stock 读 parquet；futures 未接",
         pattern="^(crypto|stock|futures)$",
     ),
+    market: str = Query("cn_a", description="股票市场 cn_a / us；仅 asset_class=stock 生效"),
 ) -> dict:
     """按 kind 聚合数据源水位与 parquet 磁盘占用。
 
@@ -340,11 +352,22 @@ def get_watermark(
     kind 不出现在 `storage` 里，读不出行数的也不进 `watermarks`（不补 0 占位）。
 
     股票与加密同走 parquet：水位给行数 / 标的数，`storage` 是真实文件字节数。
-    期货归档根还没接，返回空集 + `supported=false`。
+    股票按 `market` 分市场统计（A 股与美股不混算）。期货归档根还没接，返回空集 + `supported=false`。
     """
     if asset_class == "stock":
-        payload = stock_archive_service.get_watermark()
-        return {"success": True, "supported": True, "asset_class": "stock", **payload}
+        # 直接调用（测试）时 market 可能还是 Query 默认对象，非字符串按缺省 cn_a
+        resolved_market = market if isinstance(market, str) else "cn_a"
+        try:
+            payload = stock_archive_service.get_watermark(resolved_market)
+        except ValueError as exc:  # 非法市场
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {
+            "success": True,
+            "supported": True,
+            "asset_class": "stock",
+            "market": resolved_market,
+            **payload,
+        }
     if asset_class == "futures":
         return {
             "success": True,

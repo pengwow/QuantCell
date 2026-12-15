@@ -49,6 +49,19 @@ def client():
             listed_at=date(2001, 8, 27),
         )
     )
+    session.add(
+        StockInstrument(
+            instrument_id="AAPL.XNAS",
+            asset_class="stock",
+            instrument_class="equity",
+            venue="XNAS",
+            raw_symbol="AAPL",
+            name="Apple Inc.",
+            status="active",
+            lot_size=1,
+            currency="USD",
+        )
+    )
     session.commit()
 
     app = FastAPI()
@@ -104,3 +117,22 @@ def test_list_instrument_ids_empty_string_is_ignored(client):
     response = client.get("/data/instruments", params={"asset_class": "stock", "instrument_ids": ""})
     assert response.status_code == 200
     assert response.json()["data"]["total"] >= 1
+
+
+def test_list_stock_by_market(client):
+    """market 过滤把 A 股与美股拆开，互不混排。"""
+    us = client.get("/data/instruments", params={"asset_class": "stock", "market": "us"}).json()
+    assert [item["instrument_id"] for item in us["data"]["items"]] == ["AAPL.XNAS"]
+    assert us["data"]["items"][0]["attributes"]["currency"] == "USD"
+
+    cn = client.get("/data/instruments", params={"asset_class": "stock", "market": "cn_a"}).json()
+    assert [item["instrument_id"] for item in cn["data"]["items"]] == ["600519.XSHG"]
+
+
+def test_market_requires_stock_asset_class(client):
+    assert client.get("/data/instruments", params={"asset_class": "crypto", "market": "us"}).status_code == 400
+    assert client.get("/data/instruments", params={"market": "us"}).status_code == 400
+
+
+def test_unknown_market_400(client):
+    assert client.get("/data/instruments", params={"asset_class": "stock", "market": "hk"}).status_code == 400

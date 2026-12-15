@@ -146,7 +146,9 @@ connect 秒级快速重试（3 次，5s/10s 退避）→ 上层慢退避重跑�
 
 - [ ] connect 瞬时抖动自愈：live worker running 时断网 ≤1 分钟再恢复 → 后端日志出现「live 驱动第 N 轮自愈重连成功…恢复 tick」，期间 worker 状态**不落 error**，恢复后成交/决策继续；对照修复前一次性断网即停机落 error
 - [ ] 持久断网熔断：断网保持超过自愈窗口（connect 重试 + 5 轮退避，约 15 分钟）→ worker 落「…连续 5 轮自愈失败，已熔断…」error 终态，失败原因前端可见；熔断后**不会无限重启**；恢复网络后手动启动可正常运行（重试上限由熔断兜底，恢复不自动进行）
-- [ ] 监护线程兜底：驱动线程意外死亡且未走任何收口路径时（测试可注入），后端日志出现「监护扫描发现驱动线程已死但状态仍 running，兜底落 error」，worker 不再永远显示 running
+- [ ] 监护线程兜底：驱动线程意外死亡且未走任何收口路径时（测试可注入），后端日志出现「监护扫描发现驱动线程已死但状态仍 running，兜底落 error」，worker 不再永远显示 running；生产后端启动即显式启动该监护，不依赖未被调用的 `StrategyManager.initialize()`
+- [ ] 进程崩溃恢复：运行中的 Worker 用 `kill -9` 杀后端（或模拟断电）后重新启动，残留 `running` 必须经状态机变为 `interrupted`、PID 清空，且**不会自动拉起交易**；检查交易所挂单/持仓与 journal 后再手动启动。testnet 应走 `driver.resume(journal)` 对账，paper 不继承内存模拟账务
+- [ ] 多后端同数据目录（如验证）：进程 A 启动 Worker 后，进程 B 的启动扫描不得把它标记为 `interrupted`，B 的启动/停止请求应被所有权检查拒绝；停止 A 的 Worker 后锁释放，B 可接管。`data/worker_locks/worker_{id}.lock` 由 OS 在进程崩溃后释放；跨主机共享数据库不适用此本地锁方案
 - [ ] 指标观测：`observability.metrics_enabled` 开启后 `GET /api/v1/metrics` 出现 `qc_worker_self_heal_total`（自愈次数）、`qc_worker_pump_exceptions_total{phase=connect|run}`（异常计数）、`qc_worker_pump_last_success_timestamp_seconds`（心跳，长期不涨=疑似卡死）、`qc_process_memory_bytes` / `qc_process_cpu_percent`（监护线程 10s 采样）
 
 ## 存量 Worker 配置迁移（2026-12-07）
@@ -168,6 +170,7 @@ DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m collector.scripts.migr
 
 ## 历史雷区
 
+- **Worker 归属不能只看 DB 状态或 PID（2026-12-13）**：Worker 是后端进程内线程，PID 是后端进程 PID；多后端共用 SQLite/数据目录时，启动扫描必须先取得 `data/worker_locks/worker_{id}.lock`，拿不到就说明仍有存活 Owner，不能把 `running` 改成 `interrupted`。启动和停止都要先过所有权检查；停止超时且 Driver 仍存活时必须保留锁，只有确认线程退出、运行条目清理或进程退出后才释放。该锁只覆盖同机同数据目录，跨主机部署需另做数据库租约
 - **目标调仓/显式 Submit 的即时成交不会重新进入 `Event::Fill` 队列**：它们由 `BacktestSink` 直接撮合，只写 `fills_detail`；只监听内核事件队列会漏掉 `on_fill`。现由内核账务成交游标增量补发，游标先推进再回调，重演期只推进不通知，EOD 强平也不补发策略回调。改这条链路时必须同时验证目标调仓、显式 Submit 和重复 `tick()` 的 fill ID 去重；`FillRecord.taker_side` 是实际提交方向，不要拿交易所逐笔主动方方向替换。
 - **列表行收起后 `.ant-table-expanded-row` 隐藏节点不卸载（2026-12-03 确认存量行为，非 bug）**：收起后 tbody 会残留一条 `display:none` 的 expanded-row（DOM 计数不回落），切行还会累计多条隐藏面板——antd v6 rc-motion 的 motion-first 固有实现（收起仅隐藏不卸载），旧代码同样如此（git stash 对照已证实），视觉与 aria-expanded 语义均正常、console 无错。做 DOM 断言时必须过滤 `display:none` 的 expanded-row，别把隐藏节点计数当幽灵面板 bug 上报
 - **live 成交落库轮询连续 -1021 / 首启拉不到 exchangeInfo（2026-12-01 修）**：worker 启动后 `live 成交落库轮询失败` 反复报 Binance `-1021 Timestamp outside of recvWindow`（请求 URL 里的 timestamp 与日志时间差 -12min/+4.4h/-18min 震荡 → 宿主机时钟被跳变式修改，睡眠唤醒/NTP 步进；本地时钟偏差超出 recvWindow 后所有签名请求全挂，`adjustForTimeDifference` 只对齐 load_markets 一次，长跑中时钟再校正反留反向偏差）。三层修复：① `BinanceExchange` ccxt options 开 `adjustForTimeDifference`（loads 市场时校准 timeDifference）；② `LiveTradeSync` 用 `_signed_call` 包住 `fetch_my_trades`/`fetch_positions` 两处签名调用，捕 `-1021` 后 `load_time_difference()` 重校准再重试一次（只重试一次，不吞其他错误码——ccxt 对 -1021 异常类型不统一，按错误码匹配）；③ 该实例 recvWindow 放宽到 60s（切签名 timestamp 在本地生成，慢速代理链路下签名到抵达可超 10s）。**同场雷**：`LiveTradeSync` 构造 `BinanceExchange` 不带 proxy_url，是国内网络直连交易所首启拉 exchangeInfo 即被重置的根因，现经 `resolve_exchange_proxy_url` 读系统交易所代理设置（键位与 kline_factory 同口径）。验证：`tests/unit/worker/test_live_trade_sync.py` 三个 `-1021` 用例；机器时钟跳变的根因在宿主机侧（保持自动对时开启），代码层只做自愈不掉队- **共享 testnet 账户下的跨 worker 脏数据（2026-11-29 修，P0-03）**：`LiveTradeSync` 原本把账户级 `fetch_my_trades` 全部成交以 `worker_id=self.worker_id` 落库、`fetch_positions` 账户级仓位直接落行——同 API key 下多 worker 互相张冠李戴（worker 9 页面 273 条成交全是 worker 3/10 的，仓位 1.217 ETH 也是别人的）。现写入侧统一以引擎影子账本（driver.snapshot）为归属锚点：成交按 `fill_ids`（Rust 归一 `binfut:{SYM}:{trade_id}`，与 ccxt trade id 同源）过滤、仓位以 positions 净额为权威（fetch_positions 降级为富化列）；影子账本拿不到时保守跳过（None=宁漏勿脏）。注意存量数据不会自愈：修复只管新写入，历史脏行要手工清理（本例已备份 /tmp/worker9_dirty_backup_20261129_131125.json 后清空 worker 9 的 trades/orders/positions）。**改 sync 逻辑时别把 skip 分支的游标推进会去掉**，否则每轮空转重拉同一批

@@ -31,11 +31,25 @@ from .exceptions import (
     WorkerException,
     WorkerNotFoundException,
     WorkerOperationException,
+    WorkerRunningException,
     WorkerStateConflictException,
 )
 from .risk_config import risk_status_snapshot
 from .state import strategy_registry
 from .worker_state import WorkerState, worker_state_manager
+
+# 这些状态下驱动线程可能仍存活/正在收口，直接删 DB 会留下不可管理的交易线程。
+# stopped/error/interrupted 以及初始化类终态允许删除。
+_NON_DELETABLE_WORKER_STATES = frozenset(
+    {
+        WorkerState.STARTING.value,
+        WorkerState.RUNNING.value,
+        WorkerState.STOPPING.value,
+        WorkerState.RESTARTING.value,
+        WorkerState.RELOADING.value,
+        WorkerState.RECOVERING.value,
+    }
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator
@@ -347,19 +361,25 @@ class WorkerCoreService:
         """
         删除Worker（同步版本）
 
-        Args:
-            worker_id: Worker ID
-
-        Returns:
-            是否删除成功
+        运行中/过渡态 Worker 必须先停止：只删 DB 不会停止进程内驱动线程，
+        会出现"列表已删除但仍在交易、且无法再按 ID 管理"的孤儿。
+        interrupted 是进程重启后的收口态（驱动已随旧进程消亡），允许直接删除。
 
         Raises:
-            WorkerNotFoundException: Worker不存在时抛出
+            WorkerNotFoundException: Worker不存在
+            WorkerRunningException: 仍处于活跃或过渡状态（HTTP 409）
         """
+        # 函数内 import：strategy_manager 构造重，且会反向依赖本模块，避免循环导入
+        from .strategy_manager import worker_system
+
         with self.get_db() as db:
             worker = crud.get_worker(db, worker_id)
             if not worker:
                 raise WorkerNotFoundException(worker_id)
+            status = str(getattr(worker, "status", "") or "stopped")
+            transient = worker_id in worker_system._starting_workers or worker_id in worker_system._stopping_workers
+            if status in _NON_DELETABLE_WORKER_STATES or transient:
+                raise WorkerRunningException(worker_id, status)
             crud.delete_worker(db, worker_id)
             logger.info(f"[WorkerCoreService] Worker {worker_id} 删除成功")
             return True
@@ -946,8 +966,20 @@ class WorkerCoreService:
                 if not worker:
                     raise WorkerNotFoundException(worker_id)
 
-            success = await worker_state_manager.transition(worker_id, "stopping")
+            # 多后端部署时，停止请求可能落到非 Owner 进程。先拿 Worker 所有权，
+            # 避免本进程把另一个存活进程的 Driver 状态误改为 stopping/stopped。
+            from .strategy_manager import worker_system
+
+            allowed, acquired_new = worker_system.begin_stop_ownership(worker_id)
+            if not allowed:
+                raise WorkerOperationException("停止", worker_id, "Worker 正由另一个后端进程运行，请在 Owner 进程停止")
+            try:
+                success = await worker_state_manager.transition(worker_id, "stopping")
+            except Exception:
+                worker_system.release_prepared_stop(worker_id, acquired_new=acquired_new)
+                raise
             if not success:
+                worker_system.release_prepared_stop(worker_id, acquired_new=acquired_new)
                 state = await worker_state_manager.get_state(worker_id)
                 current_status = state.status if state else "unknown"
                 if current_status == "stopped":
@@ -970,13 +1002,19 @@ class WorkerCoreService:
                     result = await asyncio.to_thread(self.stop_worker, worker_id)
                     logger.info(f"[async_stop_worker] Worker {worker_id} 停止完成: {result}")
                 except WorkerNotFoundException:
+                    worker_system.release_prepared_stop(worker_id, acquired_new=acquired_new, only_if_idle=True)
                     raise
                 except Exception as e:
                     # stop_strategy 超时已直接 await error；其他异常由 stop_worker
                     # 向上返回，不能在锁外再无条件补写 error 覆盖后续新实例。
                     logger.exception(f"[async_stop_worker] Worker {worker_id} 停止失败: {e}")
+                    worker_system.release_prepared_stop(worker_id, acquired_new=acquired_new, only_if_idle=True)
 
-            self._spawn_background_task(_runner())
+            try:
+                self._spawn_background_task(_runner())
+            except Exception:
+                worker_system.release_prepared_stop(worker_id, acquired_new=acquired_new)
+                raise
 
             return {
                 "worker_id": worker_id,

@@ -91,6 +91,12 @@ export function buildInstrumentIdForMarket(
     }
     return buildCryptoInstrumentId(raw, venue, instrumentClass);
   }
+  if (assetClass === 'futures') {
+    if (instrumentClass !== 'futures') {
+      throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    }
+    return buildCffexIfInstrumentId(raw, venue);
+  }
   throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
 }
 
@@ -160,6 +166,39 @@ export function buildUsInstrumentId(rawSymbol: string, venue: string | undefined
 export function isUsInstrumentId(value: string | null | undefined): boolean {
   if (!value || !isInstrumentId(value)) return false;
   return US_VENUES.includes(instrumentIdVenue(value) as 'XNYS' | 'XNAS');
+}
+
+const CFFEX_INDEX_FUTURES_RE = /^(IF|IH|IC|IM)\d{4}$/;
+
+/** CFFEX 股指期货到期合约（IF/IH/IC/IM）：裸代码必须显式给 CFFEX，完整 ID 不覆盖原 venue。 */
+export function buildCffexIfInstrumentId(
+  rawSymbol: string,
+  venue: string | undefined | null,
+): InstrumentId {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  if (raw.includes('.')) {
+    const normalized = normalizeInstrumentId(raw);
+    const code = normalized.slice(0, normalized.lastIndexOf('.'));
+    if (instrumentIdVenue(normalized) !== 'CFFEX' || !CFFEX_INDEX_FUTURES_RE.test(code)) {
+      throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+    }
+    return normalized;
+  }
+  if (String(venue ?? '').trim().toUpperCase() !== 'CFFEX') {
+    throw new InstrumentIdError('VENUE_REQUIRED', raw);
+  }
+  if (!CFFEX_INDEX_FUTURES_RE.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
+  return `${raw}.CFFEX`;
+}
+
+export function isCffexIfInstrumentId(value: string | null | undefined): boolean {
+  if (!value || !isInstrumentId(value)) return false;
+  try {
+    buildCffexIfInstrumentId(value, 'CFFEX');
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

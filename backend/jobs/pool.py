@@ -256,10 +256,28 @@ class BoundedJobPool:
             logger.info(f"作业事件 job_id={spec.job_id} event=start kind={spec.kind}")
             try:
                 future = self._executor.submit(run_job, spec)
-            except BrokenProcessPool, RuntimeError:
-                self._recover(spec.job_id, "进程池已损坏，作业未启动")
+            except (BrokenProcessPool, RuntimeError) as exc:
+                # 池损坏：统一恢复流程会把在途作业收口为 interrupted 并重建 executor
+                self._recover(spec.job_id, f"进程池已损坏，作业未启动: {exc}")
+                continue
+            except Exception as exc:
+                # OSError（fork/线程资源耗尽）等意外异常若穿出 dispatch 线程，
+                # 唯一的调度线程会死亡且 _running 已 +1，后续作业永久排队。
+                # 这里只终结本次作业并回滚计数，不让异常杀死调度循环。
+                self._fail_dispatch(spec.job_id, exc)
                 continue
             future.add_done_callback(lambda f, job_id=spec.job_id, gen=generation: self._finish(job_id, f, gen))
+
+    def _fail_dispatch(self, job_id: str, exc: Exception) -> None:
+        """submit 阶段失败：回滚 _running 并把该作业按 failed 收尾。"""
+        logger.exception(f"作业事件 job_id={job_id} event=dispatch_error error={exc}")
+        with self._condition:
+            self._running = max(0, self._running - 1)
+            self._mark_terminal(job_id, "failed")
+            callback = self._callbacks.pop(job_id, None)
+            self._condition.notify_all()
+        if callback:
+            callback(job_id, JobResult(status="failed", error=f"作业派发失败: {type(exc).__name__}: {exc}"))
 
     def _finish(self, job_id: str, future: object, generation: int) -> None:
         with self._condition:

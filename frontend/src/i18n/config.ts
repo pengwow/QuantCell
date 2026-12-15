@@ -8,6 +8,7 @@ import 'dayjs/locale/zh-cn';
 // 注意：这些文件通过构建脚本或符号链接同步到前端
 import zhCN from '../../../i18n/zh-CN.json';
 import enUS from '../../../i18n/en-US.json';
+import { cffexIfMessages } from './cffexIf';
 
 // 智能检测初始语言（优先级：localStorage > 浏览器检测 > 默认中文）
 const getInitialLanguage = (): string => {
@@ -31,10 +32,10 @@ i18n
   .use(initReactI18next)
   .init({
     resources: {
-      'zh-CN': { translation: zhCN },
-      'en-US': { translation: enUS },
-      'en': { translation: enUS },
-      'zh': { translation: zhCN },
+      'zh-CN': { translation: { ...zhCN, ...cffexIfMessages['zh-CN'] } },
+      'en-US': { translation: { ...enUS, ...cffexIfMessages['en-US'] } },
+      'en': { translation: { ...enUS, ...cffexIfMessages['en-US'] } },
+      'zh': { translation: { ...zhCN, ...cffexIfMessages['zh-CN'] } },
     },
     lng: getInitialLanguage(), // 使用智能检测的初始语言
     fallbackLng: 'zh-CN',

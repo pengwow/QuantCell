@@ -388,11 +388,10 @@ async def verify_code(request: VerifyCodeRequest):
 
 @router.post("/preview")
 async def preview_indicator(request: IndicatorPreviewRequest):
-    """沙箱预览（P2-08）：对未保存的草稿代码做一次性求值
+    """沙箱预览（P2-08）：对未保存的草稿代码求值，不落库。
 
-    与 /execute 不同：不落库、面向 IDE 编辑中的草稿；独立 executor 限时 2s，
-    防止草稿死循环拖垮进程。ponytail: 内存隔离口径与项目沙箱一致（受限 builtins +
-    超时线程），线程无法强杀、真进程级隔离成本高，超时只是让本次结果作废。
+    与 /execute 共用全局常驻执行器（10s 用户代码超时）；执行器内部串行化
+    任务，超时或协议错误会立即销毁并重启沙箱，不会污染后续预览。
     """
     if not request.code.strip():
         return ApiResponse(
@@ -402,8 +401,7 @@ async def preview_indicator(request: IndicatorPreviewRequest):
             timestamp=datetime.now(),
         )
 
-    # 一次性实例：预览走 2s 限时，不复用全局 10s 执行器，避免互相影响
-    preview_executor = IndicatorExecutor(timeout=2.0)
+    preview_executor = get_executor()
 
     try:
         result = await preview_executor.execute(

@@ -255,7 +255,7 @@ wheels = [
 
 [[package]]
 name = "axon-quant"
-version = "0.28.1"
+version = "0.29.0"
 source = { directory = "../../axon_quant" }
 dependencies = [
     { name = "numpy" },
@@ -310,6 +310,7 @@ dependencies = [
     { name = "duckdb-engine" },
     { name = "fastapi", extra = ["standard"] },
     { name = "fastapi-i18n" },
+    { name = "filelock" },
     { name = "gymnasium" },
     { name = "jinja2" },
     { name = "joblib" },
@@ -383,6 +384,7 @@ requires-dist = [
     { name = "duckdb-engine", specifier = ">=0.17.0" },
     { name = "fastapi", extras = ["standard"], specifier = ">=0.136.1" },
     { name = "fastapi-i18n", specifier = ">=0.12.0" },
+    { name = "filelock", specifier = ">=3.32.0" },
     { name = "gymnasium", specifier = ">=1.3.0" },
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "joblib", specifier = ">=1.5.2" },

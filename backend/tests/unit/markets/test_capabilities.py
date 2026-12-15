@@ -5,6 +5,7 @@ import pytest
 from markets.capabilities import (
     FEATURE_MATRIX,
     FEATURES,
+    _default_reason,
     ensure_supported,
     get_feature_markets,
 )
@@ -25,11 +26,11 @@ def test_matrix_is_complete_cartesian_product(feature):
 
 def test_ready_combo_counts():
     for feature, expected in (
-        ("backtest", 8),  # crypto 4 + stock 4（XSHG/XSHE/XNYS/XNAS）
+        ("backtest", 9),  # crypto 4 + stock 4 + CFFEX IF 1
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),
-        ("collection", 6),
+        ("collection", 8),  # crypto 4 + stock 4（沪/深/纽交所/纳斯达克）
         ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
@@ -58,8 +59,7 @@ def test_backtest_ready_metadata():
 def test_intervals_exposed_for_non_backtest_features():
     # intervals 是合约类别属性，因子/提醒等也要按三元组取周期；capital_modes 仍只属回测
     research = {
-        (item["asset_class"], item["venue"], item["instrument_class"]): item
-        for item in get_feature_markets("research")
+        (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("research")
     }
     okx_swap = research[("crypto", "OKX", "swap")]
     assert "1h" in okx_swap["intervals"]
@@ -91,20 +91,25 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("ensemble", "crypto", "BINANCE", "swap")
     ensure_supported("worker", "crypto", "binance", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
+    ensure_supported("backtest", "futures", "CFFEX", "futures")
     ensure_supported("collection", "stock", "XSHG", "equity")
+    ensure_supported("collection", "stock", "XNYS", "equity")
+    ensure_supported("collection", "stock", "XNAS", "equity")
     ensure_supported("alert", "crypto", "okx", "swap")
 
 
 @pytest.mark.parametrize(
     ("feature", "asset_class", "venue", "instrument_class", "code"),
     [
-        ("backtest", "futures", "CFFEX", "futures", "futures_backtest_not_ready"),
+        ("backtest", "futures", "SHFE", "futures", "futures_backtest_not_ready"),
+        ("backtest", "stock", "BJSE", "equity", "stock_backtest_not_ready"),
         ("worker", "crypto", "OKX", "swap", "worker_venue_not_supported"),
         ("worker", "crypto", "BINANCE", "spot", "worker_spot_execution_not_ready"),
         ("worker", "stock", "XSHG", "equity", "worker_asset_class_not_supported"),
         ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
         ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
         ("collection", "futures", "CFFEX", "futures", "futures_collection_not_ready"),
+        ("collection", "stock", "BJSE", "equity", "stock_collection_not_ready"),
         ("alert", "stock", "XSHG", "equity", "alert_asset_class_not_supported"),
         ("alert", "futures", "CFFEX", "futures", "alert_asset_class_not_supported"),
     ],
@@ -113,6 +118,26 @@ def test_ensure_supported_rejects_disabled(feature, asset_class, venue, instrume
     with pytest.raises(MarketSelectionError) as exc:
         ensure_supported(feature, asset_class, venue, instrument_class)
     assert exc.value.code == code
+
+
+def test_stock_backtest_reason_is_stock_semantic():
+    # BJSE 未接入证券回测 profile，disabled_reason 必须是股票语义的 code，
+    # 不能落成 futures_backtest_not_ready（会显示"期货回测尚未接入"）
+    entries = {
+        (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("backtest")
+    }
+    assert entries[("stock", "BJSE", "equity")]["disabled_reason"] == "stock_backtest_not_ready"
+
+
+def test_default_reason_branches_by_asset_class():
+    # backtest / collection 的默认 reason 按资产类别给 code；futures 保持既有 code，
+    # stock 给股票语义 code，crypto 当前虽全量 ready 也不得错标成期货
+    assert _default_reason("backtest", "futures") == "futures_backtest_not_ready"
+    assert _default_reason("backtest", "stock") == "stock_backtest_not_ready"
+    assert _default_reason("backtest", "crypto") == "crypto_backtest_not_ready"
+    assert _default_reason("collection", "futures") == "futures_collection_not_ready"
+    assert _default_reason("collection", "stock") == "stock_collection_not_ready"
+    assert _default_reason("collection", "crypto") == "crypto_collection_not_ready"
 
 
 def test_ensure_supported_rejects_unknown_feature():

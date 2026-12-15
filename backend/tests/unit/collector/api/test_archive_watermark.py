@@ -9,6 +9,8 @@ import pytest
 
 from collector.api import archive
 from market.cn_a import parquet_store
+from market.us import parquet_store as us_store
+from market.us.calendar import us_date_to_utc_ns
 
 
 class _FakeService:
@@ -25,6 +27,33 @@ def store(tmp_path, monkeypatch):
     """把股票 parquet 根指到临时目录，测试不碰真实数据目录。"""
     monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
     return tmp_path
+
+
+@pytest.fixture()
+def us_stock_store(tmp_path, monkeypatch):
+    """美股 parquet 根也指到临时目录（与 A 股同一 tmp_path，靠 venue 目录区分）。"""
+    monkeypatch.setattr(us_store, "get_source_data_dir", lambda: tmp_path)
+    return tmp_path
+
+
+def _add_us_day(day: str, instrument: str = "AAPL.XNAS", close: float = 200.0) -> None:
+    us_store.save_bars(
+        instrument,
+        pd.DataFrame(
+            [
+                {
+                    "timestamp": us_date_to_utc_ns(day),
+                    "open": close,
+                    "high": close,
+                    "low": close,
+                    "close": close,
+                    "volume": 1000,
+                    "amount": None,
+                    "source": "akshare_sina_us",
+                }
+            ]
+        ),
+    )
 
 
 def _add_stock_day(day: str, instrument: str = "600519.XSHG", close: float = 100.0) -> None:
@@ -164,4 +193,51 @@ def test_stock_market_must_be_cn_a(store):
             interval=None,
             asset_class="stock",
         )
+    assert exc.value.status_code == 400
+
+
+def test_us_watermark_is_separate_from_cn_a(store, us_stock_store):
+    """A 股与美股水位按 market 分开统计，不混算。"""
+    _add_stock_day("2026-11-02")
+    _add_us_day("2026-12-07")
+
+    us = archive.get_watermark("stock", "us")
+    assert us["market"] == "us"
+    assert us["watermarks"][0]["total_rows"] == 1
+    assert us["watermarks"][0]["earliest_date"] == "2026-12-07"
+
+    cn = archive.get_watermark("stock", "cn_a")
+    assert cn["watermarks"][0]["total_rows"] == 1
+    assert cn["watermarks"][0]["earliest_date"] == "2026-11-02"
+
+
+def test_us_symbols_and_data(store, us_stock_store):
+    _add_us_day("2026-12-07")
+    _add_us_day("2026-12-08")
+
+    symbols = archive.get_symbols(kind="kline", market="us", interval="1d", asset_class="stock")
+    assert symbols["symbols"] == ["AAPL.XNAS"]
+    assert symbols["total"] == 1
+
+    start_ms = int(datetime.fromisoformat("2026-12-01T00:00:00+00:00").timestamp() * 1000)
+    end_ms = int(datetime.fromisoformat("2026-12-31T00:00:00+00:00").timestamp() * 1000)
+    data = archive.get_data(
+        kind="kline",
+        market="us",
+        symbol="AAPL.XNAS",
+        start_time=start_ms,
+        end_time=end_ms,
+        limit=1000,
+        offset=0,
+        interval="1d",
+        asset_class="stock",
+    )
+    assert data["total"] == 2
+    # 美股没有成交额字段：空值原样返回，不伪造 0
+    assert data["rows"][0]["amount"] is None
+
+
+def test_unknown_stock_archive_market_400(store, us_stock_store):
+    with pytest.raises(archive.HTTPException) as exc:
+        archive.get_watermark("stock", "hk")
     assert exc.value.status_code == 400

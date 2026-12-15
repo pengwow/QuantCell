@@ -17,6 +17,8 @@ from utils import get_source_data_dir  # 本模块属性保留为测试 patch �
 INTERVAL = "1d"
 _ASSET_DIR = "stock"
 _MARKET = "us"
+#: 本市场占用的 venue 目录：与 A 股共用 asset_dir=stock，统计时必须按 venue 过滤
+_VENUES: tuple[str, ...] = ("XNYS", "XNAS")
 
 
 def _base(base_dir: Path | None) -> Path:
@@ -40,7 +42,9 @@ def save_bars(instrument_id: str, frame: pd.DataFrame, interval: str = INTERVAL,
 
 
 def list_instruments(interval: str = INTERVAL, base_dir: Path | None = None) -> list[str]:
-    return parquet_bars.list_instruments(asset_dir=_ASSET_DIR, interval=interval, base_dir=_base(base_dir))
+    return parquet_bars.list_instruments(
+        asset_dir=_ASSET_DIR, interval=interval, base_dir=_base(base_dir), venues=_VENUES
+    )
 
 
 def trading_date(timestamp_ns: int) -> str:
@@ -54,4 +58,6 @@ def get_meta(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None
 
 
 def get_storage(interval: str = INTERVAL, base_dir: Path | None = None) -> dict:
-    return parquet_bars.get_storage(asset_dir=_ASSET_DIR, tz=US_TZ, interval=interval, base_dir=_base(base_dir))
+    return parquet_bars.get_storage(
+        asset_dir=_ASSET_DIR, tz=US_TZ, interval=interval, base_dir=_base(base_dir), venues=_VENUES
+    )

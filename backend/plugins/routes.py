@@ -256,19 +256,40 @@ async def disable_plugin(request: Request, name: str, current_user: dict = Depen
         raise HTTPException(status_code=500, detail=str(e))
 
 
+def _resolve_plugin_asset(name: str, path: str) -> Path | None:
+    """把插件资产相对路径解析为基目录内的真实文件。
+
+    pathlib 拼接时若右操作数是绝对路径会直接丢弃基目录，且 ``..`` 与符号链接
+    都可能越出插件目录，因此必须在 resolve 后做包含校验，不能只做字符串检查。
+    两个合法根：持久化安装目录、框架自带插件目录。
+    """
+    if not _SAFE_NAME_RE.match(name):
+        raise HTTPException(status_code=400, detail="插件名称不合法")
+
+    relative = Path(path)
+    if relative.is_absolute():
+        raise HTTPException(status_code=400, detail="资源路径不合法")
+
+    bases = (
+        _PLUGIN_ASSETS_BASE,
+        Path(__file__).resolve().parent.parent / "plugins",
+    )
+    for base in bases:
+        # 旧路径结构：<base>/<name>/frontend/dist/<path>
+        root = (base / name / "frontend" / "dist").resolve()
+        candidate = (base / name / "frontend" / "dist" / relative).resolve()
+        if candidate.is_relative_to(root) and candidate.is_file():
+            return candidate
+    return None
+
+
 @router.get("/{name}/assets/{path:path}")
 async def serve_plugin_asset(name: str, path: str):
     # ponytail: 静态资源保持无认证——iframe/<script>/<link> 无法带请求头，
     # 加 query token 需要每个插件前端配合改 URL，收益不抵破坏面；资产本身非敏感
-    if not _SAFE_NAME_RE.match(name):
-        raise HTTPException(status_code=400, detail="插件名称不合法")
     try:
-        # 使用绝对路径查找插件资源，避免工作目录不一致导致 404
-        plugin_dir = _PLUGIN_ASSETS_BASE / name / "frontend" / "dist" / path
-        if not plugin_dir.is_file():
-            # 兼容旧路径（框架源码目录下的 plugins）
-            plugin_dir = Path(__file__).resolve().parent.parent / "plugins" / name / "frontend" / "dist" / path
-        if not plugin_dir.is_file():
+        plugin_dir = _resolve_plugin_asset(name, path)
+        if plugin_dir is None:
             raise HTTPException(status_code=404, detail="资源文件不存在")
 
         content_type, _ = mimetypes.guess_type(str(plugin_dir))

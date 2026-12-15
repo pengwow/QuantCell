@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 from backtest.engine_service import EventDrivenBacktestService
 from backtest.result_formatter_service import ResultFormatterService
+from backtest.service import BacktestService
 
 EVENT_BTC = {
     "timestamp_ns": 1_700_000_000_000_000_000,
@@ -57,8 +58,47 @@ def _raw_results(events: list[dict], *, insurance_fund_loss: float = 12.5, **ext
         "margin_specs_effective": [EFFECTIVE_SPEC],
         "liquidation_count": len(events),
         "shortfall_count": 2,
+        "orders_accepted": 8,
+        "orders_rejected": 2,
+        "orders_rejected_by_reason": {"insufficient_margin": 1, "insufficient_depth": 1},
+        "orders_cancelled": 1,
         **extra,
     }
+
+
+def test_format_axon_results_passes_order_counters():
+    """拒单/撤单计数必须进入品种条目（A-R1-1）：保证金守门拒绝要可观测。"""
+    formatted = ResultFormatterService.format_axon_results(
+        results=_raw_results([EVENT_BTC]),
+        instrument_id="BTCUSDT-PERP.BINANCE",
+        timeframe="1h",
+        strategy_name="dual_ma",
+    )
+
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
+    assert entry["orders_accepted"] == 8
+    assert entry["orders_rejected"] == 2
+    assert entry["orders_rejected_by_reason"] == {
+        "insufficient_margin": 1,
+        "insufficient_depth": 1,
+    }
+    assert entry["orders_cancelled"] == 1
+
+
+def test_format_axon_results_order_counters_default_for_legacy_results():
+    """旧结果没有订单计数键：兜底 0 且不抛异常。"""
+    formatted = ResultFormatterService.format_axon_results(
+        results={"initial_capital": 10_000.0, "final_nav": 10_000.0, "trades": [], "equity_curve": []},
+        instrument_id="BTCUSDT-PERP.BINANCE",
+        timeframe="1h",
+        strategy_name="dual_ma",
+    )
+
+    entry = formatted["BTCUSDT-PERP.BINANCE_1h"]
+    assert entry["orders_accepted"] == 0
+    assert entry["orders_rejected"] == 0
+    assert entry["orders_rejected_by_reason"] == {}
+    assert entry["orders_cancelled"] == 0
 
 
 def test_format_axon_results_passes_liquidation_fields():
@@ -135,7 +175,12 @@ def test_format_results_filters_events_per_symbol_in_shared_mode():
 
     formatted = svc._format_results(
         results={
-            **_raw_results(events, final_nav=10_200.0, total_pnl=200.0),
+            **_raw_results(
+                events,
+                final_nav=10_200.0,
+                total_pnl=200.0,
+                orders_rejected_by_reason={"insufficient_margin": 1, "insufficient_depth": 1},
+            ),
             "equity_curve": [],
         },
         instrument_ids=["BTCUSDT-PERP.BINANCE", "ETHUSDT-PERP.BINANCE"],
@@ -157,6 +202,12 @@ def test_format_results_filters_events_per_symbol_in_shared_mode():
     assert formatted["portfolio"]["margin_specs_effective"] == [EFFECTIVE_SPEC]
     assert formatted["portfolio"]["liquidation_count"] == 2
     assert formatted["portfolio"]["shortfall_count"] == 2
+    # 共享账户的每个品种条目复制同一份账户级订单计数，组合不能按品种累加。
+    view = BacktestService.build_portfolio_view(formatted)
+    assert view["orders_rejected_by_reason"] == {
+        "insufficient_depth": 1,
+        "insufficient_margin": 1,
+    }
     assert formatted["account"]["liquidation_events"] == events
 
 
@@ -193,6 +244,42 @@ def test_format_results_collects_events_for_independent_pools():
     assert formatted["portfolio"]["liquidation_events"] == [EVENT_BTC, EVENT_ETH]
     # 各独立资金池的穿仓损失相加即组合总损失
     assert formatted["portfolio"]["insurance_fund_loss"] == 3.0
+
+
+def test_portfolio_view_sums_rejection_reasons_across_instruments():
+    """全部合约视图按原因求和；具体合约仍读各自条目，不串号。"""
+    svc = EventDrivenBacktestService(data_provider=MagicMock())
+    btc_id = "BTCUSDT-PERP.BINANCE"
+    eth_id = "ETHUSDT-PERP.BINANCE"
+    per_symbol = {
+        btc_id: {
+            **_raw_results([], orders_rejected_by_reason={"insufficient_margin": 1}),
+            "fills": 0,
+            "max_drawdown_pct": 0.0,
+            "sharpe_ratio": 0.0,
+        },
+        eth_id: {
+            **_raw_results([], orders_rejected_by_reason={"insufficient_margin": 2, "invalid_quantity": 1}),
+            "fills": 0,
+            "max_drawdown_pct": 0.0,
+            "sharpe_ratio": 0.0,
+        },
+    }
+    formatted = svc._format_results(
+        results={"total_pnl": 0.0, "fills": 0, "equity_curve": []},
+        instrument_ids=list(per_symbol),
+        timeframe="1d",
+        strategy_name="dual_ma",
+        per_instrument_results=per_symbol,
+        capital_mode="per_symbol",
+    )
+
+    assert formatted["results_by_instrument"][btc_id]["orders_rejected_by_reason"] == {"insufficient_margin": 1}
+    view = BacktestService.build_portfolio_view(formatted)
+    assert view["orders_rejected_by_reason"] == {
+        "insufficient_margin": 3,
+        "invalid_quantity": 1,
+    }
 
 
 def test_format_results_legacy_input_uses_defaults():

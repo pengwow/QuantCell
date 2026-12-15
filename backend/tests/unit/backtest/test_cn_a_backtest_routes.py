@@ -371,6 +371,7 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
                 "instrument_id": CN_ID,
                 "currency": "CNY",
                 "market_metadata": META,
+                "orders_rejected_by_reason": {"insufficient_margin": 2},
                 "metrics": [],
                 "trades": [],
                 "equity_curve": [],
@@ -400,6 +401,7 @@ def test_detail_returns_cn_metadata_and_currency(client, db_session, monkeypatch
     assert data["fee_model"]["stamp_duty_sides"] == "sell_only"
     assert data["market_metadata"]["source"] == "akshare_tx"
     assert data["market_metadata"]["spec_version"] == "cn_a_main_board.v1"
+    assert data["orders_rejected_by_reason"] == {"insufficient_margin": 2}
 
     from backtest import report_service
 

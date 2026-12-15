@@ -295,7 +295,11 @@ async def test_alert_rule(rule_id: int):
 
     # fetch_kline_bars 同步读 parquet，放线程池避免阻塞事件循环
     bars = await asyncio.to_thread(alerts.fetch_kline_bars, rule)
-    evaluation = await alerts.evaluate_rule(rule, code, IndicatorExecutor(timeout=10.0), bars)
+    executor = IndicatorExecutor(timeout=10.0)
+    try:
+        evaluation = await alerts.evaluate_rule(rule, code, executor, bars)
+    finally:
+        await executor.close()
     title, message = alerts.build_alert_texts(rule, evaluation)
     channels = validate_channels(rule["channels"])
     send_result = await notification_service.send_notification(
@@ -362,7 +366,11 @@ async def preview_alert_rule(request_body: AlertPreviewRequest, http_request: Re
 
     # fetch_kline_bars 同步读 parquet，放线程池避免阻塞事件循环
     bars = await asyncio.to_thread(alerts.fetch_kline_bars, rule)
-    evaluation = await alerts.evaluate_rule(rule, code, IndicatorExecutor(timeout=10.0), bars)
+    executor = IndicatorExecutor(timeout=10.0)
+    try:
+        evaluation = await alerts.evaluate_rule(rule, code, executor, bars)
+    finally:
+        await executor.close()
     title, message = alerts.build_alert_texts(rule, evaluation)
     data: dict[str, Any] = {
         "evaluation": evaluation,

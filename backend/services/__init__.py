@@ -4,6 +4,6 @@
 包含核心业务逻辑服务
 """
 
-from .symbol_sync import SymbolSyncManager, SyncStatus, require_symbols_data
+from .instrument_sync import InstrumentSyncManager, SyncStatus, require_symbols_data
 
-__all__ = ["SymbolSyncManager", "SyncStatus", "require_symbols_data"]
+__all__ = ["InstrumentSyncManager", "SyncStatus", "require_symbols_data"]

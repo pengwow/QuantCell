@@ -41,86 +41,6 @@ export async function getBacktestProgress(taskId: string): Promise<BacktestProgr
 }
 
 /**
- * 订阅回测进度（WebSocket）
- * @param taskId 回测任务ID
- * @param onProgress 进度更新回调函数
- * @returns 取消订阅函数
- */
-export function subscribeBacktestProgress(
-  taskId: string,
-  onProgress: (data: BacktestProgressData) => void
-): () => void {
-  // 获取 WebSocket 基础 URL
-  const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const wsHost = window.location.host;
-  const wsUrl = `${wsProtocol}//${wsHost}/api/v1/backtest/progress/${taskId}/stream`;
-  
-  let ws: WebSocket | null = null;
-  let reconnectAttempts = 0;
-  const maxReconnectAttempts = 3;
-  let reconnectTimeout: NodeJS.Timeout | null = null;
-  
-  // 连接 WebSocket
-  const connect = () => {
-    try {
-      ws = new WebSocket(wsUrl);
-      
-      ws.onopen = () => {
-        console.log(`WebSocket 连接成功: ${taskId}`);
-        reconnectAttempts = 0;
-      };
-      
-      ws.onmessage = (event) => {
-        try {
-          const data = JSON.parse(event.data) as BacktestProgressData;
-          onProgress(data);
-        } catch (error) {
-          console.error('解析 WebSocket 消息失败:', error);
-        }
-      };
-      
-      ws.onerror = (error) => {
-        console.error('WebSocket 错误:', error);
-      };
-      
-      ws.onclose = () => {
-        // 如果任务未完成，尝试重连
-        if (reconnectAttempts < maxReconnectAttempts) {
-          reconnectAttempts++;
-          const delay = Math.min(1000 * Math.pow(2, reconnectAttempts), 10000);
-          console.log(`WebSocket 断开，${delay}ms 后尝试重连 (${reconnectAttempts}/${maxReconnectAttempts})`);
-          reconnectTimeout = setTimeout(connect, delay);
-        }
-      };
-    } catch (error) {
-      console.error('创建 WebSocket 连接失败:', error);
-    }
-  };
-  
-  // 开始连接
-  connect();
-  
-  // 返回取消订阅函数
-  return () => {
-    if (reconnectTimeout) {
-      clearTimeout(reconnectTimeout);
-    }
-    if (ws) {
-      ws.close();
-      ws = null;
-    }
-  };
-}
-
-/**
- * 检查 WebSocket 是否可用
- * @returns 是否支持 WebSocket
- */
-export function isWebSocketSupported(): boolean {
-  return typeof WebSocket !== 'undefined';
-}
-
-/**
  * 轮询获取回测进度（优化版）
  * @param taskId 回测任务ID
  * @param onProgress 进度更新回调函数
@@ -241,23 +161,4 @@ export function pollBacktestProgress(
       clearTimeout(timeoutId);
     }
   };
-}
-
-/**
- * 智能获取回测进度（优先使用 WebSocket，回退到轮询）
- * @param taskId 回测任务ID
- * @param onProgress 进度更新回调函数
- * @returns 取消订阅/停止函数
- */
-export function watchBacktestProgress(
-  taskId: string,
-  onProgress: (data: BacktestProgressData) => void
-): () => void {
-  // 如果支持 WebSocket，优先使用 WebSocket
-  if (isWebSocketSupported()) {
-    return subscribeBacktestProgress(taskId, onProgress);
-  }
-  
-  // 否则使用轮询
-  return pollBacktestProgress(taskId, onProgress);
 }

@@ -232,7 +232,9 @@ def client(db_session):
     完全模拟 WorkerService 避免 ZeroMQ 初始化
     使用超时保护防止测试挂起
     """
-    with timeout(30):  # 30秒超时保护
+    # 首次导入 main 会加载 scipy 原生扩展并执行迁移，冷启动在 tracemalloc
+    # 下实测可超过 30s；这里不是业务调用超时，给整套应用装配留足预算。
+    with timeout(120):
         with memory_limit(max_size_mb=100):
             # 延迟导入 - 避免在导入时初始化大量资源
             from fastapi.testclient import TestClient

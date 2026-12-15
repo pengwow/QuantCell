@@ -76,19 +76,23 @@ class TestWorkerCreate:
         with patch("cli.worker._service", svc):
             from cli.worker import app
 
-            result = runner.invoke(app, ["create", "--name", "test_worker", "--strategy-id", "1"])
+            result = runner.invoke(
+                app, ["create", "--name", "test_worker", "--strategy-id", "1", "--instrument-id", "BTCUSDT.BINANCE"]
+            )
             assert result.exit_code == 0
             assert "test_worker" in result.output
             assert "已创建" in result.output
 
     def test_create_with_symbol(self):
-        """创建 Worker 带交易对"""
+        """创建 Worker 带完整标的 ID（CLI 已不接受 raw --symbol）"""
         svc = _mock_service()
         svc.create_worker.return_value = {"id": 1, "name": "btc_worker"}
         with patch("cli.worker._service", svc):
             from cli.worker import app
 
-            result = runner.invoke(app, ["create", "--name", "btc_worker", "--strategy-id", "1", "--symbol", "BTCUSDT"])
+            result = runner.invoke(
+                app, ["create", "--name", "btc_worker", "--strategy-id", "1", "--instrument-id", "BTCUSDT.BINANCE"]
+            )
             assert result.exit_code == 0
             assert "已创建" in result.output
 
@@ -113,7 +117,9 @@ class TestWorkerCreate:
         with patch("cli.worker._service", svc):
             from cli.worker import app
 
-            result = runner.invoke(app, ["create", "--name", "worker", "--strategy-id", "1"])
+            result = runner.invoke(
+                app, ["create", "--name", "worker", "--strategy-id", "1", "--instrument-id", "BTCUSDT.BINANCE"]
+            )
             assert result.exit_code == 0
             call_data = svc.create_worker.call_args[0][0]
             assert call_data["trading_config"]["exchange"] == "binance"

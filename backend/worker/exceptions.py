@@ -124,6 +124,17 @@ class PermissionDeniedException(WorkerException):
         super().__init__(message=message, code=403)
 
 
+class WorkerRunningException(WorkerException):
+    """Worker 仍处于运行/启动/停止等非终态，禁止执行删除等破坏性操作。"""
+
+    def __init__(self, worker_id: int, status: str):
+        super().__init__(
+            message=f"Worker {worker_id} 当前状态为 {status}，请先停止后再删除",
+            code=409,
+            details={"worker_id": worker_id, "status": status},
+        )
+
+
 class WorkerOperationException(WorkerException):
     """Worker操作失败异常（通用业务异常）"""
 

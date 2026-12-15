@@ -17,6 +17,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from utils.atomic_io import atomic_write_json
 from utils.logger import LogType, get_logger
 
 # 获取模块日志器
@@ -358,15 +359,8 @@ class ResultSerializer:
             # 确保目录存在
             os.makedirs(os.path.dirname(file_path), exist_ok=True) if os.path.dirname(file_path) else None
 
-            # 写入文件，使用自定义编码器
-            with open(file_path, "w", encoding="utf-8") as f:
-                json.dump(
-                    serializable_results,
-                    f,
-                    indent=2,
-                    ensure_ascii=False,
-                    cls=QuantCellJSONEncoder,
-                )
+            # 原子写入，避免分析文件写到一半进程退出
+            atomic_write_json(Path(file_path), serializable_results, cls=QuantCellJSONEncoder)
 
             logger.info(f"结果已保存到: {file_path}")
             return True

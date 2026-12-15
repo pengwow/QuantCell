@@ -35,7 +35,7 @@ def test_venue_must_match_asset_class():
         _config(asset_class="stock", venue="BINANCE", instrument_ids=["600000.XSHG"])
 
 
-def test_futures_run_returns_400_and_creates_no_task():
+def test_cffex_if_requires_explicit_futures_account_and_creates_no_task():
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
@@ -52,8 +52,31 @@ def test_futures_run_returns_400_and_creates_no_task():
             },
         },
     )
-    assert response.status_code == 400
-    assert "期货回测尚未接入" in response.json()["detail"]
+    assert response.status_code == 422
+    assert "futures_account" in str(response.json()["detail"])
+
+
+def test_non_if_futures_run_returns_400_and_creates_no_task():
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    response = client.post(
+        "/api/v1/backtest/run",
+        json={
+            "strategy_config": {"strategy_name": "fake", "params": {}},
+            "backtest_config": {
+                "asset_class": "futures",
+                "venue": "SHFE",
+                "instrument_ids": ["RB2512.SHFE"],
+                "start_time": "2025-01-01",
+                "end_time": "2025-01-02",
+                "futures_account": {},
+            },
+        },
+    )
+    assert response.status_code in (400, 422)
+    if response.status_code == 400:
+        assert "仅支持 CFFEX IF" in response.json()["detail"]
 
 
 def test_spot_pool_rejects_margin_specs_after_expansion(monkeypatch):

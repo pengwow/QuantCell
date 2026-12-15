@@ -77,6 +77,14 @@ def test_asset_catalog_does_not_expose_feature_status():
         assert all("status" not in venue for venue in item["venues"])
 
 
+def test_venue_currency_overrides_stock_usd():
+    """美股两所计价 USD，其余股票 venue 沿用 instrument_class 的 CNY。"""
+    stock = next(item for item in get_asset_catalog() if item["key"] == "stock")
+    by_key = {venue["key"]: venue["currency"] for venue in stock["venues"]}
+    assert by_key["XNYS"] == "USD" and by_key["XNAS"] == "USD"
+    assert by_key["XSHG"] == "CNY" and by_key["BJSE"] == "CNY"
+
+
 def test_asset_classes_are_unique():
     keys = [item.key for item in ASSET_CLASSES]
     assert len(keys) == len(set(keys))

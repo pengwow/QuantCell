@@ -38,6 +38,11 @@
     "resources": {
       "binaries/backend": "backend",
       "resources/uv/*": "resources/uv"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["bubblewrap"]
+      }
     }
   },
   "plugins": {

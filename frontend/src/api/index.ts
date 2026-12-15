@@ -563,20 +563,8 @@ export const strategyApi = {
     return apiRequest.post('/strategy/create', data);
   },
 
-  updateStrategy: <T>(id: string, data: T) => {
-    return apiRequest.put(`/strategy/update/${id}`, data);
-  },
-
   deleteStrategy: (id: string) => {
     return apiRequest.delete(`/strategy/${id}`);
-  },
-
-  toggleStrategyStatus: (id: string, status: 'active' | 'inactive') => {
-    return apiRequest.put(`/strategy/toggle/${id}`, { status });
-  },
-
-  getExecutionStats: () => {
-    return apiRequest.get('/strategy/stats');
   },
 
   uploadStrategyFile: <T>(data: T) => {
@@ -806,6 +794,20 @@ export const backtestApi = {
     adjust: string;
     currency: string;
   }> => apiRequest.post('/market/us/daily-klines/download', params),
+
+  /** CFFEX IF 官方日线同步下载（完整 ID + YYYY-MM-DD），不复用加密采集任务。 */
+  downloadCffexIfDaily: (params: {
+    instrument_id: string;
+    start_date: string;
+    end_date: string;
+  }): Promise<{
+    instrument_id?: string;
+    rows_fetched?: number;
+    rows_added?: number;
+    source?: string;
+    currency?: string;
+    [key: string]: unknown;
+  }> => apiRequest.post('/market/cffex-if/daily-klines/download', params),
 
   runBacktest: <T>(data: T, signal?: AbortSignal): Promise<{
     status: string;
@@ -1605,51 +1607,6 @@ export const aiModelApi = {
    */
   getPerformanceStats: (): Promise<PerformanceStats> => {
     return apiRequest.get('/ai-models/strategy/stats');
-  },
-};
-
-/**
- * 交易所配置相关 API
- * 使用系统配置表存储，name="exchange"，key=交易所英文名称
- */
-export const exchangeConfigApi = {
-  /**
-   * 获取交易所配置列表
-   */
-  getConfigs: () => {
-    return apiRequest.get('/exchange-configs/');
-  },
-
-  /**
-   * 创建交易所配置
-   * @param data 交易所配置数据
-   */
-  createConfig: <T>(data: T) => {
-    return apiRequest.post('/exchange-configs/', data);
-  },
-
-  /**
-   * 更新交易所配置
-   * @param key 交易所英文名称（如 "binance", "okx"）
-   * @param data 交易所配置数据
-   */
-  updateConfig: <T>(key: string, data: T) => {
-    return apiRequest.put(`/exchange-configs/${key}`, data);
-  },
-
-  /**
-   * 删除交易所配置
-   * @param key 交易所英文名称（如 "binance", "okx"）
-   */
-  deleteConfig: (key: string) => {
-    return apiRequest.delete(`/exchange-configs/${key}`);
-  },
-
-  /**
-   * 获取支持的交易所列表
-   */
-  getExchanges: () => {
-    return apiRequest.get('/exchange-configs/exchanges');
   },
 };
 

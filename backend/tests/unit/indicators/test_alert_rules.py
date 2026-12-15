@@ -89,6 +89,9 @@ class FakeExecutor:
         self.calls.append(code)
         return {"success": True, "name": "X", "plots": self.plots, "signals": []}
 
+    async def close(self):
+        """与真实执行器的临时实例清理接口对齐。"""
+
 
 def _bars(n: int = 5) -> list[dict]:
     return [

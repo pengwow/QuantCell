@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { App, Button, Card, Dropdown, Pagination, Select } from 'antd';
+import { App, Button, Card, Dropdown, Pagination, Select, Space } from 'antd';
 import type { MenuProps } from 'antd';
-import { CheckCircleOutlined, ReloadOutlined, StarFilled, StarOutlined } from '@ant-design/icons';
+import { CheckCircleOutlined, ReloadOutlined, StarFilled, StarOutlined, SyncOutlined } from '@ant-design/icons';
 import type { TableProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
@@ -14,7 +14,7 @@ import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import PageToolbar from '@/components/ui/PageToolbar';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
 
-const VENUES = ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE'];
+const VENUES = ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE', 'GFEX'];
 
 function statusChipClass(status: InstrumentItem['status']) {
   if (status === 'active') return 'ok';
@@ -130,6 +130,22 @@ export default function FuturesSymbolsPane() {
   useEffect(() => {
     void loadProducts();
   }, [loadProducts]);
+
+  const [syncing, setSyncing] = useState(false);
+
+  // 统一同步入口：六所挂牌合约拉完才返回，同步完刷新合约列表与品种选项
+  const handleSync = async () => {
+    setSyncing(true);
+    try {
+      await dataApi.syncInstruments('futures');
+      message.success(t('dm_sync_done'));
+      await Promise.all([fetchInstruments(), loadProducts()]);
+    } catch {
+      message.error(t('dm_sync_failed'));
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   // 筛选/搜索变化后页码归 1（分页联动）
   useEffect(() => {
@@ -371,16 +387,21 @@ export default function FuturesSymbolsPane() {
         }
         count={count}
         actions={
-          <Button
-            icon={<ReloadOutlined />}
-            onClick={() => {
-              void fetchInstruments();
-              void loadProducts();
-            }}
-            loading={loading}
-          >
-            {t('refresh')}
-          </Button>
+          <Space size="small">
+            <Button icon={<SyncOutlined />} onClick={() => void handleSync()} loading={syncing}>
+              {t('dm_sync_instruments')}
+            </Button>
+            <Button
+              icon={<ReloadOutlined />}
+              onClick={() => {
+                void fetchInstruments();
+                void loadProducts();
+              }}
+              loading={loading}
+            >
+              {t('refresh')}
+            </Button>
+          </Space>
         }
       />
 
