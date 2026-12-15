@@ -125,6 +125,23 @@ config.toml           # 恢复到 /app/backend/config.toml
 
 ## 已知限制
 
+- **Docker 内指标沙箱不可用**（KNOWN LIMITATION）：自定义指标的 Linux 沙箱走
+  `bwrap --unshare-all`，需要**建 user namespace + mount** 两项能力。容器里默认拿不到：
+  - AppArmor 的 `docker-default` profile 没有 `userns` 权限，Ubuntu 24.04+ 开着
+    `kernel.apparmor_restrict_unprivileged_userns=1`，`clone(CLONE_NEWUSER)` 直接 EPERM；
+  - 即使过了这一层，默认 seccomp 只对带 `CAP_SYS_ADMIN` 的进程放行
+    `mount`/`umount2`/`unshare`/`open_tree`/`move_mount`，bwrap 的 bind mount 仍会被拒。
+
+  实测证据（`docker inspect` 显示 profile 已挂载仍失败）：见 CI `Docker Build Smoke` 的
+  `Smoke test bwrap (KNOWN LIMITATION)` step。表现是**指标分析/预览 fail-closed**
+  （直接报错，不降级为弱隔离），其余功能、回测、paper 交易不受影响；**桌面端（Tauri）
+  与裸机 Linux 不受影响**，那边 bwrap 正常工作。
+
+  `Smoke test bwrap` 在 CI 里用 `continue-on-error: true` 标注为已知限制，不阻断构建。
+  后续方案：改用 Landlock（默认 seccomp 已放行 `landlock_*`）在容器内重建文件系统边界，
+  从而不需要 userns / mount 特权。当前不要用 `seccomp=unconfined` 或
+  `CAP_SYS_ADMIN` 绕过——那会把容器权限面整体放开，属于安全降级。
+
 - 全量镜像约 6.4GB（CUDA 版 torch 由 `stable-baselines3` 拉入）。瘦身需改依赖声明
   （把 torch 钉到 CPU 源或拆成可选 extra），不在本次范围。
 - SQLite 单写者：只支持单 backend 副本，不要 `--scale`，也不要把 `/data` 放 NFS/SMB。

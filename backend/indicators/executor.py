@@ -65,7 +65,9 @@ def _sandbox_launch_command() -> list[str]:
         bwrap = shutil.which("bwrap")
         if not bwrap:
             raise IndicatorExecutionError(
-                "Linux 指标沙箱缺少 bubblewrap（bwrap），请先安装 bubblewrap 后再执行自定义指标",
+                "Linux 指标沙箱不可用：未找到 bubblewrap（bwrap）。裸机/桌面请先安装 bubblewrap；"
+                "Docker 容器内还需要 userns + mount 权限（默认 seccomp/AppArmor 不允许），"
+                "详见 docs/deployment/docker.md「已知限制」",
                 error_type="security",
             )
         # 只给解释器/依赖/runner 本身只读可见性；项目根目录、HOME、/etc 均不
@@ -644,7 +646,12 @@ class IndicatorExecutor:
             raise IndicatorExecutionError("指标沙箱启动超时", error_type="runtime") from None
         if not ready_line:
             stderr = await self._discard_proc(kill=False)
-            raise IndicatorExecutionError(f"指标沙箱启动失败: {stderr.strip()[-500:]}", error_type="runtime")
+            raise IndicatorExecutionError(
+                f"指标沙箱启动失败: {stderr.strip()[-500:]}"
+                "（若 stderr 含 'No permissions to create a new namespace' 且当前在 Docker 内，"
+                "说明容器缺少 userns/mount 权限，见 docs/deployment/docker.md「已知限制」）",
+                error_type="runtime",
+            )
         try:
             ready = json.loads(ready_line.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import sys
 
 import pandas as pd
 import pytest
@@ -10,6 +11,7 @@ from indicators.executor import (
     IndicatorExecutionError,
     IndicatorExecutor,
     _get_sandbox_loop,
+    _sandbox_launch_command,
     validate_indicator_ast,
 )
 
@@ -43,6 +45,18 @@ output = {
 }
 """
     validate_indicator_ast(code)  # 不抛即通过
+
+
+def test_missing_bwrap_message_points_to_container_userns(monkeypatch):
+    """bwrap 缺失/不可用时，文案要能区分「容器缺 userns 权限」，而不是只让人去装包。"""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("只有 Linux 沙箱路径依赖 bwrap")
+    monkeypatch.setattr("indicators.executor.shutil.which", lambda _name: None)
+    with pytest.raises(IndicatorExecutionError) as exc:
+        _sandbox_launch_command()
+    message = str(exc.value)
+    assert "bubblewrap" in message
+    assert "userns" in message
 
 
 @pytest.mark.asyncio
