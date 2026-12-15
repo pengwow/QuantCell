@@ -62,6 +62,7 @@ jobs:
           docker run -d --name qc-backend \
             -e APP_ENV=production \
             -p 8000:8000 \
+            --security-opt seccomp=./docker/seccomp-profile.json \
             quantcell-backend:ci
           for i in $(seq 1 90); do
             if curl -fsS --max-time 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then
@@ -94,7 +95,9 @@ jobs:
       - name: Smoke test bwrap
         run: |
           # 指标沙箱在 Linux 上 fail-closed，依赖 bwrap --unshare-all（要建 user namespace）。
-          # 镜像里有 bubblewrap 不等于能用：容器默认 seccomp 可能拦 CLONE_NEWUSER。
+          # 镜像里有 bubblewrap 不等于能用：容器默认 seccomp 会拦 CLONE_NEWUSER，
+          # 所以 backend 容器用 docker/seccomp-profile.json（moby 默认 profile + 仅放行 CLONE_NEWUSER）。
+          # 若这里仍报 "No permissions to create a new namespace"，说明是宿主 AppArmor 而非 seccomp。
           if docker exec qc-backend bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true; then
             echo "bwrap ok: 指标沙箱在容器内可用"
           else
