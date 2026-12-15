@@ -1,6 +1,6 @@
 [project]
 name = "backend"
-version = "0.1.0"
+version = "0.1.0-alpha.1"
 description = "QuantCell Backend - Minimal Version"
 readme = "README.md"
 requires-python = ">=3.15"

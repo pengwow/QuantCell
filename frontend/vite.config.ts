@@ -4,23 +4,15 @@ import tailwindcss from '@tailwindcss/vite'
 import path from 'path'
 import fs from 'fs'
 
-// 读取版本号：根目录 VERSION 是全仓版本唯一事实源（scripts/sync_version.py 维护），
-// 优先读取；VERSION 缺失/异常时回退 package.json 里的旧值自保，不让前端构建直接挂
-// ponytail: 回退天花板——VERSION 被误删后前端会静默展示 package.json 的历史版本；
-// 升级路径：改为构建期 fail-fast。当前选择静默回退以保证 vite 独立可用。
+// 读取版本号：根目录 VERSION 是全仓应用版本的唯一事实源（scripts/sync_version.py 维护）。
+// 缺失或为空直接让构建失败——原先回退 package.json 的写法会在 VERSION 被误删时静默展示
+// 一个历史版本号，页面看着正常、CI 版本门禁也看不出来，比直接挂掉难查得多。
 const getAppVersion = () => {
-  try {
-    const versionFile = fs.readFileSync(path.resolve(import.meta.dirname, '../VERSION'), 'utf-8').trim()
-    if (versionFile) return versionFile
-  } catch {
-    // 根目录 VERSION 不存在或不可读，走下方 package.json 回退
+  const versionFile = fs.readFileSync(path.resolve(import.meta.dirname, '../VERSION'), 'utf-8').trim()
+  if (!versionFile) {
+    throw new Error('根目录 VERSION 为空，无法注入 __APP_VERSION__（版本单源见 scripts/sync_version.py）')
   }
-  try {
-    const packageJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8'))
-    return packageJson.version || '0.0.0'
-  } catch {
-    return '0.0.0'
-  }
+  return versionFile
 }
 
 // 从环境变量获取host和port，使用默认值

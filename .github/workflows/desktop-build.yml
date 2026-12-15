@@ -2,15 +2,115 @@ name: desktop-build
 
 on:
   workflow_dispatch:      # 手动触发，随时出包
+    inputs:
+      platform:
+        description: "打包平台"
+        type: choice
+        options: [both, linux, windows]
+        default: both
+      axon_quant_ref:
+        description: "axon_quant 仓库 ref（默认 origin/0.29.0 头 338f56f，含 future_specs）"
+        required: false
+        default: "338f56fe1b6d5856507e9492e2a81511054c5019"
+  # 供 release-bump.yml 调用。GITHUB_TOKEN 触发的 push 不会再触发本 workflow，故 tag
+  # 发布只能走 workflow_call：调用方显式传 tag（workflow_call 下 GITHUB_REF 是调用方分支）。
+  workflow_call:
+    inputs:
+      tag:
+        description: "要构建的 tag（如 v0.1.0-alpha.2）"
+        type: string
+        required: true
+      platform:
+        description: "打包平台：both / linux / windows"
+        type: string
+        default: both
+      axon_quant_ref:
+        description: "axon_quant 仓库 ref"
+        type: string
+        default: "338f56fe1b6d5856507e9492e2a81511054c5019"
   push:
-    tags: ["v*"]          # 打版本 tag 时自动出三平台包
+    tags: ["v*"]          # 直接推 tag 时自动出包（手动 workflow_dispatch 之外的常规入口）
+
+env:
+  AXON_QUANT_REPO: pengwow/axon_quant
+  # 与 backend-tests.yml 钉同一提交（origin/0.29.0 头）；必须写全 40 位 SHA，
+  # 短 SHA 会被 actions/checkout 当分支名去 fetch 并重试三次后失败。
+  # 上游发 0.29.0 到 PyPI 后可同 backend-tests.yml 一起回归 registry 形态。
+  AXON_QUANT_REF_DEFAULT: "338f56fe1b6d5856507e9492e2a81511054c5019"
 
 jobs:
+  # tag 闸门：VERSION 是仓库内版本单源，tag 是发布入口；二者不一致直接中止，
+  # 避免打出「tag v0.1.0-alpha.1 里面装的却是旧版本」的错位包。
+  # 单独成 job 是为了在快检/打包之前（约 10s）就失败，不白烧 runner。
+  # 同时负责把 platform 输入筛成构建矩阵：job 级 if 取不到 matrix 上下文，
+  # 只能由上游 job 算好矩阵 JSON，build 再 fromJSON 展开。
+  version-gate:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.include }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # workflow_call 时 github.sha 是调用方（release-bump）的提交，不含本次 tag 指向的
+          # 落位 commit，必须显式 checkout 调用方传来的 tag；push tag/dispatch 走默认 SHA
+          ref: ${{ inputs.tag || github.sha }}
+
+      # tag 可来自 push ref，也可来自 workflow_call 的 inputs.tag（GITHUB_REF_NAME
+      # 在 workflow_call 下是调用方分支名，不能当 tag 用）
+      - name: 校验 tag 与 VERSION 一致
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ "$TAG" != v* ]]; then
+            echo "tag 形态非法：${TAG}（要求 v 前缀）"
+            exit 1
+          fi
+          if [ "${TAG#v}" != "$(cat VERSION)" ]; then
+            echo "tag ${TAG} 与 VERSION $(cat VERSION) 不一致，中止"
+            exit 1
+          fi
+
+      - name: 按 platform 输入计算构建矩阵
+        id: matrix
+        env:
+          PLATFORM: ${{ inputs.platform || 'both' }}
+        run: |
+          LINUX='{"os":"ubuntu-22.04","triple":"x86_64-unknown-linux-gnu","artifact":"linux-x86_64"}'
+          WINDOWS='{"os":"windows-latest","triple":"x86_64-pc-windows-msvc","artifact":"windows-x86_64"}'
+          case "$PLATFORM" in
+            linux)   echo "include=[$LINUX]" >> "$GITHUB_OUTPUT" ;;
+            windows) echo "include=[$WINDOWS]" >> "$GITHUB_OUTPUT" ;;
+            both)    echo "include=[$LINUX,$WINDOWS]" >> "$GITHUB_OUTPUT" ;;
+            *) echo "platform 非法：${PLATFORM}（linux / windows / both）"; exit 1 ;;
+          esac
+
   # 快检：每个 push 都跑（frontend build + vitest + cargo check）
   ci-checks:
+    needs: version-gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
+
+      # backend/pyproject.toml 的引擎是 path 依赖（[tool.uv.sources] axon-quant =
+      # { path = "../../axon_quant" }），resolve 到本仓库的上一级；checkout action
+      # 拒绝写到 workspace 之外，故先落到 workspace 内再 mv 上去（同盘 rename，
+      # 不是整仓拷贝）。不这么做 uv sync 会挂在 Distribution not found。
+      - name: Checkout axon_quant（sibling，供 path 依赖构建）
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AXON_QUANT_REPO }}
+          ref: ${{ inputs.axon_quant_ref || env.AXON_QUANT_REF_DEFAULT }}
+          # 跨仓拉取：私有仓需要仓库 Secret AXON_QUANT_TOKEN（read 权限 PAT），
+          # 未配置时回退 github.token（公开仓够用）
+          token: ${{ secrets.AXON_QUANT_TOKEN || github.token }}
+          path: _axon_quant
+
+      - name: Stage sibling axon_quant（../axon_quant）
+        shell: bash
+        run: mv _axon_quant ../axon_quant
 
       # ubuntu-latest 已是 24.04：libappindicator3 与 libayatana-appindicator3 互斥，
       # 只装 ayatana（Tauri v2 在 24.04 的官方依赖），旧包安装必挂 exit 100
@@ -47,12 +147,8 @@ jobs:
         with:
           python-version: "3.15"
 
-      # ponytail: 已知断点——backend/pyproject.toml 现把引擎钉在 path 依赖
-      # `../../axon_quant`（等上游 0.29.0 上 PyPI 后回归 registry），本 job 的
-      # `uv sync` 因此需要 workspace 上一级有 axon_quant 目录。checkout action 拒绝
-      # 写到 workspace 外（Repository path is not under …），所以真要修就是
-      # 「checkout 到 axon_quant + cp -R axon_quant ../axon_quant」两步；当前决定
-      # 走「先回归 registry 再打 tag」，不在此重复 sibling 编排。
+      # sibling axon_quant 已在 job 开头 checkout + mv 到 ../axon_quant，
+      # uv sync 才能解析 pyproject 的 path 依赖（见那个 step 的注释）
       - name: Build backend sidecar (real)
         run: |
           cd backend
@@ -69,42 +165,33 @@ jobs:
           cd desktop/src-tauri
           cargo check
 
-  # 打包：手动 / tag 触发，矩阵多平台；每个 job 全链路（工具链→缓存→sidecar→tauri）
+  # 打包：手动 / tag 触发，矩阵由 version-gate 按 platform 输入给出；每个 job 全链路
   build:
-    needs: ci-checks
+    needs: [version-gate, ci-checks]
     strategy:
       fail-fast: false
       matrix:
-        include:
-          # Intel Mac（macos-13）已移除：GitHub 免费 Intel runner 供给最少、长期排队
-          # 拖死 release（needs: build）；Intel Mac 2020 年起已停产，需要时把
-          # { os: macos-13, triple: x86_64-apple-darwin, artifact: macos-x86_64 } 加回
-          - os: macos-14          # Apple Silicon
-            triple: aarch64-apple-darwin
-            artifact: macos-aarch64
-          - os: windows-latest
-            triple: x86_64-pc-windows-msvc
-            artifact: windows-x86_64
-          - os: ubuntu-22.04
-            triple: x86_64-unknown-linux-gnu
-            artifact: linux-x86_64
-          # arm64 Linux 未来启用（runner: ubuntu-22.04-arm，triple: aarch64-unknown-linux-gnu）
+        include: ${{ fromJSON(needs.version-gate.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
 
-      # tag 是发布触发入口，但 VERSION 才是仓库内版本单源；二者不一致直接中止打包，
-      # 避免打出「tag v0.1.0 里面装的却是 0.0.1」的错位包
-      # shell: bash 必须声明——windows runner 默认 pwsh，bash 语法直接 ParserError
-      - name: 校验 tag 与 VERSION 一致（tag 触发时）
-        if: startsWith(github.ref, 'refs/tags/v')
+      # 同 ci-checks：引擎 path 依赖 ../../axon_quant 需要 sibling，checkout action
+      # 写不进 workspace 外，故落 workspace 内再 mv 上父目录（同盘 rename，零拷贝）
+      - name: Checkout axon_quant（sibling，供 path 依赖构建）
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AXON_QUANT_REPO }}
+          ref: ${{ inputs.axon_quant_ref || env.AXON_QUANT_REF_DEFAULT }}
+          token: ${{ secrets.AXON_QUANT_TOKEN || github.token }}
+          path: _axon_quant
+
+      - name: Stage sibling axon_quant（../axon_quant）
         shell: bash
-        run: |
-          if [ "${GITHUB_REF_NAME#v}" != "$(cat VERSION)" ]; then
-            echo "tag ${GITHUB_REF_NAME} 与 VERSION $(cat VERSION) 不一致，中止"
-            exit 1
-          fi
+        run: mv _axon_quant ../axon_quant
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'
@@ -150,18 +237,16 @@ jobs:
 
       # sidecar 产物缓存：命中（依赖未变）直接复用，跳过 PyInstaller。
       # onedir 是整目录（可执行 + _internal/），缓存路径必须带上目录本身。
+      # key 里带 sibling 引擎 ref：换 ref 等于换引擎源码，缓存必须失效
       - name: Cache sidecar onedir
         id: sidecar-cache
         uses: actions/cache@v4
         with:
           path: desktop/src-tauri/binaries/backend
-          key: sidecar-${{ matrix.triple }}-${{ hashFiles('backend/uv.lock', 'backend/pyproject.toml', 'desktop/scripts/build-backend.sh') }}
+          key: sidecar-${{ matrix.triple }}-${{ inputs.axon_quant_ref || env.AXON_QUANT_REF_DEFAULT }}-${{ hashFiles('backend/uv.lock', 'backend/pyproject.toml', 'desktop/scripts/build-backend.sh') }}
 
       # ---------- 构建 ----------
-      # ponytail: 同 ci-checks 的已知断点——backend 引擎走 path 依赖 ../../axon_quant，
-      # 本 job 的仓库 checkout 在 workspace 根，故 sibling 落在 workspace 上一级，
-      # checkout action 又写不进去。计划是等上游 0.29.0 上 PyPI 后把 pyproject 的
-      # path 覆盖撤掉（此处一并恢复 registry 形态），不在 release 流水线里堆拷贝步骤。
+      # sibling axon_quant 已在本 job 开头备好（见 checkout + mv 两个 step）
       - name: Build backend sidecar
         if: steps.sidecar-cache.outputs.cache-hit != 'true'
         shell: bash
@@ -180,15 +265,18 @@ jobs:
           # 私钥与密码来自仓库 Secrets；未配置时 tauri 会因缺少签名密钥直接失败
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # tag 来源：push tag 的 ref 或 workflow_call 传入的 inputs.tag
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd desktop
-          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-            echo "打包版本 $VERSION（来自 tag ${GITHUB_REF_NAME}）"
-            # --config 内联 JSON 覆盖 tauri.conf.json 的 version，保证 tag 是版本唯一事实源
+          if [[ "$TAG" == v* ]]; then
+            VERSION="${TAG#v}"
+            echo "打包版本 $VERSION（来自 tag ${TAG}）"
+            # --config 内联 JSON 覆盖版本：tauri.conf.json 已不再声明 version（运行时回退
+            # Cargo.toml），这里把 tag 版本合并进去，保证 tag 是发布期版本唯一事实源
             bunx @tauri-apps/cli build --config "{\"version\":\"$VERSION\"}"
           else
-            # 手动触发：沿用仓库里的 version（用于冒烟，不走发布）
+            # 手动触发 / 分支调用：沿用仓库里的 version（用于冒烟，不走发布）
             bunx @tauri-apps/cli build
           fi
 
@@ -200,17 +288,21 @@ jobs:
             desktop/src-tauri/target/release/bundle/**/*
           if-no-files-found: error
 
-  # 发布：仅 tag 触发；三平台产物 + updater manifest 一起发到 GitHub Release
+  # 发布：仅 tag（push tag 或 release-bump 调用传 tag）；两平台产物 + updater manifest 发到 Release
   release:
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.tag != ''
     runs-on: ubuntu-latest
     # gh-release 创建 Release + 生成 release notes 需要 contents 写权限；
     # 仓库默认 token 受限时这里不声明，会 403 "Resource not accessible by integration"
     permissions:
       contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.sha }}
 
       # 不 merge：保留下载目录名（= artifact name），聚合脚本按平台目录定位产物
       - uses: actions/download-artifact@v4
@@ -226,22 +318,19 @@ jobs:
           MIRROR_BASE_URL: ${{ vars.UPDATE_MIRROR_BASE_URL }}
         run: |
           uv run --no-project --with typer python desktop/scripts/aggregate_updater_manifest.py \
-            --version "${GITHUB_REF_NAME#v}" \
-            --tag "${GITHUB_REF_NAME}" \
+            --version "${TAG#v}" \
+            --tag "$TAG" \
             --input dist \
             --output dist/manifest \
-            --notes "QuantCell ${GITHUB_REF_NAME}" \
+            --notes "QuantCell $TAG" \
             --mirror-base "$MIRROR_BASE_URL"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
           files: |
-            dist/**/*.dmg
-            dist/**/*.app.tar.gz
-            dist/**/*.app.tar.gz.sig
             dist/**/*-setup.exe
             dist/**/*-setup.exe.sig
             dist/**/*.msi
@@ -262,14 +351,12 @@ jobs:
       - name: Stage flat release layout
         if: vars.MIRROR_HOST != ''
         run: |
-          TAG="${GITHUB_REF_NAME}"
           mkdir -p "staging/${TAG}"
           cp dist/manifest/*.json staging/
           # manifest 之外的全部产物（升级包 + 裸安装包 + 签名）平铺进 <tag>/
           find dist -path dist/manifest -prune -o -type f \
-            \( -name '*.dmg' -o -name '*-setup.exe' -o -name '*.msi' -o -name '*.deb' \
-               -o -name '*.AppImage' -o -name '*.app.tar.gz' \
-               -o -name '*.sig' \) \
+            \( -name '*-setup.exe' -o -name '*.msi' -o -name '*.deb' \
+               -o -name '*.AppImage' -o -name '*.sig' \) \
             -exec cp {} "staging/${TAG}/" \;
           ls -R staging
 

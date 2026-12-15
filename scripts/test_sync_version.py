@@ -37,7 +37,7 @@ version.workspace = true
 
 # ---------- semver 校验 / 版本解析 ----------
 
-@pytest.mark.parametrize("raw", ["0.0.1.1", "abc", "", "v0.0.1", "0.0", "0.0.1-rc1"])
+@pytest.mark.parametrize("raw", ["0.0.1.1", "abc", "", "v0.0.1", "0.0", "0.1.0-", "0.1.0-alpha.1+build"])
 def test_resolve_rejects_invalid(raw):
     with pytest.raises(ValueError):
         sv.resolve_target_version("0.0.1", raw)
@@ -45,6 +45,18 @@ def test_resolve_rejects_invalid(raw):
 
 def test_resolve_semver_passthrough():
     assert sv.resolve_target_version("0.0.9", "0.1.0") == "0.1.0"
+
+
+@pytest.mark.parametrize("raw", ["0.1.0-alpha.1", "0.1.0-rc1", "1.0.0-alpha.beta.1"])
+def test_resolve_accepts_prerelease(raw):
+    # 预发布版是 0.1.0-alpha.1 这类 tag 的唯一合法落位形态，脚本必须放行
+    assert sv.resolve_target_version("0.0.1", raw) == raw
+
+
+def test_bump_rejects_prerelease_current():
+    # 预发布版递增语义不明确，必须要求显式版本，而不是猜出 0.1.1 / 0.2.0
+    with pytest.raises(ValueError):
+        sv.bump_version("0.1.0-alpha.1", "patch")
 
 
 def test_resolve_increment_requires_current():
@@ -89,28 +101,85 @@ def test_replace_toml_version_raises_without_decl():
         sv.replace_toml_version('[project]\nname = "x"\n', "0.0.1")
 
 
-# ---------- JSON 落盘格式 ----------
+# ---------- PEP 440 归一化（uv.lock 用规范形） ----------
 
-def test_render_json_format():
-    data = {"productName": "QuantCell", "version": "0.1.0", "备注": "中文值"}
-    out = sv.render_json(data)
-    assert out.endswith("\n")  # 尾换行
-    assert "中文值" in out  # ensure_ascii=False，中文不转义
-    assert any(line.startswith('  "version"') for line in out.splitlines())  # 2 空格缩进
-    assert '"version": "0.1.0"' in out
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("0.1.0", "0.1.0"),                    # 无预发布后缀：原样
+        ("0.1.0-alpha.1", "0.1.0a1"),          # uv 写的就是这个形
+        ("0.1.0-alpha", "0.1.0a0"),            # 无序号补 0（packaging 的语义）
+        ("0.1.0-beta.2", "0.1.0b2"),
+        ("0.1.0-rc.3", "0.1.0rc3"),
+        ("0.1.0-preview.1", "0.1.0rc1"),
+    ],
+)
+def test_normalize_pep440(raw, expected):
+    assert sv.normalize_pep440(raw) == expected
 
 
-def test_set_json_version_roundtrip(tmp_path):
-    f = tmp_path / "tauri.conf.json"
-    f.write_text(
-        '{"productName": "Q", "version": "0.1.0", "bundle": {"active": true}}',
-        encoding="utf-8",
-    )
-    sv.set_json_version(f, "0.0.1")
-    data = json.loads(f.read_text(encoding="utf-8"))
-    assert data["version"] == "0.0.1"  # 版本已更新
-    assert data["productName"] == "Q"  # 其余键原样保留
-    assert data["bundle"] == {"active": True}  # 嵌套结构不受影响
+# ---------- 锁文件包条目 ----------
+
+SAMPLE_CARGO_LOCK = """\
+version = 4
+
+[[package]]
+name = "serde"
+version = "1.0.0"
+
+[[package]]
+name = "quantcell-desktop"
+version = "0.1.0-alpha.1"
+"""
+
+SAMPLE_UV_LOCK = """\
+version = 1
+revision = 5
+
+[[package]]
+name = "axon-quant"
+version = "0.29.0"
+
+[[package]]
+name = "backend"
+version = "0.1.0a1"
+"""
+
+
+def test_read_lock_package_version(tmp_path):
+    cargo = tmp_path / "Cargo.lock"
+    cargo.write_text(SAMPLE_CARGO_LOCK, encoding="utf-8")
+    assert sv.read_lock_package_version(cargo, "quantcell-desktop") == "0.1.0-alpha.1"
+
+    uv = tmp_path / "uv.lock"
+    uv.write_text(SAMPLE_UV_LOCK, encoding="utf-8")
+    assert sv.read_lock_package_version(uv, "backend") == "0.1.0a1"
+
+
+def test_read_lock_package_version_missing(tmp_path):
+    lock = tmp_path / "Cargo.lock"
+    lock.write_text(SAMPLE_CARGO_LOCK, encoding="utf-8")
+    assert sv.read_lock_package_version(lock, "no-such-package") is None
+    # 文件不存在 → None（体检报 ✗，而不是抛异常把门禁打成崩溃）
+    assert sv.read_lock_package_version(tmp_path / "absent.lock", "x") is None
+
+
+# ---------- P1 契约：占位与回退 ----------
+
+def test_frontend_package_json_is_placeholder():
+    """前端版本由 vite 构建期从 VERSION 注入，package.json 只留占位值防重复声明"""
+    assert sv.read_json_version(sv.FRONTEND_PACKAGE_JSON) == sv.FRONTEND_PLACEHOLDER_VERSION
+
+
+def test_tauri_conf_has_no_version():
+    """tauri.conf.json 一旦声明 version 就会盖掉 Cargo.toml 的回退（CI 用 --config 覆盖）"""
+    data = json.loads(sv.DESKTOP_TAURI_CONF.read_text(encoding="utf-8"))
+    assert "version" not in data
+
+
+def test_pyproject_minimal_in_sync():
+    """install.sh 会把 pyproject-minimal.toml 复制成 pyproject.toml，版本必须跟着 VERSION"""
+    assert sv.read_toml_version(sv.PYPROJECT_MINIMAL) == sv.read_current_version()
 
 
 # ---------- settings.py 特殊项的正则探测 ----------

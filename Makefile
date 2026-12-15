@@ -174,9 +174,14 @@ clean:
 # 版本（VERSION 单源 + 一键体检 / 落位）
 # ============================================================
 
-.PHONY: version
+.PHONY: version next-version
 version:
-	uv run --no-project --with typer python scripts/sync_version.py $(if $(v),--set $(v))
+	uv run --no-project --with typer python scripts/sync_version.py $(if $(v),--set $(v),--check)
+
+# 只算下一版本，不落盘（stdout 一行）；参数：c=通道（默认 alpha）、b=递增（默认 auto）
+next-version:
+	uv run --no-project --with typer python scripts/next_version.py \
+		--channel $(if $(c),$(c),alpha) --bump $(if $(b),$(b),auto)
 
 # ============================================================
 # 帮助
@@ -225,7 +230,9 @@ help:
 	@echo "  make docs-clean          清理 site/"
 	@echo "	=== 版本 (version)==="
 	@echo "  make version             体检：VERSION 与各处版本声明是否一致（不一致 exit 1）"
-	@echo "  make version v=0.0.1     落位：写 VERSION + 4 处声明 + 刷新 uv.lock / Cargo.lock"
+	@echo "  make version v=0.0.1     落位：写 VERSION + 3 处声明 + 刷新 uv.lock / Cargo.lock"
+	@echo "  make next-version        算下一版本（默认 c=alpha b=auto，只输出不落盘）"
+	@echo "  make next-version c=rc b=minor   例：先抬 core 再套 rc 通道"
 	@echo "	=== 全链路 (all)==="
 	@echo "  make all                 backend-install + frontend-install + desktop-build"
 	@echo "  make test                backend-test + frontend-test"

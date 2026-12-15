@@ -25,30 +25,72 @@ cd desktop && bunx @tauri-apps/cli dev
 
 ## CI 打包与发布
 
-`.github/workflows/desktop-build.yml` 一键构建 macOS / Windows / Linux 三平台安装包。
+`.github/workflows/desktop-build.yml` 构建 **Windows / Linux** 两个平台的安装包。macOS 已退出
+CI（无 Apple 开发者账号，无法签名/公证），改由本机命令式构建，见下方「macOS 自构建」。
 
-**触发**：手动（GitHub → Actions → desktop-build → Run workflow）或打版本 tag：
+**触发**（三种入口）：
 
-```bash
-git tag v0.0.1 && git push origin v0.0.1
-```
+| 入口 | 用法 |
+|------|------|
+| 版本递进 + 出包（推荐） | Actions → **release-bump** → Run workflow：选 channel（alpha/beta/rc/release）、bump（auto/patch/minor/major）、platform、dry_run |
+| 只出包 | Actions → **desktop-build** → Run workflow：可选 platform（both / linux / windows） |
+| 推 tag | `git tag v0.1.0-alpha.1 && git push origin v0.1.0-alpha.1` |
 
-**产物**：tag / 手动触发后进入 Actions 运行页 → Artifacts → `quantcell-desktop-*`，含
-macOS `.dmg`、Windows `.msi`+`.exe`（nsis）、Linux `.deb`+`.AppImage`。
+`release-bump` 用 `scripts/next_version.py` 按通道状态机算下一版本（alpha → beta → rc → 正式版），
+`sync_version.py --set` 落位 `VERSION`（含 3 处声明 + 两个锁文件），commit + tag + push **当前分支**，
+再 `workflow_call` 调 `desktop-build` 出包发 Release。`release-bump` 落位后立即跑
+`sync_version.py --check`；`desktop-build` 有 version-gate，tag 与 `VERSION` 不一致直接中止。
+`dry_run` 默认开，先看版本与改动预览。
 
-**按架构选择**：macOS 分 Apple 芯片（aarch64）与 Intel（x86_64）两个独立 job，各出一份 dmg；
-Windows / Linux 均为 x86_64。CPU 型号（如 Intel/AMD、M1/M2）无需区分——同一指令集下所有型号
-可运行同一安装包；PyInstaller 无法交叉编译，故各架构包在对应架构的 runner 上分别构建。
+> GITHUB_TOKEN 推的 tag 不会触发新 workflow（GitHub 防递归抑制），所以发版链路必须靠
+> `workflow_call` 串联，不能「先推 tag 等 desktop-build 自己跑」。
 
-**未签名说明**（暂未配置代码签名 / 公证）：
-- macOS：首次打开提示「无法验证开发者」→ 右键应用 →「打开」；或 `xattr -dr com.apple.quarantine` 后双击
+**产物**：tag 运行会在 Actions 运行页 → Artifacts 留 `quantcell-desktop-*`，含 Windows
+`.msi` + `-setup.exe`（nsis）、Linux `.deb` + `.AppImage`；同时把安装包与 updater manifest
+（`latest.json` / `latest-mirror.json` / `latest-downloads.json`）发到 GitHub Release。
+
+**平台筛选**：`platform` 输入为 both（默认）/ linux / windows。Windows / Linux 均为 x86_64；
+PyInstaller 不能交叉编译，各平台包只能在对应 runner 上构建。
+
+**未签名说明**（Windows 暂未配置代码签名）：
 - Windows：SmartScreen 提示 →「更多信息」→「仍要运行」
-- 签名 / 公证为后续待办，需 workflow secrets 配置 Apple Developer / Windows 证书
+- 签名 / 公证为后续待办，需 workflow secrets 配置 Windows 证书
 
 **CI 内构建流程**：checkout → Linux 系统依赖（仅 ubuntu）→ rust/bun/uv 工具链 →
 四层缓存（cargo / uv / pyinstaller / sidecar 产物）→ `bash desktop/scripts/build-backend.sh <triple>`
 → `bunx @tauri-apps/cli build`（自动执行 beforeBuildCommand `cd ../frontend && bun install && bun run build`）
 → upload artifact。sidecar 二进制命中缓存（key: backend/uv.lock + pyproject.toml + build 脚本 hash）时跳过 PyInstaller。
+
+## macOS 自构建（不经 CI）
+
+没有 Apple 开发者付费账号 → 无法签名/公证，CI 不再产 macOS 包。macOS 本机命令式构建，
+需要 macOS + Xcode Command Line Tools + Rust stable + bun。
+
+```bash
+# 1. sidecar（PyInstaller --onedir，首次 3-5 分钟）
+cd backend && uv sync --frozen --no-dev && cd ..
+bash desktop/scripts/build-backend.sh   # 默认取 rustc host triple（Apple Silicon 即 aarch64-apple-darwin）
+bash desktop/scripts/fetch-uv.sh
+
+# 2. 打包。版本由 tauri.conf.json 回退到 Cargo.toml（与 VERSION 同源，见 scripts/sync_version.py）
+cd desktop && bunx @tauri-apps/cli build \
+  --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+产物：`desktop/src-tauri/target/release/bundle/macos/QuantCell.app`（`targets: "all"` 时
+另出 `.dmg`）。
+
+**为什么关掉 updater 产物**：`tauri.conf.json` 开了 `bundle.createUpdaterArtifacts: true`，
+它会强制要求 `TAURI_SIGNING_PRIVATE_KEY`（CI 里由 secrets 提供）。本机没有这把私钥，不覆盖
+该字段会在签名阶段直接失败；而 macOS 产出的 `.app.tar.gz` + `.sig` 本来就没人消费
+（Release 的 updater manifest 已不含 darwin 条目）。
+
+**限制**：
+- 无签名/公证：首次打开被 Gatekeeper 拦（「无法验证开发者」）→ 右键应用 →「打开」，或
+  `xattr -dr com.apple.quarantine /Applications/QuantCell.app` 后双击。
+- 不会自动更新：`latest.json` 只有 windows / linux 条目，macOS 更新检查拿不到本平台产物；
+  升级请重新自构建并覆盖 `/Applications` 里的旧版本（覆盖前先退出应用）。
+- 分发给他人同样受 Gatekeeper 限制，需对方自行放行；对外正式分发必须先解决签名与公证。
 
 ## 打包
 
@@ -56,6 +98,9 @@ Windows / Linux 均为 x86_64。CPU 型号（如 Intel/AMD、M1/M2）无需区�
 bash desktop/scripts/build-backend.sh          # 先打 sidecar（约 3-5 分钟，产出 onedir 目录）
 cd desktop && bunx @tauri-apps/cli build       # 自动 bun install + build frontend
 ```
+
+> macOS 本机没有 `TAURI_SIGNING_PRIVATE_KEY` 时，上面的 build 必须加
+> `--config '{"bundle":{"createUpdaterArtifacts":false}}'`，否则签名阶段失败（见上一节）。
 
 sidecar 产物是 **onedir 整目录** `desktop/src-tauri/binaries/backend/`（内含 `quantcell-backend`
 与 `_internal/`），由 `tauri.conf.json` 的 `bundle.resources` 映射为
