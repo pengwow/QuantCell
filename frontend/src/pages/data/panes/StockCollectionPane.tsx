@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Flex, Form, Segmented, Select, Table } from 'antd';
+import { Alert, App, Button, Card, DatePicker, Flex, Form, Segmented, Select, Space, Table } from 'antd';
 import type { TableProps } from 'antd';
 import { CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
-import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import InstrumentSelect from '@/components/InstrumentSelect';
@@ -32,11 +31,13 @@ function statusLabelKey(status: string) {
 
 /**
  * 股票「数据采集」页签：
- * - A 股日线走统一采集入口 `POST /data/download`（asset_class=stock），提交后拿到
- *   task_id，轮询 `GET /data/task/{id}` 展示逐标的进度（后端 download_stock）；
- * - 美股日线走独立同步入口 `POST /market/us/daily-klines/download`（sina qfq），
- *   ticker 无法推导 venue，必须显式选择 XNYS/XNAS；
- * - 下方是 download_stock 的任务历史（只读，美股同步下载不产生任务）；
+ * - A 股日线走统一采集入口 `POST /data/download`（scope=symbols，必带日期区间），
+ *   提交后拿 task_id，轮询 `GET /data/task/{id}` 展示逐标的进度（后端 download_stock）；
+ * - 美股日线走同一入口的美股适配器（`download_us`）：标的来自目录下拉，
+ *   范围可选「选中标的 / 全部美股 / 仅未采集」，口径固定 qfq 前复权 + 全历史覆盖，
+ *   **不提供日期区间与增量**（qfq 每次重算复权因子，写局部窗口会让基准混杂）；
+ * - 下方任务表按当前市场展示（A 股看 download_stock，美股看 download_us），
+ *   运行中可停止（协作式取消，已采数据保留），失败/完成可一键重跑；
  * - 只有日线：分钟线 / 复权因子 / 公司行动未接，页脚如实说明。
  */
 export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups: FavoriteGroup[] }) {
@@ -44,13 +45,15 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
   const { message } = App.useApp();
   const [form] = Form.useForm();
   const watchedMarket = Form.useWatch('market', form) as 'cn_a' | 'us' | undefined;
-  const watchedUsVenue = Form.useWatch('usVenue', form) as string | undefined;
+  const watchedScope = (Form.useWatch('scope', form) as 'symbols' | 'market' | 'missing' | undefined) ?? 'symbols';
   const isUs = watchedMarket === 'us';
   const [submitting, setSubmitting] = useState(false);
   const [currentTaskId, setCurrentTaskId] = useState<string | null>(null);
   const [currentTask, setCurrentTask] = useState<Task | null>(null);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tasksLoading, setTasksLoading] = useState(false);
+  // 美股目录下拉选项：一次分页拉全（目录 5000+，只在切到美股时加载一次）
+  const [usSymbols, setUsSymbols] = useState<string[]>([]);
   const pollTimer = useRef<number | null>(null);
 
   const rules = ASSET_CLASS_BY_KEY.stock.rules ?? [];
@@ -63,7 +66,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
         page_size: 10,
         sort_by: 'created_at',
         sort_order: 'desc',
-        task_type: 'download_stock',
+        task_type: isUs ? 'download_us' : 'download_stock',
       });
       setTasks(Array.isArray(response.tasks) ? response.tasks : []);
     } catch (error) {
@@ -71,11 +74,37 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
     } finally {
       setTasksLoading(false);
     }
-  }, []);
+  }, [isUs]);
 
   useEffect(() => {
     void loadTasks();
   }, [loadTasks]);
+
+  // 目录驱动：美股标的来自 `/data/instruments?market=us`，不再手输 ticker
+  useEffect(() => {
+    if (!isUs || usSymbols.length > 0) return undefined;
+    let alive = true;
+    (async () => {
+      const collected: string[] = [];
+      // 后端 limit 上限 1000，按页拼到目录拉完
+      for (let offset = 0; offset < 10000; offset += 1000) {
+        const data = await dataApi.getInstruments({
+          asset_class: 'stock',
+          market: 'us',
+          status: 'active',
+          limit: 1000,
+          offset,
+        });
+        const items = data?.items ?? [];
+        collected.push(...items.map((item) => item.instrument_id));
+        if (items.length < 1000) break;
+      }
+      if (alive) setUsSymbols(collected);
+    })().catch((error) => console.error('Load us directory failed:', error));
+    return () => {
+      alive = false;
+    };
+  }, [isUs, usSymbols.length]);
 
   // 轮询当前任务：完成 / 失败即停，并把列表刷新一次（结果行数在 progress.status 里）
   useEffect(() => {
@@ -115,26 +144,33 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
   const handleSubmit = async () => {
     try {
       const values = await form.validateFields();
-      const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
-      // 采集入口只收完整 ID；raw 由后端按标的目录反解
       const instrumentIds: string[] = values.instrumentIds ?? [];
       setSubmitting(true);
-      // 美股：独立同步下载（qfq），逐标的调用并汇总行数；不建统一采集任务
+      // 美股：走美股适配器（qfq 全历史覆盖），任务类型 download_us，进度逐标的推进
       if (values.market === 'us') {
-        let fetched = 0;
-        let added = 0;
-        for (const instrumentId of instrumentIds) {
-          const result = await backtestApi.downloadUsDaily({
-            instrument_id: instrumentId,
-            start_date: range[0].format('YYYY-MM-DD'),
-            end_date: range[1].format('YYYY-MM-DD'),
-          });
-          fetched += result.rows_fetched;
-          added += result.rows_added;
+        const payload = values.scope && values.scope !== 'symbols'
+          ? {
+              scope: 'market',
+              market: 'us',
+              only_missing: values.scope === 'missing',
+              data_type: 'kline',
+              interval: ['1d'],
+            }
+          : { instrument_ids: instrumentIds, data_type: 'kline', interval: ['1d'] };
+        const response = await dataApi.downloadData(payload);
+        if (response?.task_id) {
+          setCurrentTaskId(response.task_id);
+          message.success(
+            values.scope === 'symbols'
+              ? t('dm_stock_task_started', { n: instrumentIds.length })
+              : t('dm_us_collect_started'),
+          );
+        } else {
+          message.error(t('dm_stock_task_failed'));
         }
-        message.success(t('us_data_download_success', { fetched, added }));
         return;
       }
+      const range: [dayjs.Dayjs, dayjs.Dayjs] = values.dateRange;
       const response = await dataApi.downloadData({
         instrument_ids: instrumentIds,
         data_type: 'kline',
@@ -145,6 +181,42 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
       if (response?.task_id) {
         setCurrentTaskId(response.task_id);
         message.success(t('dm_stock_task_started', { n: instrumentIds.length }));
+      } else {
+        message.error(t('dm_stock_task_failed'));
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : t('dm_stock_task_failed'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // 停止运行中任务：协作式取消，当前标的完成后收口，已采数据保留
+  const stopTask = async (taskId: string) => {
+    try {
+      await dataApi.cancelTask(taskId);
+      message.success(t('dm_stock_task_stopped'));
+      await loadTasks();
+    } catch {
+      message.error(t('dm_stock_task_stop_failed'));
+    }
+  };
+
+  // 重跑：按任务 params.symbols 原样重提（美股采集幂等覆盖，A 股按区间重下）
+  const rerunTask = async (record: Task) => {
+    const symbols = (record.params?.symbols as string[] | undefined) ?? [];
+    if (symbols.length === 0) return;
+    try {
+      setSubmitting(true);
+      const response = await dataApi.downloadData({
+        instrument_ids: symbols,
+        data_type: 'kline',
+        interval: ['1d'],
+        ...(isUs ? {} : { start: record.params?.start, end: record.params?.end }),
+      });
+      if (response?.task_id) {
+        setCurrentTaskId(response.task_id);
+        message.success(t('dm_stock_task_started', { n: symbols.length }));
       } else {
         message.error(t('dm_stock_task_failed'));
       }
@@ -175,7 +247,8 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
             <span className="qc-mono" style={{ fontWeight: 600 }}>
               {symbols.length > 1 ? t('dm_stock_symbols_more', { first: symbols[0], n: symbols.length }) : symbols[0] ?? '—'}
             </span>
-            <div className="qc-cell-time qc-mono">{range || '—'}</div>
+            {/* 美股任务没有日期窗：口径固定全历史 qfq，直说不装成区间 */}
+            <div className="qc-cell-time qc-mono">{range || (record.task_type === 'download_us' ? t('dm_us_full_history') : '—')}</div>
           </div>
         );
       },
@@ -208,6 +281,36 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
         </span>
       ),
     },
+    {
+      title: t('actions'),
+      key: 'actions',
+      width: 160,
+      render: (_, record) => (
+        <Space size="small">
+          {record.status === 'running' && (
+            <Button size="small" danger onClick={() => void stopTask(record.task_id)}>
+              {t('dm_stock_task_stop')}
+            </Button>
+          )}
+          {(record.status === 'failed' || record.status === 'completed') && (
+            <Button size="small" onClick={() => void rerunTask(record)}>
+              {t('dm_stock_task_rerun')}
+            </Button>
+          )}
+          {record.status !== 'running' && (
+            <Button
+              size="small"
+              type="text"
+              onClick={() => {
+                void dataApi.deleteTask(record.task_id).then(() => loadTasks()).catch(() => undefined);
+              }}
+            >
+              {t('delete')}
+            </Button>
+          )}
+        </Space>
+      ),
+    },
   ];
 
   return (
@@ -232,35 +335,43 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
             </Form.Item>
             {isUs && (
               <Form.Item
-                name="usVenue"
-                label={t('dm_col_venue')}
+                name="scope"
+                label={t('dm_us_collect_scope_label')}
                 style={{ marginBottom: 0 }}
-                rules={[{ required: true, message: t('us_venue_required') }]}
+                initialValue="symbols"
               >
-                <Select
-                  style={{ width: 160 }}
-                  placeholder={t('us_venue_placeholder')}
+                <Segmented
                   options={[
-                    { value: 'XNYS', label: t('dm_venue_xnys') },
-                    { value: 'XNAS', label: t('dm_venue_xnas') },
+                    { value: 'symbols', label: t('dm_us_scope_symbols') },
+                    { value: 'market', label: t('dm_us_scope_market') },
+                    { value: 'missing', label: t('dm_us_scope_missing') },
                   ]}
                 />
               </Form.Item>
             )}
-            <Form.Item
-              name="instrumentIds"
-              label={t('backtest_instruments')}
-              style={{ minWidth: 320, marginBottom: 0 }}
-              rules={[{ required: true, message: t('backtest_instruments_required') }]}
-            >
-              <InstrumentSelect
-                mode={isUs ? 'tags' : 'multiple'}
-                assetClass="stock"
-                instrumentClass="equity"
-                venue={isUs ? watchedUsVenue : undefined}
-                source={isUs
-                  ? { dataPools: [], directSymbols: [] }
-                  : {
+            {(!isUs || watchedScope === 'symbols') && (
+              <Form.Item
+                name="instrumentIds"
+                label={t('backtest_instruments')}
+                style={{ minWidth: 320, marginBottom: 0 }}
+                rules={[{ required: true, message: t('backtest_instruments_required') }]}
+              >
+                {isUs ? (
+                  // 目录驱动：选项来自 /data/instruments?market=us，不再手输 ticker
+                  <Select
+                    mode="multiple"
+                    showSearch
+                    optionFilterProp="label"
+                    placeholder={t('us_instruments_placeholder')}
+                    style={{ minWidth: 320 }}
+                    options={usSymbols.map((value) => ({ value, label: value }))}
+                  />
+                ) : (
+                  <InstrumentSelect
+                    mode="multiple"
+                    assetClass="stock"
+                    instrumentClass="equity"
+                    source={{
                       dataPools: favoriteGroups.map((group) => ({
                         id: group.id,
                         name: group.name,
@@ -269,19 +380,23 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
                       })),
                       directSymbols: [],
                     }}
-                placeholder={t(isUs ? 'us_instruments_placeholder' : 'cn_a_instruments_placeholder')}
-                style={{ minWidth: 320 }}
-              />
-            </Form.Item>
-            <Form.Item
-              name="dateRange"
-              label={t('date_range')}
-              initialValue={[dayjs().subtract(1, 'month'), dayjs()]}
-              rules={[{ required: true, message: t('please_select_date_range') }]}
-              style={{ marginBottom: 0 }}
-            >
-              <RangePicker />
-            </Form.Item>
+                    placeholder={t('cn_a_instruments_placeholder')}
+                    style={{ minWidth: 320 }}
+                  />
+                )}
+              </Form.Item>
+            )}
+            {!isUs && (
+              <Form.Item
+                name="dateRange"
+                label={t('date_range')}
+                initialValue={[dayjs().subtract(1, 'month'), dayjs()]}
+                rules={[{ required: true, message: t('please_select_date_range') }]}
+                style={{ marginBottom: 0 }}
+              >
+                <RangePicker />
+              </Form.Item>
+            )}
             <Form.Item label=" " style={{ marginBottom: 0 }}>
               <Button type="primary" icon={<CloudDownloadOutlined />} loading={submitting} onClick={handleSubmit}>
                 {t('dm_stock_collect_start')}

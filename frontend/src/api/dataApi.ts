@@ -71,6 +71,8 @@ export interface InstrumentQuery {
   quote?: string;
   /** 逗号分隔的 instrument_id 白名单（自选组过滤） */
   instrument_ids?: string;
+  /** 股票市场：cn_a（沪/深/北）/ us（纽交所 + 纳斯达克）；仅 asset_class=stock */
+  market?: 'cn_a' | 'us';
   limit?: number;
   offset?: number;
 }
@@ -124,11 +126,36 @@ export interface SymbolCoverageResponse {
   latest_date: string | null;
 }
 
+// 股票日线覆盖率（GET /data/stock/coverage 的 items[] 元素）
+export interface StockCoverageItem {
+  instrument_id: string;
+  has_data: boolean;
+  first_date: string | null;
+  last_date: string | null;
+  rows: number;
+  bytes: number;
+  updated_at: string | null;
+}
+
+// 股票全市场覆盖率汇总（GET /data/stock/coverage/summary）
+export interface StockCoverageSummary {
+  market: 'cn_a' | 'us';
+  total: number;
+  collected: number;
+  missing: number;
+  rows: number;
+  bytes: number;
+  first_date: string | null;
+  last_date: string | null;
+}
+
 export interface ArchiveWatermarkResponse {
   success?: boolean;
   /** false = 该类别的归档根还没接（股票 / 期货），空集不代表「没数据」 */
   supported?: boolean;
   asset_class?: 'crypto' | 'stock' | 'futures';
+  /** 股票水位按市场拆（cn_a / us），A 股与美股不混算 */
+  market?: 'cn_a' | 'us';
   watermarks: ArchiveWatermarkItem[];
   storage: ArchiveStorageItem[];
   total_bytes: number;
@@ -291,6 +318,31 @@ export const dataApi = {
   },
 
   /**
+   * 请求停止运行中的采集任务（协作式取消：当前标的完成后停止，已采数据保留）
+   */
+  cancelTask: (taskId: string): Promise<{ task_id: string }> => {
+    return apiRequest.post(`/data/tasks/${taskId}/cancel`);
+  },
+
+  /**
+   * 按页批量查询股票日线覆盖率（目录 join parquet footer；缺失返回 has_data=false）
+   * 一次最多 200 个 ID，前端按页调用
+   */
+  getStockCoverage: (market: 'cn_a' | 'us', instrumentIds: string[]): Promise<{
+    market: string;
+    items: StockCoverageItem[];
+  }> => {
+    return apiRequest.get('/data/stock/coverage', { market, instrument_ids: instrumentIds.join(',') });
+  },
+
+  /**
+   * 全市场覆盖率汇总（目录数 / 已采集数 / 行数 / 日期区间，后端 60s 缓存）
+   */
+  getStockCoverageSummary: (market: 'cn_a' | 'us'): Promise<StockCoverageSummary> => {
+    return apiRequest.get('/data/stock/coverage/summary', { market });
+  },
+
+  /**
    * 获取任务状态
    * @param taskId 任务 ID
    * @returns 任务状态
@@ -428,7 +480,10 @@ export const dataApi = {
    * 归档水位 + 存储用量聚合（按 kind 求和 `_meta.json` 与 parquet 体积）
    * 只返回真实存在的 kind：缺失的 kind 不在数组里，调用方按「无数据」处理
    */
-  getArchiveWatermark: (params?: { asset_class?: 'crypto' | 'stock' | 'futures' }): Promise<ArchiveWatermarkResponse> => {
+  getArchiveWatermark: (params?: {
+    asset_class?: 'crypto' | 'stock' | 'futures';
+    market?: 'cn_a' | 'us';
+  }): Promise<ArchiveWatermarkResponse> => {
     return apiRequest.get('/data/archive/watermark', params);
   },
 
@@ -545,8 +600,10 @@ export const dataApi = {
    * @param assetClass 资产类别：crypto / stock / futures
    * @returns 同步结果（服务端同步完成后返回）
    */
-  syncInstruments: (assetClass: 'crypto' | 'stock' | 'futures') => {
-    return apiRequest.post('/system/sync-symbols', null, { params: { asset_class: assetClass } });
+  syncInstruments: (assetClass: 'crypto' | 'stock' | 'futures', market?: 'cn_a' | 'us') => {
+    return apiRequest.post('/system/sync-symbols', null, {
+      params: { asset_class: assetClass, ...(market ? { market } : {}) },
+    });
   },
 
   /**

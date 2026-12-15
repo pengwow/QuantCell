@@ -9,9 +9,9 @@
 from __future__ import annotations
 
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import pandas as pd
+from zoneinfo import ZoneInfo
 
 from market.common import parquet_bars
 from utils import get_source_data_dir  # 本模块属性保留为测试 patch 点
@@ -21,6 +21,8 @@ MARKET_TZ = ZoneInfo("Asia/Shanghai")
 COLUMNS = parquet_bars.COLUMNS
 _ASSET_DIR = "stock"
 _MARKET = "cn_a"
+#: 本市场占用的 venue 目录：A 股与美股共用 asset_dir=stock，统计时必须按 venue 过滤
+_VENUES: tuple[str, ...] = ("XSHG", "XSHE", "BJSE")
 
 
 def _base(base_dir: Path | None) -> Path:
@@ -66,6 +68,7 @@ def list_instruments(interval: str = INTERVAL, base_dir: Path | None = None) -> 
         asset_dir=_ASSET_DIR,
         interval=interval,
         base_dir=_base(base_dir),
+        venues=_VENUES,
     )
 
 
@@ -94,4 +97,5 @@ def get_storage(interval: str = INTERVAL, base_dir: Path | None = None) -> dict:
         tz=MARKET_TZ,
         interval=interval,
         base_dir=_base(base_dir),
+        venues=_VENUES,
     )

@@ -87,8 +87,8 @@ export interface ArchiveTaskDetail {
   updated_at?: string;
 }
 
-/** 股票归档的 market 固定 cn_a（symbol 用 instrument_id），与 crypto 的 spot/um/cm 并列 */
-type ArchiveMarketParam = MarketType | 'cn_a';
+/** 股票归档的 market：cn_a（沪/深/北）或 us（XNYS/XNAS），symbol 用 instrument_id */
+type ArchiveMarketParam = MarketType | 'cn_a' | 'us';
 
 /** 资产类别：缺省 crypto；股票读 parquet（stock/{venue}/klines） */
 type ArchiveAssetClass = 'crypto' | 'stock' | 'futures';

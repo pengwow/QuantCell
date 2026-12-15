@@ -8,14 +8,23 @@ import pandas as pd
 import pytest
 
 from market.cn_a import parquet_store
+from market.us import parquet_store as us_store
+from market.us.calendar import us_date_to_utc_ns
 from quality.stock_quality_service import check_stock_quality
 
 INSTRUMENT = "600519.XSHG"
+US_INSTRUMENT = "AAPL.XNAS"
 
 
 @pytest.fixture()
 def store(tmp_path, monkeypatch):
     monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+    return tmp_path
+
+
+@pytest.fixture()
+def us_stock_store(tmp_path, monkeypatch):
+    monkeypatch.setattr(us_store, "get_source_data_dir", lambda: tmp_path)
     return tmp_path
 
 
@@ -116,3 +125,63 @@ def test_trading_date_uses_market_timezone(store):
     _add_day("2026-11-02")
     frame = parquet_store.read_bars(INSTRUMENT)
     assert parquet_store.trading_date(int(frame.iloc[0]["timestamp"])) == "2026-11-02"
+
+
+def _add_us_day(day: str) -> None:
+    us_store.save_bars(
+        US_INSTRUMENT,
+        pd.DataFrame(
+            [
+                {
+                    "timestamp": us_date_to_utc_ns(day),
+                    "open": 200.0,
+                    "high": 200.0,
+                    "low": 200.0,
+                    "close": 200.0,
+                    "volume": 1000,
+                    "amount": None,
+                    "source": "akshare_sina_us",
+                }
+            ]
+        ),
+    )
+
+
+def test_us_quality_uses_us_holiday_calendar(store, us_stock_store):
+    """美股连续性按真实交易日：周末/节假日不算缺口，返回 market=us。"""
+    # 2026-12-04(五) ~ 12-07(一)：跨周末但没有缺口
+    for day in ("2026-12-04", "2026-12-07"):
+        _add_us_day(day)
+
+    result = check_stock_quality(US_INSTRUMENT, market="us")
+
+    assert result["market"] == "us"
+    assert result["total_records"] == 2
+    continuity = result["details"]["continuity"]
+    assert continuity["status"] == "pass"
+    assert continuity["calendar"] == "us_holidays"
+    assert continuity["holidays_excluded"] is True
+    assert result["time_range"] == {"start": "2026-12-04", "end": "2026-12-07"}
+    # 一致性维仍是 skipped，理由换成 qfq 口径
+    assert result["details"]["consistency"]["status"] == "skipped"
+    assert "qfq" in result["details"]["consistency"]["reason"]
+
+
+def test_us_quality_reports_missing_trade_day(store, us_stock_store):
+    for day in ("2026-12-07", "2026-12-09"):
+        _add_us_day(day)
+
+    result = check_stock_quality(US_INSTRUMENT, market="us")
+
+    assert result["details"]["continuity"]["status"] == "fail"
+    assert result["details"]["continuity"]["missing_dates"] == ["2026-12-08"]
+
+
+def test_us_quality_rejects_cn_a_symbol(store, us_stock_store):
+    with pytest.raises(ValueError):
+        check_stock_quality(INSTRUMENT, market="us")
+
+
+def test_unknown_quality_market_rejected():
+    with pytest.raises(ValueError):
+        check_stock_quality(US_INSTRUMENT, market="hk")

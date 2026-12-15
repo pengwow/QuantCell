@@ -166,13 +166,22 @@ def list_instruments(
     asset_dir: str,
     interval: str = "1d",
     base_dir: Path | None = None,
+    venues: tuple[str, ...] | None = None,
 ) -> list[str]:
-    """已落盘的标的 instrument_id（按字母序）。"""
+    """已落盘的标的 instrument_id（按字母序）。
+
+    `venues` 用于同一 asset_dir 下多个市场共存时按交易所过滤（如 stock 下的沪深京 vs 美股），
+    不传则扫全部 venue 目录。
+    """
     root = _root(base_dir, asset_dir)
     if not root.exists():
         return []
+    if venues is None:
+        venue_dirs = sorted(p for p in root.iterdir() if p.is_dir())
+    else:
+        venue_dirs = [root / venue for venue in sorted(venues) if (root / venue).is_dir()]
     out: list[str] = []
-    for venue_dir in sorted(p for p in root.iterdir() if p.is_dir()):
+    for venue_dir in venue_dirs:
         kline_dir = venue_dir / "klines" / interval
         if not kline_dir.is_dir():
             continue
@@ -239,22 +248,32 @@ def get_storage(
     tz: ZoneInfo,
     interval: str = "1d",
     base_dir: Path | None = None,
+    venues: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
-    """存储用量：parquet 文件总字节 + 行数 + 标的数（没有文件时全 0，不补假行）。"""
+    """存储用量：parquet 文件总字节 + 行数 + 标的数（没有文件时全 0，不补假行）。
+
+    `venues` 与 `list_instruments` 同义：同一 asset_dir 下按交易所过滤，避免 A 股与美股混算。
+    """
     root = _root(base_dir, asset_dir)
     total_bytes = total_rows = 0
     symbols = 0
     earliest: int | None = None
     latest: int | None = None
     if root.exists():
-        for path in root.glob(f"*/klines/{interval}/*.parquet"):
-            stats = _file_stats(path)
-            total_bytes += stats["bytes"]
-            total_rows += stats["rows"]
-            symbols += 1
-            if stats["earliest_ns"] is not None:
-                earliest = stats["earliest_ns"] if earliest is None else min(earliest, stats["earliest_ns"])
-                latest = stats["latest_ns"] if latest is None else max(latest, stats["latest_ns"])
+        patterns = (
+            [f"{venue}/klines/{interval}/*.parquet" for venue in venues]
+            if venues is not None
+            else [f"*/klines/{interval}/*.parquet"]
+        )
+        for pattern in patterns:
+            for path in root.glob(pattern):
+                stats = _file_stats(path)
+                total_bytes += stats["bytes"]
+                total_rows += stats["rows"]
+                symbols += 1
+                if stats["earliest_ns"] is not None:
+                    earliest = stats["earliest_ns"] if earliest is None else min(earliest, stats["earliest_ns"])
+                    latest = stats["latest_ns"] if latest is None else max(latest, stats["latest_ns"])
     return {
         "storage": [{"kind": "kline", "bytes": total_bytes}] if total_bytes else [],
         "total_bytes": total_bytes,

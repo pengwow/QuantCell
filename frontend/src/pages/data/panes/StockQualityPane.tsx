@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Select, Space, Typography } from 'antd';
+import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Segmented, Select, Space, Typography } from 'antd';
 import { BarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -29,16 +29,18 @@ function statusKey(status?: string) {
 }
 
 /**
- * 股票「数据质量」页签：A 股日线，走 `GET /data/quality/kline?market_type=stock`。
+ * 股票「数据质量」页签：A 股 / 美股日线，走 `GET /data/quality/kline?market_type=stock&market=...`。
  *
  * 与加密页签的差异全部来自数据事实，不靠前端编造：
- * - 连续性按**工作日近似**（没有交易日历表），节假日会被算成缺口 —— 页面明说；
- * - 只有 raw 不复权一种口径，一致性维后端返回 `skipped`，这里显示「未评分」，
+ * - 连续性：A 股按**工作日近似**（没有交易日历表），节假日会被算成缺口 —— 页面明说；
+ *   美股用真实交易日（us_holidays），节假日不计缺口；
+ * - 只有一种复权口径（A 股 raw / 美股 qfq），一致性维后端返回 `skipped`，这里显示「未评分」，
  *   不给 0 分冒充不合格；
  * - 未采集过的标的返回 `status=empty`，引导去数据采集，而不是渲染空表。
  */
 export default function StockQualityPane() {
   const { t } = useTranslation();
+  const [market, setMarket] = useState<'cn_a' | 'us'>('cn_a');
   const [instruments, setInstruments] = useState<StockInstrumentOption[]>([]);
   const [symbol, setSymbol] = useState<string>('');
   const [range, setRange] = useState<[string, string] | null>(null);
@@ -49,14 +51,15 @@ export default function StockQualityPane() {
 
   const loadInstruments = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'stock', limit: 1000 });
+      const data = await dataApi.getInstruments({ asset_class: 'stock', market, limit: 1000 });
       const items = (data?.items ?? []) as StockInstrumentOption[];
       setInstruments(items);
-      setSymbol((prev) => prev || items[0]?.instrument_id || '');
+      // 切市场后旧 symbol 不属于新市场，直接换成新市场首个标的
+      setSymbol(items[0]?.instrument_id ?? '');
     } catch (error) {
       console.error('Load stock instruments failed:', error);
     }
-  }, []);
+  }, [market]);
 
   useEffect(() => {
     void loadInstruments();
@@ -72,6 +75,7 @@ export default function StockQualityPane() {
         symbol: active,
         interval: '1d',
         market_type: 'stock',
+        market,
         start: range?.[0],
         end: range?.[1],
       });
@@ -83,7 +87,7 @@ export default function StockQualityPane() {
     } finally {
       setLoading(false);
     }
-  }, [range, symbol, t]);
+  }, [market, range, symbol, t]);
 
   const details = report?.details;
   const continuity = details?.continuity;
@@ -96,6 +100,18 @@ export default function StockQualityPane() {
       title={t('dm_stock_quality_title')}
       extra={
         <Space size={8} wrap>
+          <Segmented
+            size="small"
+            value={market}
+            options={[
+              { value: 'cn_a', label: t('dm_market_cn_a') },
+              { value: 'us', label: t('dm_market_us') },
+            ]}
+            onChange={(value) => {
+              setMarket(value as 'cn_a' | 'us');
+              setReport(null);
+            }}
+          />
           <Select
             size="small"
             showSearch
@@ -148,8 +164,8 @@ export default function StockQualityPane() {
         <Alert
           type="info"
           showIcon
-          title={t('dm_stock_quality_calendar_note')}
-          description={t('dm_stock_quality_consistency_desc')}
+          title={t(market === 'us' ? 'dm_stock_quality_calendar_note_us' : 'dm_stock_quality_calendar_note')}
+          description={t(market === 'us' ? 'dm_stock_quality_consistency_desc_us' : 'dm_stock_quality_consistency_desc')}
         />
 
         {error && (
