@@ -36,12 +36,6 @@ services:
       - ./config/config.toml:/app/backend/config.toml:ro
     expose:
       - "8000"
-    # 指标沙箱依赖 bwrap --unshare-all（建 user namespace），而 Docker 默认 seccomp
-    # 只对带 CAP_SYS_ADMIN 的进程放行 clone(CLONE_NEWUSER)。这里挂自定义 profile：
-    # moby 官方默认 profile 原样 + 仅追加一条 clone 的 CLONE_NEWUSER 放行规则。
-    # 不加 CAP_SYS_ADMIN，也不用 seccomp=unconfined（web 服务不受影响，不加）。
-    security_opt:
-      - seccomp=./docker/seccomp-profile.json
     restart: unless-stopped
     stop_grace_period: 45s
     logging:
