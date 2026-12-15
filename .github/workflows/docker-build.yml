@@ -50,7 +50,9 @@ jobs:
           cache-to: type=gha,mode=max,scope=docker-web
 
       - name: Image sizes
-        run: docker image ls quantcell-backend:ci quantcell-web:ci
+        run: |
+          docker image ls quantcell-backend:ci
+          docker image ls quantcell-web:ci
 
       - name: Smoke test backend
         run: |
