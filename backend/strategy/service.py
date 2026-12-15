@@ -187,7 +187,7 @@ def _has_price_plan_method(path) -> bool:
     """
     try:
         tree = ast.parse(Path(path).read_text(encoding="utf-8"))
-    except OSError, SyntaxError, ValueError:
+    except (OSError, SyntaxError, ValueError):
         return False
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
@@ -205,7 +205,7 @@ def _has_decision_layer(path) -> bool:
     """
     try:
         tree = ast.parse(Path(path).read_text(encoding="utf-8"))
-    except OSError, SyntaxError, ValueError:
+    except (OSError, SyntaxError, ValueError):
         return False
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module and "decision_service" in node.module:
@@ -912,7 +912,7 @@ class StrategyService:
                 try:
                     default_val = ast.literal_eval(defaults[default_idx])
                     required = False
-                except ValueError, TypeError, SyntaxError:
+                except (ValueError, TypeError, SyntaxError):
                     default_val = None
                     required = False  # 有 default 但算不出具体值，也算非必填
 
@@ -939,7 +939,7 @@ class StrategyService:
                             val = ast.literal_eval(item.value)
                             if isinstance(val, dict):
                                 return val
-                        except ValueError, TypeError, SyntaxError:
+                        except (ValueError, TypeError, SyntaxError):
                             pass
         return None
 
@@ -975,7 +975,7 @@ class StrategyService:
                                     {"name": str(f), "type": "factor", "description": ""} if isinstance(f, str) else f
                                     for f in val
                                 ]
-                        except ValueError, TypeError, SyntaxError:
+                        except (ValueError, TypeError, SyntaxError):
                             pass
         return None
 
@@ -1048,7 +1048,7 @@ class StrategyService:
                         if default_idx >= 0 and default_idx < n_default:
                             try:
                                 default_val = ast.literal_eval(defaults[default_idx])
-                            except ValueError, TypeError, SyntaxError:
+                            except (ValueError, TypeError, SyntaxError):
                                 pass
 
                         entry = {
@@ -1132,7 +1132,7 @@ class StrategyService:
             if len(node.args) >= 2:
                 try:
                     default_val = ast.literal_eval(node.args[1])
-                except ValueError, TypeError, SyntaxError:
+                except (ValueError, TypeError, SyntaxError):
                     default_val = None
 
             guessed_type = _guess_param_type(default_val)
@@ -1207,7 +1207,7 @@ class StrategyService:
         if len(value.args) >= 2:
             try:
                 default_val = ast.literal_eval(value.args[1])
-            except ValueError, TypeError, SyntaxError:
+            except (ValueError, TypeError, SyntaxError):
                 default_val = None
 
         return {
@@ -1274,7 +1274,7 @@ class StrategyService:
             if method == "get_param" and len(node.args) >= 2:
                 try:
                     default_val = ast.literal_eval(node.args[1])
-                except ValueError, TypeError, SyntaxError:
+                except (ValueError, TypeError, SyntaxError):
                     default_val = None
             elif method == "_param":
                 default_val = defaults.get(name)

@@ -5,13 +5,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-# DEBUG 用 fixture + monkeypatch 设置（自动恢复），避免模块级 os.environ
-# 泄漏把后续测试（如 ai_model 认证测试）污染成 debug 直通。
-@pytest.fixture(autouse=True)
-def _debug_mode(monkeypatch):
-    monkeypatch.setenv("DEBUG", "true")
+from fixtures.mocks.auth_mock import auth_headers
 
 
+# 鉴权不再靠 DEBUG 直通：测试基线为 Web 部署（强制 JWT），
+# 端点用例统一带有效 token（TestClient 默认头）。
 @pytest.fixture()
 def _model_storage(tmp_path, monkeypatch):
     """把路由内 ModelRegistryService() 的默认存储重定向到临时目录,
@@ -44,7 +42,7 @@ def test_model_list_endpoint():
 
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     response = client.get("/api/v1/models/list")
     assert response.status_code == 200
@@ -59,7 +57,7 @@ def test_model_detail_endpoint(tmp_path, _model_storage):
     _register_promoted(str(tmp_path), "rl_model_a")
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     resp = client.get("/api/v1/models/rl_model_a/detail")
     assert resp.status_code == 200
@@ -103,7 +101,7 @@ def test_model_detail_endpoint_unpromoted(tmp_path, _model_storage):
     )
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     resp = client.get("/api/v1/models/dev_model/detail")
     assert resp.status_code == 200
@@ -119,7 +117,7 @@ def test_model_download_endpoint(tmp_path, _model_storage):
     _register_promoted(str(tmp_path), "rl_model_b")
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     resp = client.get("/api/v1/models/rl_model_b/download")
     assert resp.status_code == 200
@@ -138,7 +136,7 @@ def test_model_download_development_404(tmp_path, _model_storage):
     ModelRegistryService(storage_path=str(tmp_path)).register_model(name="dev_model", model_path=artifact)
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     assert client.get("/api/v1/models/dev_model/download").status_code == 404
 
@@ -150,7 +148,7 @@ def test_model_unpromote_endpoint(tmp_path, _model_storage):
     _register_promoted(str(tmp_path), "rl_model_c")
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     resp = client.post("/api/v1/models/rl_model_c/unpromote")
     assert resp.status_code == 200
@@ -195,7 +193,7 @@ def test_model_promote_blocked_by_oos_gate(tmp_path, _model_storage):
 
     app = FastAPI()
     app.include_router(router)
-    client = TestClient(app)
+    client = TestClient(app, headers=auth_headers())
 
     resp = client.post("/api/v1/models/gate_model/promote")
 

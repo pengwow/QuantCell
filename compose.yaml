@@ -1,0 +1,68 @@
+# QuantCell Web 部署栈：backend（FastAPI，进程内驱动 worker）+ web（nginx 静态站点 + 反代）。
+#
+# 一键安装请用 scripts/docker-install.sh（会先生成 .env 与 config/config.toml）。
+# 直接 `docker compose up -d` 前必须确保 ./config/config.toml 已存在：
+# 该路径是文件级 bind mount，文件不存在时 Docker 会建成目录，容器读不到配置。
+name: quantcell
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: backend
+      args:
+        # pypi = 从 PyPI 装 axon-quant==0.29.0；docker/wheels/ 有 wheel 时自动优先用本地 wheel
+        ENGINE_SOURCE: ${QC_ENGINE_SOURCE:-pypi}
+    image: quantcell-backend:${QC_IMAGE_TAG:-local}
+    environment:
+      # 生产环境强制 JWT 校验（config.toml 的 security.auth_enabled=false 不再生效）
+      APP_ENV: production
+      TZ: ${QC_TIMEZONE:-Asia/Shanghai}
+      APP_TIMEZONE: ${QC_TIMEZONE:-Asia/Shanghai}
+      QC_BACKEND_PORT: "8000"
+      # 同源反代下浏览器不发跨域请求；显式暴露独立端口时再填
+      CORS_ORIGINS: ${QC_CORS_ORIGINS:-}
+      # 公网部署建议 false：实盘闸门关闭，仅允许 paper
+      QUANTCELL_CAPABILITY_LIVE_TRADING: ${QC_LIVE_TRADING:-true}
+    volumes:
+      # 唯一数据卷：DB、行情 parquet、日志、策略、LLM 回放都在这下面
+      - qc-data:/data
+      # 插件目录在 core/lifespan.py 里硬编码为 backend/data/installed_plugins，
+      # 不走 QUANTCELL_DATA_DIR，所以单独给一个卷（不能整挂 backend/data，
+      # 会遮住入库的 binance_um_leverage_brackets.json）
+      - qc-plugins:/app/backend/data/installed_plugins
+      # JWT 密钥与安全开关的事实源；只读挂载避免容器内被改写
+      - ./config/config.toml:/app/backend/config.toml:ro
+    expose:
+      - "8000"
+    restart: unless-stopped
+    stop_grace_period: 45s
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: web
+    image: quantcell-web:${QC_IMAGE_TAG:-local}
+    ports:
+      - "${QC_HTTP_PORT:-8080}:8080"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 15s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"
+
+volumes:
+  qc-data:
+  qc-plugins:

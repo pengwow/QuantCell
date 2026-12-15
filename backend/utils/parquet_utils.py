@@ -228,7 +228,7 @@ def _infer_timestamp_unit(values: pd.Series) -> str | None:
         return None
     try:
         vmax = float(pd.to_numeric(values, errors="coerce").max())
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
     if vmax != vmax or vmax <= 0:  # all-NaN 或非正数
         return None

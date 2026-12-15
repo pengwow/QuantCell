@@ -72,7 +72,7 @@ def _summarize_params(params: Any) -> str:
     """参数摘要：脱敏后序列化并截断，供审批卡展示（不落完整敏感参数）。"""
     try:
         raw = json.dumps(redact_secrets(params), ensure_ascii=False, default=str)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         raw = str(params)
     return raw[:_SUMMARY_MAX_CHARS] + ("…" if len(raw) > _SUMMARY_MAX_CHARS else "")
 

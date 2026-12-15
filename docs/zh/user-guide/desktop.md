@@ -31,17 +31,36 @@ QuantCell.app
 
 | 平台 | 架构 | 安装包 |
 |------|------|--------|
-| macOS（Apple 芯片） | aarch64 | `QuantCell_<ver>_aarch64.dmg` |
-| macOS（Intel） | x86_64 | `QuantCell_<ver>_x64.dmg` |
 | Windows | x86_64 | `QuantCell_<ver>_x64.msi` / `.exe` |
 | Linux | x86_64 | `quantcell_<ver>_amd64.deb` / `.AppImage` |
 
-**下载位置**：GitHub Actions artifacts（`quantcell-desktop-*`），tag `v*` 触发时自动生成。
+**下载位置**：GitHub Actions artifacts（`quantcell-desktop-*`），tag `v*` 触发时自动生成；
+版本递进与出包可一次完成（Actions → release-bump → Run workflow，默认 dry-run）。
 
-**未签名提示**：
+**未签名提示**：Windows 提示未知发布者时点击「仍要运行」。
 
-- macOS 首次打开：右键 → 打开
-- Windows：提示未知发布者时点击「仍要运行」
+macOS **不提供 CI 安装包**：没有 Apple 开发者付费账号，无法签名/公证，Gatekeeper 会拦住
+未经公证的包，因此 macOS 改为本机自构建（见下节）。
+
+## macOS 自构建
+
+需要 macOS + Xcode Command Line Tools + Rust stable + bun：
+
+```bash
+cd backend && uv sync --frozen --no-dev && cd ..
+bash desktop/scripts/build-backend.sh   # PyInstaller sidecar（首次 3-5 分钟）
+bash desktop/scripts/fetch-uv.sh
+
+cd desktop && bunx @tauri-apps/cli build \
+  --config '{"bundle":{"createUpdaterArtifacts":false}}'
+```
+
+产物在 `desktop/src-tauri/target/release/bundle/macos/`。限制：
+
+- 无签名/公证：首次打开用右键 →「打开」，或 `xattr -dr com.apple.quarantine` 解除隔离
+- 不参与自动更新：Release 的 `latest.json` 只含 windows / linux，升级需重新自构建覆盖安装
+- 关闭 `createUpdaterArtifacts` 是因为本机没有 CI 的 `TAURI_SIGNING_PRIVATE_KEY`，
+  开着会在签名阶段直接失败；macOS 的更新包本身也不发布
 
 ## 本地开发
 
@@ -60,4 +79,5 @@ make desktop-clean   # kill + 清 Rust target + 前端缓存
 
 - `desktop/scripts/build-backend.sh` —— PyInstaller 打包 backend
 - `desktop/src-tauri/tauri.conf.json` —— sidecar 声明与打包配置
-- `.github/workflows/desktop-build.yml` —— CI 打包（workflow_dispatch / v* tag 触发）
+- `.github/workflows/desktop-build.yml` —— CI 打包（workflow_dispatch / v* tag / release-bump 调用）
+- `.github/workflows/release-bump.yml` —— 手动发版：按通道算版本、落位、打 tag 后出包

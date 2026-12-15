@@ -574,8 +574,20 @@ switch_to_minimal_config() {
             log_info "已备份原始配置到 pyproject-full.toml.bak"
         fi
         
-        # 使用最小化配置
-        cp pyproject-minimal.toml pyproject.toml
+        # 使用最小化配置：复制时把 [project] version 改写成根目录 VERSION 的值。
+        # pyproject-minimal.toml 是另一份带版本号的声明（scripts/sync_version.py 同步），
+        # 直接 cp 会在两处漂移时把历史版本号带回来；awk 改写同时兼容 macOS/Linux 的 sed 差异。
+        if [ -f "../VERSION" ]; then
+            VERSION_VALUE=$(tr -d '[:space:]' < ../VERSION)
+            awk -v v="$VERSION_VALUE" '
+                !done && /^version = "/ { sub(/^version = ".*"/, "version = \"" v "\""); done = 1 }
+                { print }
+            ' pyproject-minimal.toml > pyproject.toml
+            log_info "已按 VERSION ($VERSION_VALUE) 对齐最小化配置的版本号"
+        else
+            cp pyproject-minimal.toml pyproject.toml
+            log_warning "未找到 ../VERSION，最小化配置沿用文件内版本号"
+        fi
         log_success "已切换到最小化配置"
     else
         log_warning "未找到 pyproject-minimal.toml，使用默认配置"

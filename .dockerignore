@@ -1,0 +1,55 @@
+# 构建上下文裁剪：只保留镜像真正需要的东西。
+# 注意 backend/data 下入库的杠杆档位快照必须进镜像（backtest/margin_specs.py 读它），
+# 其余运行期产物一律排除。
+
+.git
+.github
+.gitignore
+.vscode
+.idea
+**/.DS_Store
+
+# 部署期产物（密钥！）
+.env
+config/
+backups/
+logs/
+
+# Python
+**/__pycache__/
+**/*.pyc
+**/.venv
+**/.pytest_cache
+**/.ruff_cache
+backend/tests
+backend/data/*
+!backend/data/binance_um_leverage_brackets.json
+backend/logs
+backend/temp
+backend/tmp
+backend/.trash
+backend/backtest/results
+backend/performance_reports
+backend/strategies/*
+!backend/strategies/__init__.py
+!backend/strategies/grid.py
+!backend/strategies/martingale.py
+backend/config.toml
+backend/config.local.toml
+backend/*.db
+
+# 前端
+frontend/node_modules
+frontend/dist
+frontend/.trash
+frontend/src-tauri
+frontend/test-results
+frontend/test_data
+frontend/tsconfig.tsbuildinfo
+
+# 非镜像内容
+desktop
+docs
+.dockerignore
+compose.yaml
+docker-compose.yml

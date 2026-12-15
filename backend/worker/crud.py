@@ -300,7 +300,7 @@ def save_worker_price_plans(worker_id: str | int, plans: dict[str, dict | None])
     """
     try:
         wid = int(worker_id)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return False
     with get_db_session() as db:
         worker = db.query(Worker).filter(Worker.id == wid).first()
@@ -334,7 +334,7 @@ def get_worker_price_plan(worker_id: str | int, instrument_id: str | None = None
     """
     try:
         wid = int(worker_id)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None, []
     with get_db_session() as db:
         worker = db.query(Worker).filter(Worker.id == wid).first()
@@ -599,7 +599,7 @@ def get_worker_strategy_parameters(db: Session, worker_id: int) -> list[dict[str
         if strategy is not None and strategy.parameters:
             try:
                 raw = json.loads(strategy.parameters)
-            except json.JSONDecodeError, TypeError:
+            except (json.JSONDecodeError, TypeError):
                 raw = None
             if isinstance(raw, list):
                 schema_items = [item for item in raw if isinstance(item, dict) and item.get("name")]

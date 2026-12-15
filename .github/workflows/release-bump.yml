@@ -1,0 +1,186 @@
+name: release-bump
+
+# 手动发版入口：在 Actions → Run workflow 里选 channel / bump / platform / dry_run，
+# 自动完成「算下一版本 → 落位（VERSION + 3 处声明 + 两个锁）→ 体检 → commit + tag +
+# push → 出包发 Release」。
+#
+# 为什么不用「push tag 再触发 desktop-build」：用 GITHUB_TOKEN 推的 commit/tag 不会触发
+# 新的 workflow（GitHub 防递归抑制），desktop-build 永远不会跑。所以版本递进和打包必须
+# 在同一个 run 里串联：这里 commit/tag/push 之后直接 workflow_call desktop-build.yml。
+#
+# 只在分支上跑、只推当前分支，不碰 main/master、不 force push。main 的版本落位仍走 PR
+# 或由维护者本地 `make version v=...`，避免绕过分支保护直接改主干。
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "发布通道"
+        type: choice
+        options: [alpha, beta, rc, release]
+        default: alpha
+      bump:
+        description: "递增：auto 走通道状态机；patch/minor/major 先抬 core 再套通道"
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      platform:
+        description: "打包平台（透传 desktop-build）"
+        type: choice
+        options: [both, linux, windows]
+        default: both
+      dry_run:
+        description: "只算版本并预览改动，不 commit / tag / push（默认开）"
+        type: boolean
+        default: true
+
+# 版本递进必须串行：两个 run 并发会算出同一个版本并争同一 tag。
+# 不取消进行中的 run（cancel-in-progress: false），已开始的落位要跑完。
+concurrency:
+  group: release-bump
+  cancel-in-progress: false
+
+# 推分支/tag 要写权限；被调用的 desktop-build 里 release job 也要 contents: write，
+# 可复用 workflow 的权限不能超过调用方，故这里显式声明。
+permissions:
+  contents: write
+
+env:
+  AXON_QUANT_REPO: pengwow/axon_quant
+  # 与 desktop-build.yml / backend-tests.yml 钉同一提交（origin/0.29.0 头）
+  AXON_QUANT_REF_DEFAULT: "338f56fe1b6d5856507e9492e2a81511054c5019"
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      tag: ${{ steps.next.outputs.tag }}
+      skip: ${{ steps.idempotent.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 只允许从分支触发：workflow_dispatch 也能选 tag，那种 ref 没有可推的分支
+      - name: 校验触发 ref
+        run: |
+          if [ "${GITHUB_REF_TYPE}" != "branch" ]; then
+            echo "必须从分支触发（当前 ref: ${GITHUB_REF}），tag 上没有可推的提交"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_NAME}" = "main" ] || [ "${GITHUB_REF_NAME}" = "master" ]; then
+            echo "拒绝直接在 ${GITHUB_REF_NAME} 上落位版本：请从 release 分支/功能分支触发，"
+            echo "或维护者本地 make version v=<版本> 后走 PR"
+            exit 1
+          fi
+
+      - name: Setup uv + Python 3.15
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.15"
+
+      # backend/pyproject.toml 的引擎是 path 依赖 ../../axon_quant，uv lock 必须能解析到
+      # sibling，否则 sync_version.py --set 里的 uv lock 会挂在 Distribution not found
+      - name: Checkout axon_quant（sibling，供 path 依赖构建）
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.AXON_QUANT_REPO }}
+          ref: ${{ env.AXON_QUANT_REF_DEFAULT }}
+          token: ${{ secrets.AXON_QUANT_TOKEN || github.token }}
+          path: _axon_quant
+
+      - name: Stage sibling axon_quant（../axon_quant）
+        shell: bash
+        run: mv _axon_quant ../axon_quant
+
+      - name: 计算下一版本
+        id: next
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          NEXT="$(uv run --no-project --with typer python scripts/next_version.py \
+            --channel "$CHANNEL" --bump "$BUMP")"
+          echo "当前 VERSION $(cat VERSION) → 下一版本 ${NEXT}"
+          echo "version=${NEXT}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEXT}" >> "$GITHUB_OUTPUT"
+
+      # 幂等：tag 已存在且 VERSION 已是该版本 → 说明这次递进早就发布过，跳过落位与打包；
+      # tag 已存在但 VERSION 没跟上 → 硬失败，提示先落位，避免永远卡在同一个版本上
+      - name: tag 已存在幂等检查
+        id: idempotent
+        env:
+          NEXT: ${{ steps.next.outputs.version }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/v${NEXT}" >/dev/null 2>&1; then
+            if [ "$(cat VERSION)" = "$NEXT" ]; then
+              echo "tag v${NEXT} 已存在且 VERSION 已是 ${NEXT}：视为已发布，跳过 commit/tag/打包"
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "tag v${NEXT} 已存在，但 VERSION 是 $(cat VERSION)："
+              echo "说明该版本已发布而仓库还没落位，先 make version v=${NEXT} 或换 bump 再重跑"
+              exit 1
+            fi
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 落位版本（VERSION + 3 处声明 + 两个锁）
+        if: steps.idempotent.outputs.skip != 'true'
+        env:
+          NEXT: ${{ steps.next.outputs.version }}
+        run: uv run --no-project --with typer python scripts/sync_version.py --set "$NEXT"
+
+      - name: 体检（漂移门禁）
+        if: steps.idempotent.outputs.skip != 'true'
+        run: uv run --no-project --with typer python scripts/sync_version.py --check
+
+      - name: 预览改动
+        if: steps.idempotent.outputs.skip != 'true'
+        run: |
+          git diff --stat
+          git diff -- VERSION backend/pyproject.toml backend/pyproject-minimal.toml \
+            desktop/src-tauri/Cargo.toml
+
+      - name: commit + tag + push
+        if: steps.idempotent.outputs.skip != 'true' && inputs.dry_run == false
+        env:
+          NEXT: ${{ steps.next.outputs.version }}
+          BRANCH: ${{ github.ref_name }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION backend/pyproject.toml backend/pyproject-minimal.toml \
+            desktop/src-tauri/Cargo.toml backend/uv.lock desktop/src-tauri/Cargo.lock
+          # 落位后若没有任何差异（理论上体检已挡住），直接失败而不是打空 tag
+          if git diff --cached --quiet; then
+            echo "落位后没有可提交的改动，中止"
+            exit 1
+          fi
+          git commit -m "chore(release): v${NEXT}"
+          git tag "v${NEXT}"
+          # 只推当前分支（不碰 main/master），且绝不 force
+          git push origin "HEAD:refs/heads/${BRANCH}"
+          git push origin "refs/tags/v${NEXT}"
+
+      - name: dry-run 汇总
+        if: inputs.dry_run == true
+        env:
+          NEXT: ${{ steps.next.outputs.version }}
+          SKIP: ${{ steps.idempotent.outputs.skip }}
+        run: |
+          if [ "$SKIP" = "true" ]; then
+            echo "dry-run：v${NEXT} 已发布过，实际执行会跳过"
+          else
+            echo "dry-run：未 commit / tag / push。实际执行将提交 chore(release): v${NEXT}"
+            echo "并推 tag v${NEXT}，随后调用 desktop-build 出包"
+          fi
+
+  # 出包：复用 desktop-build.yml（workflow_call）。dry-run 与「已发布」都不进这里。
+  desktop-build:
+    needs: bump
+    if: inputs.dry_run == false && needs.bump.outputs.skip != 'true'
+    uses: ./.github/workflows/desktop-build.yml
+    with:
+      tag: ${{ needs.bump.outputs.tag }}
+      platform: ${{ inputs.platform }}
+    secrets: inherit

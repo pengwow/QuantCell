@@ -1,5 +1,6 @@
 """有界进程池：并发上限、排队上限、worker 崩溃后的恢复能力。"""
 
+import os
 import queue
 import time
 from types import SimpleNamespace
@@ -209,7 +210,11 @@ def test_shutdown_without_wait_terminates_busy_workers():
 
     for process in processes:
         process.join(timeout=5)
-        assert not process.is_alive(), "wait=False 关闭后 worker 仍在运行（孤儿进程）"
+        # 断言「不留孤儿」按 OS 层 pid 探活：ProcessPoolExecutor 的 worker 被
+        # terminate 后，句柄回收存在竞态，Process.is_alive() 可能误报 True
+        # （实测只在加载 tests/conftest.py 的整轮会话里复现，ps 里已无该进程）。
+        with pytest.raises(ProcessLookupError):
+            os.kill(process.pid, 0)
 
 
 def test_pool_recovers_after_worker_crash():

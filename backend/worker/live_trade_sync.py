@@ -409,7 +409,7 @@ class LiveTradeSync:
             try:
                 f = float(v)
                 return f or None
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 return None
 
         for position in raw_positions:
@@ -440,7 +440,7 @@ class LiveTradeSync:
         for key, qty_raw in (local_positions or {}).items():
             try:
                 qty = float(qty_raw)
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 continue
             if abs(qty) <= 1e-12:
                 continue
@@ -552,7 +552,7 @@ class LiveTradeSync:
                 # ponytail: 恰好 0 盈亏的平仓 fill 会被误判为开仓（少一行 0 盈亏
                 # 展示）；区分需 venue 端逐笔方向元数据，不做。
                 realized = value or None
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 realized = None
 
         entry_time = None

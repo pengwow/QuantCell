@@ -5,11 +5,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 
-# DEBUG 直通(鉴权)+ 服务隔离:ENSEMBLES_STORE 指向 tmp、清空 lru_cache 单例,
+from fixtures.mocks.auth_mock import auth_headers
+
+
+# 服务隔离：ENSEMBLES_STORE 指向 tmp、清空 lru_cache 单例，
 # 防止测试写入真实 backend/data/ensembles.json 或跨用例串数据。
+# 鉴权不再靠 DEBUG 直通：测试基线为 Web 部署，客户端统一带有效 JWT。
 @pytest.fixture(autouse=True)
 def _isolated_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("DEBUG", "true")
     from services import ensemble_service as es
 
     monkeypatch.setattr(es, "ENSEMBLES_STORE", tmp_path / "ensembles.json")
@@ -23,7 +26,7 @@ def _make_app():
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, headers=auth_headers())
 
 
 def _seed_fake_members(monkeypatch, tmp_path, stems: list[str]) -> None:

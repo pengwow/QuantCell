@@ -18,12 +18,6 @@ from agent.core.events import StreamEvent
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _debug_auth(monkeypatch):
-    """与其他 api 路由测试同口径：DEBUG 下鉴权直通。"""
-    monkeypatch.setenv("DEBUG", "true")
-
-
 def _stub_agent():
     class _StubAgent:
         async def iter_message_stream(
@@ -44,10 +38,12 @@ def _stub_agent():
 def _client_with(monkeypatch) -> TestClient:
     from agent.api import routes as agent_routes
 
+    from fixtures.mocks.auth_mock import auth_headers
+
     monkeypatch.setattr(agent_routes, "get_agent", lambda: _stub_agent())
     app = FastAPI()
     app.include_router(agent_routes.router)
-    return TestClient(app)
+    return TestClient(app, headers=auth_headers())
 
 
 def test_stream_survives_dict_content_events(monkeypatch):

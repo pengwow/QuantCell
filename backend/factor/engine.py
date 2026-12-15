@@ -570,14 +570,19 @@ def _eval(node: ast.AST, env: dict) -> pd.Series | float:
 
 
 def _column_env(df: pd.DataFrame) -> dict:
+    # 不同下载源列不全：旧采集 / 股票 / 期货的 parquet 没有 quote_volume
+    # （provider 按 footer schema 投影，缺列直接被丢掉）。缺列时用
+    # volume*close 合成成交额，vwap 随之退化为 close——比整个表达式
+    # KeyError 更好，且与 sandbox.with_derived_columns 的口径一致。
+    quote_volume = df["quote_volume"] if "quote_volume" in df.columns else df["volume"] * df["close"]
     return {
         "open": df["open"],
         "high": df["high"],
         "low": df["low"],
         "close": df["close"],
         "volume": df["volume"],
-        "quote_volume": df["quote_volume"],
-        "vwap": df["quote_volume"] / df["volume"],
+        "quote_volume": quote_volume,
+        "vwap": quote_volume / df["volume"],
         "amount": df["volume"] * df["close"],
         # 真实波幅 True Range：max(高-低, |高-昨收|, |低-昨收|)，ATR 的原料；首行昨收为 NaN → tr 为 NaN
         "tr": np.maximum(

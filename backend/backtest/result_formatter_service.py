@@ -28,7 +28,7 @@ def _normalize_rejection_reasons(value: Any) -> dict[str, int]:
     for reason, count in value.items():
         try:
             normalized = int(count)
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             continue
         if normalized > 0:
             reasons[str(reason)] = normalized

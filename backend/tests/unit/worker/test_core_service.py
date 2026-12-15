@@ -369,6 +369,18 @@ class TestAsyncLifecycleConvergence:
         mock.get_state = AsyncMock(return_value=None)
         return mock
 
+    def _mock_db(self, worker_status: str = "running"):
+        """假 DB + 已存在的 worker 11：预检只读，与真实 sqlite 内容无关。
+
+        这些用例断言的是「core 不重复写终态」，此前依赖开发库里恰好有一行
+        id=11 的 worker，空库（全新环境/CI）上预检直接 404。
+        """
+        worker = SimpleNamespace(id=11, name="w11", status=worker_status, strategy_id=1)
+        db = MagicMock()
+        db.__enter__.return_value = worker
+        db.__exit__.return_value = False
+        return worker, db
+
     async def _drain_runner(self):
         """让 create_task 的后台 runner 有机会跑完（to_thread 走真实线程池）。"""
         for _ in range(100):
@@ -486,7 +498,10 @@ class TestAsyncLifecycleConvergence:
         """manager 负责 stopped；core runner 不再在锁外补写，避免跨代覆盖。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
+        worker, db = self._mock_db("running")
         with (
+            patch.object(service, "get_db", return_value=db),
+            patch("worker.core_service.crud.get_worker", return_value=worker),
             patch("worker.core_service.worker_state_manager", mock_sm),
             patch.object(
                 WorkerCoreService,
@@ -505,7 +520,10 @@ class TestAsyncLifecycleConvergence:
         """manager 负责 running/pid；core runner 只记录结果，不二次转换。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
+        worker, db = self._mock_db("running")
         with (
+            patch.object(service, "get_db", return_value=db),
+            patch("worker.core_service.crud.get_worker", return_value=worker),
             patch("worker.core_service.worker_state_manager", mock_sm),
             patch.object(
                 WorkerCoreService,
@@ -529,7 +547,10 @@ class TestAsyncLifecycleConvergence:
             assert release_a.wait(timeout=5)
             raise RuntimeError("late A failure")
 
+        worker, db = self._mock_db("running")
         with (
+            patch.object(service, "get_db", return_value=db),
+            patch("worker.core_service.crud.get_worker", return_value=worker),
             patch("worker.core_service.worker_state_manager", mock_sm),
             patch.object(WorkerCoreService, "start_worker", side_effect=_start_worker),
         ):
@@ -544,7 +565,10 @@ class TestAsyncLifecycleConvergence:
         """stop 的 error 由 manager 收口；core 只记录异常，不二次转换。"""
         service = WorkerCoreService()
         mock_sm = self._mock_state_manager()
+        worker, db = self._mock_db("running")
         with (
+            patch.object(service, "get_db", return_value=db),
+            patch("worker.core_service.crud.get_worker", return_value=worker),
             patch("worker.core_service.worker_state_manager", mock_sm),
             patch.object(WorkerCoreService, "stop_worker", side_effect=RuntimeError("子进程无响应")),
         ):

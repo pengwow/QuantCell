@@ -32,8 +32,9 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "QuantCell API"
-    # 版本说明：根目录 VERSION 是全仓版本唯一事实源（scripts/sync_version.py 同步
-    # package.json / tauri.conf.json / Cargo.toml / pyproject.toml，`make version` 一键操作）。
+    # 版本说明：根目录 VERSION 是全仓应用版本唯一事实源（scripts/sync_version.py 同步
+    # backend/pyproject*.toml 与 desktop/src-tauri/Cargo.toml，`make version` 一键操作；
+    # 前端与 Tauri 分别靠 vite 构建期注入、Cargo.toml 回退，不再各存一份）。
     # 这里的 default="dev" 是开发运行时兜底（插件兼容校验对 dev 跳过版本比较），不随
     # VERSION 文件同步；桌面端由 tauri 壳 spawn sidecar 时经 QUANTCELL_VERSION 注入真实版本。
     # 字段名与注入的变量名不一致，需显式 validation_alias 才能读到 QUANTCELL_VERSION；

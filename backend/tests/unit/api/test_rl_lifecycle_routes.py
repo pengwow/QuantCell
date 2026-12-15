@@ -6,13 +6,13 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from fixtures.mocks.auth_mock import auth_headers
 from services.retrain_policy import RetrainCandidate
 
 
 @pytest.fixture(autouse=True)
-def _debug_mode(monkeypatch):
-    """与 test_rl_routes 同口径：DEBUG 下鉴权直通。"""
-    monkeypatch.setenv("DEBUG", "true")
+def _auto_retrain_off(monkeypatch):
+    """自动重训开关默认关闭（鉴权走真实 JWT，不再用 DEBUG 直通）。"""
     monkeypatch.delenv("QUANTCELL_AUTO_RETRAIN", raising=False)
     monkeypatch.delenv("QUANTCELL_AUTO_PROMOTE", raising=False)
 
@@ -22,7 +22,7 @@ def _client() -> TestClient:
 
     app = FastAPI()
     app.include_router(router)
-    return TestClient(app)
+    return TestClient(app, headers=auth_headers())
 
 
 def _candidate() -> RetrainCandidate:

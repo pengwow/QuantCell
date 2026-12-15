@@ -1451,7 +1451,7 @@ class EventDrivenBacktestService:
         for raw_identity, quantity in final_positions.items():
             try:
                 quantity = float(quantity)
-            except TypeError, ValueError:
+            except (TypeError, ValueError):
                 continue
             if abs(quantity) <= 1e-12:
                 continue

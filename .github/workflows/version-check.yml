@@ -1,0 +1,33 @@
+name: version-check
+
+# 版本漂移门禁：根目录 VERSION 是应用版本的唯一事实源，另有 3 处声明 + 2 个锁文件条目
+# 必须跟着它走（scripts/sync_version.py 落位）。改了版本却忘了跑 make version 时在这里
+# 失败，而不是等打 tag 后才被 desktop-build 的 tag 闸门拦住——那时已经白烧一轮 CI。
+#
+# 刻意不设 paths 过滤：版本声明散在 backend/ frontend/ desktop/ scripts/ 与两个 lockfile，
+# 漏配一条路径就会变成「该跑没跑」，而本 job 全程只读本地文件，约十几秒。
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main, develop]
+
+jobs:
+  version-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 体检不解析依赖、不碰 sibling 引擎仓库（只读本地文件与两个 lockfile 的包条目），
+      # 所以不需要像 backend-tests 那样 checkout axon_quant
+      - name: Setup uv + Python 3.15
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.15"
+
+      - name: 版本一致性体检
+        run: uv run --no-project --with typer python scripts/sync_version.py --check
+
+      # 门禁自身的护栏：脚本的解析 / PEP 440 归一化逻辑一旦回归，这个 job 会静默失效
+      - name: 体检脚本自测
+        run: uv run --no-project --with typer --with pytest pytest scripts/test_sync_version.py -q
