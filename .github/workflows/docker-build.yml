@@ -1,0 +1,100 @@
+name: Docker Build Smoke
+
+# 只构建、不推送：验证 docker/Dockerfile 的 backend / web 两个 target 能构建，
+# 并做一次最小启动冒烟（后端 readiness + 前端首页）。
+# 手动触发：Actions -> Docker Build Smoke -> Run workflow。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: backend
+          push: false
+          load: true
+          tags: quantcell-backend:ci
+          cache-from: type=gha,scope=docker-backend
+          cache-to: type=gha,mode=max,scope=docker-backend
+
+      - name: Build web image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: web
+          push: false
+          load: true
+          tags: quantcell-web:ci
+          cache-from: type=gha,scope=docker-web
+          cache-to: type=gha,mode=max,scope=docker-web
+
+      - name: Image sizes
+        run: docker image ls quantcell-backend:ci quantcell-web:ci
+
+      - name: Smoke test backend
+        run: |
+          set -eu
+          docker run -d --name qc-backend \
+            -e APP_ENV=production \
+            -p 8000:8000 \
+            quantcell-backend:ci
+          for i in $(seq 1 90); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8000/health >/dev/null 2>&1; then
+              echo "liveness ok after ${i} polls"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS --max-time 10 http://127.0.0.1:8000/health
+          curl -fsS --max-time 10 http://127.0.0.1:8000/api/v1/system/health
+          # 引擎必须真的能导入（wheel 装错架构/缺依赖会在这里暴露）
+          docker exec qc-backend python -c "import axon_quant, sys; print('axon_quant', axon_quant.__version__)"
+          docker exec qc-backend python -c "from axon_quant import worker as w; print('Kernel', w.Kernel)"
+
+      - name: Smoke test web
+        run: |
+          set -eu
+          docker run -d --name qc-web -p 8080:8080 quantcell-web:ci
+          for i in $(seq 1 30); do
+            if curl -fsS --max-time 3 http://127.0.0.1:8080/ >/dev/null 2>&1; then
+              echo "web ok after ${i} polls"
+              break
+            fi
+            sleep 2
+          done
+          curl -fsS --max-time 10 http://127.0.0.1:8080/ | grep -q 'id="root"'
+          # SPA fallback：未知路由要回 index.html 而不是 404
+          curl -fsS --max-time 10 http://127.0.0.1:8080/no-such-route | grep -q 'id="root"'
+
+      - name: Dump logs on failure
+        if: failure()
+        run: |
+          docker logs qc-backend || true
+          docker logs qc-web || true
+          docker inspect -f '{{json .State.Health}}' qc-backend || true
+
+      - name: Cleanup
+        if: always()
+        run: |
+          docker rm -f qc-backend qc-web || true

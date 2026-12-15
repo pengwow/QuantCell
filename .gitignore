@@ -152,3 +152,9 @@ desktop/node_modules/
 
 # PyInstaller onedir 产物（构建脚本生成，不入库）
 desktop/src-tauri/binaries/backend/
+
+# Docker 部署产物（.env 与 config.toml 含密钥，backups 含数据快照）
+.env
+config/config.toml
+backups/
+docker/wheels/*.whl
