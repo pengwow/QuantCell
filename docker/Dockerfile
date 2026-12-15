@@ -32,6 +32,7 @@ RUN bun install --frozen-lockfile
 COPY frontend/ ./
 # vite.config.ts 读 ../VERSION（全仓版本唯一事实源），缺了会静默回退
 COPY VERSION /src/VERSION
+COPY i18n /src/i18n
 RUN bun run build
 
 # ---------------------------------------------------------------------------
