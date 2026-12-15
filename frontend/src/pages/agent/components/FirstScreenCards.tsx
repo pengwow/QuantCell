@@ -8,7 +8,7 @@
  *   上次运行）+ GET /agent/loop-status 里 agent_dream 的 next_run_at（真实挂载的
  *   APScheduler job.next_run_time），后者为 null 时「下次运行」整行不渲染。
  *
- * 8 页签工作台（WorkbenchPanel）在两卡下方继续承载完整功能，本组件只是把分析卡搬回第一眼。
+ * 右栏只有这两卡（原 8 页签工作台已整体删除）。
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +26,7 @@ import {
   footprintBarPct,
   footprintCap,
   footprintPoints,
-  memoryRunChars,
+  memoryRunElapsed,
   memoryRunState,
   nextRunCountdown,
 } from './workbench/workbenchFormat';
@@ -140,7 +140,7 @@ const DreamCard = () => {
 
   const progress = dreamProgress(memory?.dream_cursor ?? 0, memory?.history_entries ?? 0);
   const runState = memoryRunState(memory?.last_run ?? null);
-  const runChars = memoryRunChars(memory?.last_run ?? null);
+  const runElapsed = memoryRunElapsed(memory?.last_run ?? null);
   // ponytail: 倒计时在每次拉取时算一次，不逐秒刷新（分钟级 job 秒抖动无信息量）；
   // 需要更实时时由头部刷新钮或加 1min interval 触发
   const countdown = nextRunCountdown(nextRunAt);
@@ -212,7 +212,9 @@ const DreamCard = () => {
               <span className="sl-run-state">
                 {runState === 'updated' && (
                   <span className="qc-chip warn sl-tag-tight">
-                    {`updated${runChars != null ? ` · ${runChars}` : ''}`}
+                    {runElapsed != null
+                      ? t('agent_dream_run_updated_elapsed', { elapsed: runElapsed })
+                      : t('agent_dream_run_updated')}
                   </span>
                 )}
                 {runState === 'noop' && <span className="sl-muted">{t('selfloop_run_noop')}</span>}

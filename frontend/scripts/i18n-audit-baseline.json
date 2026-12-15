@@ -1,28 +1,20 @@
 {
-  "total": 676,
+  "total": 543,
   "files": [
     {
       "file": "src/pages/factor/FactorCompare.tsx",
       "count": 44
     },
     {
-      "file": "src/pages/factor/FactorLibraryPane.tsx",
-      "count": 37
-    },
-    {
       "file": "src/pages/factor/FactorFormModal.tsx",
       "count": 34
-    },
-    {
-      "file": "src/components/AIChatModal.tsx",
-      "count": 33
     },
     {
       "file": "src/components/chart/ChartShell.tsx",
       "count": 33
     },
     {
-      "file": "src/pages/login/LoginPage.tsx",
+      "file": "src/components/AIChatModal.tsx",
       "count": 32
     },
     {
@@ -34,12 +26,12 @@
       "count": 29
     },
     {
-      "file": "src/pages/factor/FactorResultView.tsx",
-      "count": 27
+      "file": "src/pages/login/LoginPage.tsx",
+      "count": 28
     },
     {
-      "file": "src/pages/agent/components/IntentPanels.tsx",
-      "count": 25
+      "file": "src/pages/factor/FactorResultView.tsx",
+      "count": 27
     },
     {
       "file": "src/pages/chart/ChartPage.tsx",
@@ -55,7 +47,7 @@
     },
     {
       "file": "src/pages/factor/FactorOverviewPanel.tsx",
-      "count": 22
+      "count": 21
     },
     {
       "file": "src/components/IndicatorSelectorModal.tsx",
@@ -66,12 +58,8 @@
       "count": 18
     },
     {
-      "file": "src/pages/factor/FactorDetailPane.tsx",
+      "file": "src/pages/agent/components/IntentPanels.tsx",
       "count": 17
-    },
-    {
-      "file": "src/pages/risk/RiskMonitorPage.tsx",
-      "count": 16
     },
     {
       "file": "src/components/IndicatorParamModal.tsx",
@@ -79,23 +67,15 @@
     },
     {
       "file": "src/pages/factor/FactorSnapshotsPanel.tsx",
-      "count": 14
-    },
-    {
-      "file": "src/components/chart/ChartSettingModal.tsx",
-      "count": 14
-    },
-    {
-      "file": "src/components/chart/ChartPeriodBar.tsx",
-      "count": 12
+      "count": 13
     },
     {
       "file": "src/pages/factor/FactorCodePanel.tsx",
       "count": 11
     },
     {
-      "file": "src/pages/backtest/BacktestReplay.tsx",
-      "count": 10
+      "file": "src/pages/factor/FactorDetailPane.tsx",
+      "count": 11
     },
     {
       "file": "src/components/EquityChart.tsx",
@@ -103,18 +83,10 @@
     },
     {
       "file": "src/components/worker/WorkerCreateModal.tsx",
-      "count": 10
-    },
-    {
-      "file": "src/components/worker/WorkerEditModal.tsx",
-      "count": 9
-    },
-    {
-      "file": "src/pages/data/KlineReplayPage.tsx",
       "count": 8
     },
     {
-      "file": "src/pages/research/ResearchList.tsx",
+      "file": "src/components/worker/WorkerEditModal.tsx",
       "count": 8
     },
     {
@@ -126,15 +98,15 @@
       "count": 7
     },
     {
-      "file": "src/pages/model/components/RLTrainingProgress.tsx",
-      "count": 5
+      "file": "src/pages/data/KlineReplayPage.tsx",
+      "count": 6
     },
     {
       "file": "src/components/worker/WorkerLogsPanel.tsx",
       "count": 5
     },
     {
-      "file": "src/pages/model/ModelHub.tsx",
+      "file": "src/pages/model/components/RLTrainingProgress.tsx",
       "count": 4
     },
     {
@@ -142,8 +114,8 @@
       "count": 4
     },
     {
-      "file": "src/components/worker/WorkerParamsTab.tsx",
-      "count": 4
+      "file": "src/pages/backtest/BacktestReplay.tsx",
+      "count": 3
     },
     {
       "file": "src/pages/model/ModelManagement.tsx",
@@ -156,10 +128,6 @@
     {
       "file": "src/utils/roleManager.ts",
       "count": 3
-    },
-    {
-      "file": "src/pages/backtest/BacktestConfig.tsx",
-      "count": 2
     },
     {
       "file": "src/pages/backtest/PortfolioReplayView.tsx",
@@ -182,8 +150,8 @@
       "count": 2
     },
     {
-      "file": "src/components/worker/WorkerPositionTab.tsx",
-      "count": 2
+      "file": "src/pages/backtest/BacktestConfig.tsx",
+      "count": 1
     },
     {
       "file": "src/pages/backtest/BacktestDetail.tsx",
@@ -194,15 +162,7 @@
       "count": 1
     },
     {
-      "file": "src/pages/model/components/UnifiedModelTable.tsx",
-      "count": 1
-    },
-    {
       "file": "src/pages/setting/ExchangeSettingsPage.tsx",
-      "count": 1
-    },
-    {
-      "file": "src/pages/setting/SchemaSettingsPage.tsx",
       "count": 1
     },
     {
@@ -210,11 +170,15 @@
       "count": 1
     },
     {
+      "file": "src/components/chart/ChartPeriodBar.tsx",
+      "count": 1
+    },
+    {
       "file": "src/components/worker/WorkerOrderTab.tsx",
       "count": 1
     },
     {
-      "file": "src/components/worker/WorkerTradesGroupedTab.tsx",
+      "file": "src/components/worker/WorkerParamsTab.tsx",
       "count": 1
     },
     {

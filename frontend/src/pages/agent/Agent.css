@@ -449,6 +449,12 @@
   transition: background-color 160ms ease-out, border-color 160ms ease-out;
 }
 
+/* 执行失败节点：错误色边/底，与成功节点区分（状态 chip 同步 chip-err） */
+.chain-node.error {
+  border-color: color-mix(in srgb, var(--qc-error) 40%, var(--qc-surface));
+  background: color-mix(in srgb, var(--qc-error) 8%, var(--qc-surface));
+}
+
 .chain-head {
   display: flex;
   align-items: center;
@@ -519,6 +525,33 @@
   color: var(--qc-info);
   border: 1px solid color-mix(in srgb, var(--qc-info) 40%, transparent);
   background: color-mix(in srgb, var(--qc-info) 8%, transparent);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 未执行节点（tool_calls 已到、tool_start 未到）：中性灰，不冒充成功 */
+.chip-pending {
+  font-size: 10px;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  line-height: 1;
+  color: var(--qc-text-tertiary);
+  border: 1px solid var(--qc-border-strong);
+  background: var(--qc-surface-raised);
+  white-space: nowrap;
+}
+
+/* 执行失败节点（tool_result 返回 "错误[code]:"） */
+.chip-err {
+  font-size: 10px;
+  padding: 2.5px 7px;
+  border-radius: 4px;
+  line-height: 1;
+  color: var(--qc-error);
+  border: 1px solid color-mix(in srgb, var(--qc-error) 40%, transparent);
+  background: color-mix(in srgb, var(--qc-error) 8%, transparent);
   white-space: nowrap;
 }
 

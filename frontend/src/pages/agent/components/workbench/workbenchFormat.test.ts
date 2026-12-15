@@ -11,6 +11,7 @@ import {
   isTrainTaskTerminal,
   loopJobState,
   memoryRunChars,
+  memoryRunElapsed,
   memoryRunState,
   nextRunCountdown,
   retrainGates,
@@ -79,10 +80,29 @@ describe('memoryRunState / memoryRunChars', () => {
     expect(memoryRunState({ ts_iso: 't', ok: true })).toBe('noop');
   });
 
+  it('后端调度器字符串 detail 也能识别 updated / noop（此前恒被判 no-op）', () => {
+    expect(memoryRunState({ ts_iso: 't', ok: true, detail: 'updated=True elapsed=7.8s' })).toBe(
+      'updated',
+    );
+    expect(memoryRunState({ ts_iso: 't', ok: true, detail: 'noop: 无未处理历史' })).toBe('noop');
+    expect(memoryRunState({ ts_iso: 't', ok: true, detail: 'updated=False elapsed=1.0s' })).toBe(
+      'noop',
+    );
+  });
+
   it('字符数只认后端上报的数字，不编造', () => {
     expect(memoryRunChars({ ts_iso: 't', ok: true, detail: { updated: true, chars: 418 } })).toBe(418);
     expect(memoryRunChars({ ts_iso: 't', ok: true, detail: 'updated' })).toBeNull();
     expect(memoryRunChars(null)).toBeNull();
+  });
+
+  it('耗时兼容字符串 detail 的 elapsed=7.8s，缺值不编造', () => {
+    expect(memoryRunElapsed({ ts_iso: 't', ok: true, detail: 'updated=True elapsed=7.8s' })).toBe(7.8);
+    // 对象 detail 里 elapsed 同样按秒读取
+    expect(memoryRunElapsed({ ts_iso: 't', ok: true, detail: { updated: true, elapsed: 2 } })).toBe(2);
+    expect(memoryRunElapsed({ ts_iso: 't', ok: true, detail: 'noop: 无未处理历史' })).toBeNull();
+    expect(memoryRunElapsed({ ts_iso: 't', ok: true, detail: 'updated' })).toBeNull();
+    expect(memoryRunElapsed(null)).toBeNull();
   });
 });
 

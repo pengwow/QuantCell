@@ -10,7 +10,6 @@ import {
   Spin,
   Modal,
   Tooltip,
-  App,
   Alert,
   Tag,
   Space,
@@ -31,24 +30,13 @@ import {
 } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useAgentStore } from '../store/agentStore';
-import type { ToolCall, Message, DailyReviewSections, PendingApproval } from '../store/agentStore';
+import type { Message, DailyReviewSections, PendingApproval } from '../store/agentStore';
+import type { ToolCall, ToolCallStatus } from '../store/toolChain';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { IntentPanelRenderer } from './IntentPanels';
+import { filterIntentActions, INTENT_ACTION_ROUTES } from './intentActions';
 import { useNavigate } from 'react-router-dom';
-
-/**
- * 意图面板 action.type → 现有路由（路径均取自 router/DynamicRouter.tsx，勿造新页面）。
- * 未列出的 action 走降级提示，清单与原因见 handleIntentAction。
- */
-const INTENT_ACTION_ROUTES: Record<string, string> = {
-  view_chart: '/chart',            // 行情图表
-  view_kline: '/chart',            // K 线看图（无独立 K 线路由，图表页承载）
-  backtest_strategy: '/backtest/config',  // 回测配置
-  optimize_params: '/backtest/config',    // 参数优化在本轮回测配置里做
-  view_code: '/strategy-editor',   // 策略编辑器
-  deploy_strategy: '/strategy-worker',    // 创建/启动 worker 即部署
-};
 
 /**
  * 快捷指令：兑现设计文档的「快捷指令条 /train /backtest /deploy」承诺。
@@ -141,24 +129,30 @@ const formatElapsed = (seconds?: number): string => {
 
 /**
  * §6.14 工具链（demo .chain/.chain-node）：绿轨 + 方徽 + mono 工具名 + 参数摘要 + 状态 chip。
- * 只展示后端 tool_calls/tool_result 已上报字段（名称 / 参数 / 是否有结果 / 节点耗时），不编造。
- * 耗时读节点自身的 toolCalls[i].elapsed（store 按 tool_result.data.name 回填），无值不渲染。
+ * 每个节点独立状态（pending/running/success/error）与独立结果，只展示后端已上报字段
+ * （tool_calls / tool_start / tool_result），不编造。
  */
-const ToolChain = ({
-  calls,
-  hasResult,
-}: {
-  calls: ToolCall[];
-  hasResult: boolean;
-}) => {
+const TOOL_STATUS_CHIP: Record<ToolCallStatus, { className: string; labelKey: string }> = {
+  pending: { className: 'chip-pending', labelKey: 'agent_tool_pending' },
+  running: { className: 'chip-run', labelKey: 'in_progress' },
+  success: { className: 'chip-ok', labelKey: 'level_success' },
+  error: { className: 'chip-err', labelKey: 'level_error' },
+};
+
+const ToolChain = ({ calls }: { calls: ToolCall[] }) => {
   const { t } = useTranslation();
   return (
     <div className="tool-chain">
-      {calls.map((tc) => {
+      {calls.map((tc, index) => {
         const args = JSON.stringify(tc.arguments ?? {});
         const elapsedText = formatElapsed(tc.elapsed);
+        const status = tc.status ?? 'pending';
+        const chip = TOOL_STATUS_CHIP[status];
         return (
-          <div className="chain-node" key={tc.id}>
+          <div
+            className={`chain-node${status === 'error' ? ' error' : ''}`}
+            key={`${tc.id}-${index}`}
+          >
             <div className="chain-head">
               <span className="tool-chip">&lt;/&gt;</span>
               <span className="chain-name">{tc.name}</span>
@@ -169,10 +163,17 @@ const ToolChain = ({
                   {t('agent_tool_elapsed', { elapsed: elapsedText })}
                 </span>
               )}
-              <span className={`chain-status ${hasResult ? 'chip-ok' : 'chip-run'}`}>
-                {hasResult ? t('level_success') : t('in_progress')}
+              <span className={`chain-status ${chip.className}`}>
+                {status === 'running' && <span className="qc-pdot" />}
+                {t(chip.labelKey)}
               </span>
             </div>
+            {/* 每个节点的结果独立折叠，同轮多工具不再只剩最后一个 */}
+            {tc.result != null && tc.result !== '' && (
+              <CollapsibleBlock variant="tool" title={t('agent_tool_result')}>
+                <pre>{tc.result}</pre>
+              </CollapsibleBlock>
+            )}
           </div>
         );
       })}
@@ -346,27 +347,21 @@ const ChatMessage = ({ message }: { message: Message }) => {
   const isTool = message.role === 'tool';
   const isError = message.isError;
   const [errorModalVisible, setErrorModalVisible] = useState(false);
-  const { message: antMessage } = App.useApp();
   const { t } = useTranslation();
   const navigate = useNavigate();
 
-  // 处理意图面板操作：能映射到现有页面就直接跳转，其余降级为提示（不造页面）。
-  // 降级项的设计归属（等对应路由/交互落地后再接线）：
-  //   view_positions / view_history -> 需交易持仓/成交历史页，当前路由表无此页面
-  //   place_order / set_stop_loss / adjust_position -> 需在 worker 详情页（/strategy-worker/:workerId）内联执行，非页面跳转
-  //   export_report / export_data -> 导出走接口下载，等 Agent 侧导出接口
-  //   compare_symbols -> 需多标的对比视图，无对应页面
-  //   view_risk_report -> 当前风险结论已由 risk_assessment 面板内联展示，暂无独立报告页
+  // 只渲染有真实路由的 action（filterIntentActions）；未映射的静态建议按钮不出现
+  const intentActions = filterIntentActions(message.actions || []);
+
+  // 处理意图面板操作：能映射到现有页面就直接跳转。
+  // 未映射项已在渲染层过滤，这里只留防御性早退（后端新增 type 时不会误跳）。
   const handleIntentAction = (actionType: string) => {
     const target = INTENT_ACTION_ROUTES[actionType];
-    if (target) {
-      // 「转回测验证」预填：带策略名跳转；接收端（BacktestConfig）按 name 从列表取完整策略对象
-      const strategyName =
-        target === '/backtest/config' ? message.structuredData?.strategy_name : undefined;
-      navigate(target, strategyName ? { state: { strategy: { name: strategyName } } } : undefined);
-      return;
-    }
-    antMessage.info(t('agent_execute_action', { action: actionType }));
+    if (!target) return;
+    // 「转回测验证」预填：带策略名跳转；接收端（BacktestConfig）按 name 从列表取完整策略对象
+    const strategyName =
+      target === '/backtest/config' ? message.structuredData?.strategy_name : undefined;
+    navigate(target, strategyName ? { state: { strategy: { name: strategyName } } } : undefined);
   };
 
   // 判断是否为 AI 消息且有意图信息
@@ -436,19 +431,13 @@ const ChatMessage = ({ message }: { message: Message }) => {
             {/* 每日复盘附加的结构化数据（正文仍是后端 summary_text，不覆盖） */}
             {reviewSections && <DailyReviewSections sections={reviewSections} />}
           </div>
-          {/* 工具链按 §6.14 出气泡外左侧绿轨；有结果时以「已返回」折叠块展示，不再重复进行中行 */}
+          {/* 工具链按 §6.14 出气泡外左侧绿轨；每个节点独立状态与结果 */}
           {!isUser && message.toolCalls && message.toolCalls.length > 0 && (
-            <ToolChain calls={message.toolCalls} hasResult={!!message.toolResult} />
+            <ToolChain calls={message.toolCalls} />
           )}
           {/* dangerous 工具审批卡：紧跟工具链，确认/拒绝或终态徽标 */}
           {!isUser && message.pendingApproval && (
             <ApprovalCard approval={message.pendingApproval} />
-          )}
-          {/* 工具输出默认折叠，不再全量刷屏 */}
-          {message.toolResult && (
-            <CollapsibleBlock variant="tool" title={t('agent_tool_result')}>
-              <pre>{message.toolResult}</pre>
-            </CollapsibleBlock>
           )}
         </div>
       </div>
@@ -460,7 +449,7 @@ const ChatMessage = ({ message }: { message: Message }) => {
           roleName={message.roleName || t('agent_ai_assistant')}
           content={message.content}
           structuredData={message.structuredData || {}}
-          actions={message.actions || []}
+          actions={intentActions}
           onAction={handleIntentAction}
         />
       )}
