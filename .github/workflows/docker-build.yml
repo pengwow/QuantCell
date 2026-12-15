@@ -103,13 +103,21 @@ jobs:
           else
             echo "::error::bwrap 失败：指标沙箱在容器内不可用"
             echo "--- 容器内诊断（bwrap / uid / userns 开关）---"
-            docker exec qc-backend sh -c 'command -v bwrap; bwrap --version; id; cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo "unprivileged_userns_clone: n/a"' || true
+            docker exec qc-backend sh -c 'command -v bwrap; bwrap --version; id; cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo "unprivileged_userns_clone: n/a"; cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo "max_user_namespaces: n/a"' || true
             echo "--- 容器 LSM 归属（AppArmor 判断依据）---"
             docker inspect qc-backend --format 'AppArmorProfile={{.AppArmorProfile}} SecurityOpt={{json .HostConfig.SecurityOpt}}' || true
             docker exec qc-backend sh -c 'cat /proc/self/attr/current' || true
             docker info --format '{{json .SecurityOptions}}' || true
             sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo "apparmor_restrict_unprivileged_userns: n/a"
-            sudo dmesg 2>/dev/null | grep -i "apparmor" | tail -5 || true
+            echo "--- 逐 syscall 探针（区分 seccomp / AppArmor / 内核限额）---"
+            # clone(CLONE_NEWUSER)：seccomp 已放行；若这里仍 EPERM，则拦截者不是 seccomp
+            docker exec qc-backend python -c 'import ctypes, os; L = ctypes.CDLL("libc.so.6", use_errno=True); L.syscall.restype = ctypes.c_long; p = L.syscall(ctypes.c_long(56), ctypes.c_long(0x10000000), ctypes.c_long(0), ctypes.c_long(0), ctypes.c_long(0), ctypes.c_long(0)); e = ctypes.get_errno(); print("clone(CLONE_NEWUSER) ->", p, "errno", e, os.strerror(e) if e else "ok"); os._exit(0) if p == 0 else None' 2>&1 | tail -3 || true
+            # unshare(CLONE_NEWUSER)：默认 profile 只在 CAP_SYS_ADMIN 下放行 unshare，预期 EPERM
+            docker exec qc-backend python -c 'import os; os.unshare(os.CLONE_NEWUSER); print("unshare(CLONE_NEWUSER) -> ok")' 2>&1 | tail -2 || true
+            # 只建 user+ns ns，不加 --dev/--proc：若失败点变成 mount，说明 userns 已通过、卡在别处
+            docker exec qc-backend bwrap --unshare-user --ro-bind / / /bin/true 2>&1 | tail -3 || true
+            echo "--- 内核审计（userns_create 拒绝会出现在这里）---"
+            sudo dmesg 2>/dev/null | tail -15 || true
             exit 1
           fi
 
