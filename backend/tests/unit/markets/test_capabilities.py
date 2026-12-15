@@ -30,7 +30,7 @@ def test_ready_combo_counts():
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),
-        ("collection", 6),
+        ("collection", 8),  # crypto 4 + stock 4（沪/深/纽交所/纳斯达克）
         ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
@@ -93,6 +93,8 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("collection", "crypto", "okx", "swap")
     ensure_supported("backtest", "futures", "CFFEX", "futures")
     ensure_supported("collection", "stock", "XSHG", "equity")
+    ensure_supported("collection", "stock", "XNYS", "equity")
+    ensure_supported("collection", "stock", "XNAS", "equity")
     ensure_supported("alert", "crypto", "okx", "swap")
 
 

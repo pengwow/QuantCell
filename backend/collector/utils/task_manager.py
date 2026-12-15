@@ -65,7 +65,11 @@ def _describe_task(task_type: str, params: dict[str, Any]) -> str:
     标的超过 3 个收敛为「前 3 个 + 等 N 个标的」，避免通知渲染成超长串。
     params 缺失时退化为纯类型名，保证 content 可读（不再裸显内部标识）。
     """
-    if task_type == "download_crypto":
+    if task_type == "download_us":
+        # 美股采集固定 qfq 日线 + 全历史覆盖，通知行直接用可读标签，不暴露内部类型名
+        label = "美股日线（qfq 前复权）"
+        interval_text = "1d"
+    elif task_type == "download_crypto":
         label = _DATA_TYPE_LABELS.get(params.get("data_type", "kline"), "K线数据")
         # download_crypto 的 interval 是 list（['1m','5m']）；旧记录可能是字符串
         intervals = params.get("interval") or []
@@ -82,7 +86,8 @@ def _describe_task(task_type: str, params: dict[str, Any]) -> str:
         else:
             parts.append(f"{' '.join(symbols[:3])} 等 {len(symbols)} 个标的")
     market = params.get("market")
-    if market:
+    # 美股任务的 label 已含市场语义，不再追加裸 market 码
+    if market and task_type != "download_us":
         parts.append(_MARKET_LABELS.get(market, market))
     if interval_text:
         parts.append(interval_text)
@@ -105,7 +110,7 @@ def _collector_display(task_type: str, params: dict[str, Any]) -> dict[str, Any]
         "start": params.get("start_date") or params.get("start"),
         "end": params.get("end_date") or params.get("end"),
     }
-    if task_type == "download_crypto":
+    if task_type in ("download_crypto", "download_us"):
         return {
             "key": "notifications.collector_task.detail.kline",
             "params": {
@@ -149,6 +154,8 @@ class TaskManager:
     _instance = None
     # update_progress 内含 DB 写与 WS 广播；下载链路并发化后会出现多线程调用
     _progress_lock = threading.Lock()
+    # 取消请求集合的读写锁（与 _progress_lock 分开，避免进度写入被取消检查阻塞）
+    _cancel_lock = threading.Lock()
 
     def __new__(cls):
         """创建单例实例
@@ -160,6 +167,7 @@ class TaskManager:
             cls._instance = super().__new__(cls)
             cls._instance._tasks = {}
             cls._instance._loaded = False  # 添加加载标志
+            cls._instance._cancel_requests = set()
         return cls._instance
 
     def __init__(self):
@@ -167,6 +175,8 @@ class TaskManager:
         if not hasattr(self, "_tasks"):
             self._tasks = {}
             self._loaded = False
+        if not hasattr(self, "_cancel_requests"):
+            self._cancel_requests: set[str] = set()
 
     def init(self):
         """初始化任务管理器，从数据库加载任务
@@ -405,6 +415,7 @@ class TaskManager:
         # 更新内存中的任务状态
         self._tasks[task_id]["status"] = TaskStatus.COMPLETED
         self._tasks[task_id]["end_time"] = datetime.now()
+        self._clear_cancel(task_id)
 
         # 计算总体统计信息
         total_completed = 0
@@ -546,6 +557,7 @@ class TaskManager:
         self._tasks[task_id]["status"] = TaskStatus.FAILED
         self._tasks[task_id]["end_time"] = datetime.now()
         self._tasks[task_id]["error_message"] = error_message
+        self._clear_cancel(task_id)
 
         # 更新数据库中的任务状态
         try:
@@ -600,6 +612,29 @@ class TaskManager:
 
         logger.error(f"任务失败: {task_id}, 错误信息: {error_message}")
         return True
+
+    def request_cancel(self, task_id: str) -> bool:
+        """登记取消请求（协作式停止）：任务不存在返回 False。
+
+        只置内存标志，由任务循环在每个标的开始前检查并自行收口，
+        不直接改任务状态，避免与执行线程的进度写入互相覆盖。
+        """
+        if task_id not in self._tasks:
+            return False
+        with self._cancel_lock:
+            self._cancel_requests.add(task_id)
+        logger.info(f"收到任务取消请求: {task_id}")
+        return True
+
+    def is_cancelled(self, task_id: str) -> bool:
+        """任务是否已被请求取消（任务循环每步检查一次）。"""
+        with self._cancel_lock:
+            return task_id in self._cancel_requests
+
+    def _clear_cancel(self, task_id: str) -> None:
+        """任务终态/删除时清掉取消标记，防止集合无限增长。"""
+        with self._cancel_lock:
+            self._cancel_requests.discard(task_id)
 
     def get_task(self, task_id: str) -> dict[str, Any] | None:
         """获取任务信息
@@ -672,6 +707,7 @@ class TaskManager:
 
         # 从内存中删除
         del self._tasks[task_id]
+        self._clear_cancel(task_id)
 
         # 从数据库中删除
         try:

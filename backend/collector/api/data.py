@@ -103,6 +103,7 @@ async def check_kline_quality(
         "crypto",
         description="市场类型，可选值：stock（股票）、futures（期货）、crypto（加密货币）",
     ),
+    market: str = Query("cn_a", description="股票市场 cn_a / us；仅 market_type=stock 生效"),
     crypto_type: str = Query(
         "spot",
         description="加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）",
@@ -112,18 +113,21 @@ async def check_kline_quality(
     K线数据质量检查API
 
     - crypto：读 Parquet，四维全量检查
-    - stock：读 `cn_a_daily_klines`，连续性按交易日近似，一致性维显式 skipped
+    - stock：读 `stock/{venue}/klines/1d`（market=cn_a 工作日近似 / us 真实交易日），一致性维显式 skipped
     - futures：未接入，返回 supported=false（不编造分数）
     """
+    if market not in {"cn_a", "us"}:
+        # 非股票请求不读 market（Query 默认 cn_a 恒有值），只做取值白名单，不误伤 crypto/futures
+        raise HTTPException(status_code=400, detail=f"无效的 market: {market}")
     if market_type == "stock" and interval != "1d":
-        raise HTTPException(status_code=400, detail="A 股目前只支持日线（interval=1d）")
+        raise HTTPException(status_code=400, detail="股票目前只支持日线（interval=1d）")
     try:
         if market_type == "stock":
             from quality.stock_quality_service import check_stock_quality
 
             try:
-                result = check_stock_quality(symbol, start, end)
-            except ValueError as exc:  # 非 A 股代码 / venue 不一致
+                result = check_stock_quality(symbol, start, end, market)
+            except ValueError as exc:  # 非该市场代码 / venue 不一致
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)
         if market_type == "futures":
@@ -370,6 +374,73 @@ def _start_crypto_download(request: DownloadCryptoRequest, items: list, backgrou
     )
 
 
+def _us_directory_ids(db, *, only_missing: bool) -> list[str]:
+    """scope=market 展开：目录里 active 的美股 ID（可按「已采集」差集收窄）。"""
+    from market.us.share import US_VENUES
+
+    from ..db.models import StockInstrument
+    from ..services.stock_coverage_service import get_collected_ids
+
+    rows = (
+        db.query(StockInstrument.instrument_id)
+        .filter(StockInstrument.status == "active", StockInstrument.venue.in_(US_VENUES))
+        .all()
+    )
+    instrument_ids = [row[0] for row in rows]
+    if only_missing:
+        collected = get_collected_ids("us")
+        instrument_ids = [value for value in instrument_ids if value not in collected]
+    return sorted(instrument_ids)
+
+
+def _start_us_download(
+    request: DownloadCryptoRequest,
+    background_tasks: BackgroundTasks,
+    db,
+    instrument_ids: list[str] | None = None,
+):
+    """美股采集分派：只接受 kline/1d + 全历史覆盖，建 download_us 任务。"""
+    from collector.services.us_collection import (
+        UsAdapterNotReady,
+        create_us_collection_task,
+        run_us_daily_collection,
+        validate_us_request,
+    )
+    from market.us.share import US_VENUES
+
+    if request.scope == "market" and not instrument_ids:
+        instrument_ids = _us_directory_ids(db, only_missing=request.only_missing)
+        if not instrument_ids:
+            raise HTTPException(
+                status_code=400,
+                detail="us_collection_nothing_to_do: 目录里没有需要采集的美股标的（先同步标的目录）",
+            )
+    instrument_ids = list(instrument_ids or [])
+    # 默认 mode=inc 是 crypto 语义；美股只支持 full，调用方显式传 inc 才按契约拒绝
+    mode = request.mode if "mode" in request.model_fields_set else "full"
+    try:
+        validate_us_request(
+            data_type=request.data_type,
+            intervals=request.interval,
+            has_window=bool(request.start or request.end),
+            mode=mode,
+        )
+    except UsAdapterNotReady as exc:
+        # 时间窗/增量一律拒绝，不建「成功但复权基准混杂」的任务
+        raise HTTPException(status_code=400, detail=f"us_collection_full_only: {exc}") from exc
+
+    venues = sorted({value.rsplit(".", 1)[-1] for value in instrument_ids if value.rsplit(".", 1)[-1] in US_VENUES})
+    # 跨 XNYS/XNAS 允许（同一数据源同一适配器）；venue 只在单市场任务里落地，混市场记 None
+    venue = venues[0] if len(venues) == 1 else None
+    task_id = create_us_collection_task(symbols=instrument_ids, venue=venue)
+    background_tasks.add_task(run_us_daily_collection, task_id, instrument_ids)
+    return ApiResponse(
+        code=0,
+        message="美股日线采集任务已创建（全历史覆盖）",
+        data={"task_id": task_id, "asset_class": "stock", "market": "us", "venue": venue, "total": len(instrument_ids)},
+    )
+
+
 @router.post("/download", response_model=ApiResponse)
 def download_data(
     request: DownloadCryptoRequest,
@@ -379,11 +450,34 @@ def download_data(
     """统一采集入口：按标的目录反解 `asset_class` 后路由。
 
     - crypto：与 `/download/crypto` 完全同一条路径（任务落 `tasks.params.asset_class`）；
-    - stock：走股票适配器（日线 + 必带 start/end），任务收完整 instrument_id；
+    - stock（沪/深/北）：走 A 股适配器（日线 + 必带 start/end）；
+    - stock（XNYS/XNAS）：走美股适配器（日线 qfq + 全历史覆盖，不接受时间窗/增量）；
+    - `scope=market`：只支持美股，按目录展开（可只取未采集）；
     - futures：能力矩阵未放行，返回 422 `futures_collection_not_ready`，**不建假任务**。
     """
+    if request.scope == "market":
+        return _start_us_download(request, background_tasks, db)
+
     items = _resolve_collection_request(db, request)
     if items[0].asset_class == "stock":
+        from market.us.share import US_VENUES
+
+        venues = {item.venue for item in items}
+        us_venues = venues & US_VENUES
+        if us_venues and us_venues != venues:
+            # A 股 + 美股混选：两套口径（raw/腾讯源 vs qfq/新浪）不能塞进同一个任务
+            raise HTTPException(
+                status_code=422,
+                detail="mixed_stock_market: 一个采集任务不能同时包含 A 股与美股标的",
+            )
+        if us_venues:
+            return _start_us_download(
+                request,
+                background_tasks,
+                db,
+                instrument_ids=[item.instrument_id for item in items],
+            )
+
         from collector.services.stock_collection import (
             StockAdapterNotReady,
             create_stock_collection_task,
@@ -415,6 +509,23 @@ def download_data(
     return _start_crypto_download(request, items, background_tasks)
 
 
+@router.post("/tasks/{task_id}/cancel", response_model=ApiResponse)
+def cancel_task(task_id: str = Path(..., description="任务 ID")):
+    """请求停止运行中的采集任务（协作式取消，已采数据保留）
+
+    只置取消标志，任务循环在下一个标的前检查并自行收口为 failed（备注含「用户取消」）。
+    """
+    from ..utils.task_manager import TaskStatus, task_manager
+
+    task = task_manager.get_task(task_id)
+    if not task:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    if task.get("status") != TaskStatus.RUNNING:
+        return ApiResponse(code=1, message="任务不在运行中", data={"task_id": task_id})
+    task_manager.request_cancel(task_id)
+    return ApiResponse(code=0, message="已请求停止，当前标的完成后停止", data={"task_id": task_id})
+
+
 @router.post("/download/crypto", response_model=ApiResponse)
 def download_crypto(
     request: DownloadCryptoRequest,
@@ -438,6 +549,36 @@ def download_crypto(
         logger.error(f"创建加密货币数据下载任务失败: {e}")
         logger.exception(e)
         raise HTTPException(status_code=500, detail=str(e)) from e
+
+
+@router.get("/stock/coverage", response_model=ApiResponse)
+def get_stock_coverage(
+    market: str = Query("us", description="股票市场 cn_a / us"),
+    instrument_ids: str = Query(..., description="逗号分隔的完整标的 ID（一次最多 200 个）"),
+):
+    """按页批量查询日线覆盖率（目录 join parquet footer，缺失返回 has_data=false）"""
+    from ..services.stock_coverage_service import get_coverage
+
+    try:
+        items = get_coverage(market, [value for value in instrument_ids.split(",") if value])
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ApiResponse(code=0, message="获取覆盖率成功", data={"market": market, "items": items})
+
+
+@router.get("/stock/coverage/summary", response_model=ApiResponse)
+def get_stock_coverage_summary(
+    market: str = Query("us", description="股票市场 cn_a / us"),
+    db: Session = Depends(get_db),
+):
+    """全市场覆盖率汇总：目录 active 数 / 已采集数 / 行数 / 日期区间（60s 缓存）"""
+    from ..services.stock_coverage_service import get_summary
+
+    try:
+        summary = get_summary(db, market)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ApiResponse(code=0, message="获取覆盖率汇总成功", data=summary)
 
 
 @router.get("/task/{task_id}", response_model=ApiResponse)

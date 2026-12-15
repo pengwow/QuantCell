@@ -13,6 +13,8 @@ router = APIRouter(prefix="/data/instruments", tags=["data-instruments"])
 
 _ASSET_CLASSES = {"crypto", "stock", "futures"}
 _STATUSES = {"active", "suspended", "delisted"}
+#: 股票市场取值（与 /data/instruments 的 market 参数一致）
+_STOCK_MARKETS = {"cn_a", "us"}
 
 
 @router.get("", response_model=ApiResponse)
@@ -26,6 +28,7 @@ def list_instrument_catalog(
     product: str | None = Query(None, description="期货品种（underlying）；仅 asset_class=futures"),
     quote: str | None = Query(None, description="加密计价币；仅 asset_class=crypto"),
     instrument_ids: str | None = Query(None, description="逗号分隔的 instrument_id 白名单（自选组过滤）"),
+    market: str | None = Query(None, description="股票市场 cn_a / us；仅 asset_class=stock"),
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
@@ -40,6 +43,10 @@ def list_instrument_catalog(
         raise HTTPException(status_code=400, detail="product 过滤必须带 asset_class=futures")
     if quote and asset_class != "crypto":
         raise HTTPException(status_code=400, detail="quote 过滤必须带 asset_class=crypto")
+    if market and asset_class != "stock":
+        raise HTTPException(status_code=400, detail="market 过滤必须带 asset_class=stock")
+    if market and market not in _STOCK_MARKETS:
+        raise HTTPException(status_code=400, detail=f"无效的 market: {market}")
 
     items, total = list_instruments(
         db,
@@ -54,6 +61,7 @@ def list_instrument_catalog(
         instrument_ids=[value for value in instrument_ids.split(",") if value] if instrument_ids else None,
         limit=limit,
         offset=offset,
+        market=market,
     )
     return ApiResponse(code=0, message="获取标的目录成功", data={"items": items, "total": total})
 

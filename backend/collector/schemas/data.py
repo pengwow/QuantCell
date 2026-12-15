@@ -127,13 +127,19 @@ class DownloadCryptoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     instrument_ids: list[str] = Field(
-        ...,
-        min_length=1,
-        description="标的 ID 列表，如 BTCUSDT.BINANCE / BTCUSDT-PERP.OKX / 600519.XSHG",
+        default_factory=list,
+        description=(
+            "标的 ID 列表，如 BTCUSDT.BINANCE / BTCUSDT-PERP.OKX / 600519.XSHG；"
+            "scope=symbols 时必填，scope=market 时忽略（由后端按目录展开）"
+        ),
     )
     interval: list[str] = Field(default_factory=list, description="时间间隔列表（仅 K 线类必填）")
     start: str | None = Field(None, description="开始时间")
     end: str | None = Field(None, description="结束时间")
+    # scope=market 只放行美股：按目录展开全市场（可选只取未采集），A 股仍走 scope=symbols
+    scope: Literal["symbols", "market"] = Field(default="symbols", description="采集范围：选中标的 / 全市场")
+    market: Literal["cn_a", "us"] | None = Field(None, description="股票市场；scope=market 时必须是 us")
+    only_missing: bool = Field(False, description="scope=market 时是否只采未采集标的（按 parquet 文件差集）")
     max_workers: int = Field(
         default=4,
         ge=1,
@@ -155,9 +161,17 @@ class DownloadCryptoRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_data_request(self):
-        if not self.instrument_ids:
+        if self.scope == "symbols" and not self.instrument_ids:
             # 空标的会创建一个没有任何下载内容的空任务，必须在入口拒绝
             raise ValueError("instrument_ids 不能为空，至少指定一个标的")
+        if self.scope == "market":
+            # 全市场展开当前只支持美股（A 股全市场仍走 symbols 白名单）
+            if self.market != "us":
+                raise ValueError("scope=market 当前只支持 market=us")
+            if self.instrument_ids:
+                raise ValueError("scope=market 时不要传 instrument_ids（由后端按目录展开）")
+        if self.only_missing and self.scope != "market":
+            raise ValueError("only_missing 只对 scope=market 生效")
         if self.data_type not in VALID_DATA_TYPES:
             msg = f"无效的 data_type: {self.data_type}，可选值：{', '.join(sorted(VALID_DATA_TYPES))}"
             raise ValueError(msg)

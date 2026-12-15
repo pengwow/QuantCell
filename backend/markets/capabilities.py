@@ -49,7 +49,7 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
     },
     "collection": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
-        *(("stock", venue, "equity") for venue in ("XSHG", "XSHE")),
+        *(("stock", venue, "equity") for venue in ("XSHG", "XSHE", "XNYS", "XNAS")),
     },
     "alert": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),

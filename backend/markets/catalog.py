@@ -137,6 +137,9 @@ ASSET_CLASSES: tuple[AssetClassSpec, ...] = (
     ),
 )
 
+#: venue 计价币种覆盖：stock 的 instrument_class 默认 CNY，美股两所是 USD
+VENUE_CURRENCY: dict[str, str] = {"XNYS": "USD", "XNAS": "USD"}
+
 _ASSET_BY_KEY: dict[str, AssetClassSpec] = {spec.key: spec for spec in ASSET_CLASSES}
 
 ALL_VENUES: dict[str, AssetClass] = {venue.key: spec.key for spec in ASSET_CLASSES for venue in spec.venues}
@@ -178,12 +181,23 @@ def infer_asset_class(venue: str) -> AssetClass:
 
 
 def get_asset_catalog() -> list[dict[str, Any]]:
-    """全局市场事实；不含 feature 状态。"""
+    """全局市场事实；不含 feature 状态。
+
+    venue 项带 `currency`：资产级单值时取 instrument_class 的币种，
+    美股两所等例外由 VENUE_CURRENCY 覆盖（前端展示用，不影响能力矩阵）。
+    """
     return [
         {
             "key": spec.key,
             "label": spec.label,
-            "venues": [{"key": venue.key, "label": venue.label} for venue in spec.venues],
+            "venues": [
+                {
+                    "key": venue.key,
+                    "label": venue.label,
+                    "currency": VENUE_CURRENCY.get(venue.key, spec.instrument_classes[0].currency),
+                }
+                for venue in spec.venues
+            ],
             "instrument_classes": [
                 {
                     "key": item.key,
