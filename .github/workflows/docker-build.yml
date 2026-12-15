@@ -1,10 +1,12 @@
 name: Docker Build Smoke
 
 # 只构建、不推送：验证 docker/Dockerfile 的 backend / web 两个 target 能构建，
-# 并做一次最小启动冒烟（后端 readiness + 前端首页）。
-# 手动触发：Actions -> Docker Build Smoke -> Run workflow。
+# 并做一次最小启动冒烟（后端 readiness + 前端首页 + 指标沙箱 bwrap）。
+# 触发：push 到 main，或 Actions -> Docker Build Smoke -> Run workflow。
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -88,6 +90,19 @@ jobs:
           curl -fsS --max-time 10 http://127.0.0.1:8080/ | grep -q 'id="root"'
           # SPA fallback：未知路由要回 index.html 而不是 404
           curl -fsS --max-time 10 http://127.0.0.1:8080/no-such-route | grep -q 'id="root"'
+
+      - name: Smoke test bwrap
+        run: |
+          # 指标沙箱在 Linux 上 fail-closed，依赖 bwrap --unshare-all（要建 user namespace）。
+          # 镜像里有 bubblewrap 不等于能用：容器默认 seccomp 可能拦 CLONE_NEWUSER。
+          if docker exec qc-backend bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true; then
+            echo "bwrap ok: 指标沙箱在容器内可用"
+          else
+            echo "::error::bwrap 失败：指标沙箱在容器内不可用（unprivileged user namespace 被禁 / seccomp 拦截 CLONE_NEWUSER）"
+            echo "--- 容器内诊断 ---"
+            docker exec qc-backend sh -c 'command -v bwrap; bwrap --version; id; cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo "unprivileged_userns_clone: n/a"' || true
+            exit 1
+          fi
 
       - name: Dump logs on failure
         if: failure()
