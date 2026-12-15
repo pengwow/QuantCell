@@ -74,8 +74,10 @@ RUN if ls /wheels/*.whl >/dev/null 2>&1; then \
 FROM ${PYTHON_IMAGE} AS backend
 
 # tini 收僵尸+转发信号；libgomp1 是 numpy/scipy/torch 的 OpenMP 运行库
+# bubblewrap：指标沙箱在 Linux 上 fail-closed（缺 bwrap 时指标分析/预览直接 400），
+# 与 desktop 的 deb 依赖（tauri.conf.json 的 "bubblewrap"）同一份口径
 RUN apt-get update \
- && apt-get install -y --no-install-recommends tini libgomp1 ca-certificates \
+ && apt-get install -y --no-install-recommends tini libgomp1 ca-certificates bubblewrap \
  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd --uid 10001 --user-group --create-home --home-dir /app --shell /usr/sbin/nologin app \
