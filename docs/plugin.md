@@ -7,7 +7,7 @@ QuantCell 插件系统允许开发者在现有框架中扩展新的菜单、页�
 - **插件生命周期管理**：安装、启用、禁用、卸载
 - **热加载与重启加载**：支持运行时动态加载和需要重启的加载方式
 - **多种安装方式**：ZIP 上传、Git 克隆、手动放置
-- **权限与安全**：插件权限声明与沙箱隔离
+- **权限与安全**：插件权限声明（仅声明与安装期校验，运行期不强制）与安装即执行第三方代码的风险说明
 - **事件通信**：通过 EventBus 实现插件间及插件与系统的事件通信
 - **持久化存储**：插件元数据通过数据库持久化管理
 - **前端管理 UI**：提供可视化的插件管理界面
@@ -86,7 +86,7 @@ backend/plugins/
 ├── plugin_loader.py          # 插件加载器（HotPluginLoader / RestartPluginLoader）
 ├── plugin_installer.py       # 插件安装器（ZIP / Git）
 ├── plugin_store.py           # 插件持久化存储 PluginStore
-├── plugin_security.py        # 权限校验与沙箱 PluginSecurity
+├── plugin_security.py        # 权限枚举/校验、路由冲突检测、异常兜底（非隔离）
 ├── event_bus.py              # 事件总线 EventBus
 ├── api.py                    # 插件 API（服务注册、事件通信）
 ├── routes.py                 # 插件 REST API 路由
@@ -703,13 +703,15 @@ def handle_order(self, data):
 | `delete_plugin(name)` | 删除插件记录 | `str` | `bool` |
 | `update_plugin(name, **kwargs)` | 更新插件字段 | `str, **kwargs` | `bool` |
 
-### 9.3 PluginSecurity 权限与沙箱
+### 9.3 PluginSecurity 权限声明与异常兜底
 
 **文件路径**：`backend/plugins/plugin_security.py`
 
 #### 权限声明
 
 插件在 `manifest.json` 中声明所需权限，安装时系统会校验权限合法性。
+
+> 权限是**声明式元数据**，不是运行期能力开关：`validate_permissions` 只在安装路径（`PluginInstaller` / `PluginManager.install_plugin`）被调用，校验枚举值是否合法；插件代码在运行期仍可直接访问数据库、文件系统、环境变量与网络，没有任何拦截或降权。
 
 **支持的权限枚举**：
 
@@ -735,19 +737,21 @@ def handle_order(self, data):
 - `/api/system-ports`
 - `/ws`
 
-#### 沙箱执行
+#### 异常兜底执行
 
-`PluginSandbox` 提供安全的插件代码执行环境，捕获异常避免影响主系统：
+`PluginSandbox` 只是 `try/except` 包装：捕获异常并记日志，**不构成安全边界**（不换进程、不限制权限、不拦网络）。插件与后端同进程同权限，这是当前架构，不是 bug。
+
+真正的隔离层在因子侧：`backend/factor/sandbox.py` 对 LLM 生成的因子代码做 AST 白名单 + 独立子进程 + 资源限额，与插件系统无关。
 
 ```python
 from plugins.plugin_security import PluginSandbox
 
 sandbox = PluginSandbox("my-plugin", logger)
 
-# 安全执行（返回结果或 None）
+# 异常兜底执行（返回结果或 None）
 result = sandbox.execute(some_function, arg1, arg2)
 
-# 带状态的安全执行（返回 (bool, result_or_error_msg)）
+# 带状态返回的异常兜底执行（返回 (bool, result_or_error_msg)）
 success, result = sandbox.execute_safe(some_function, arg1, arg2)
 ```
 
@@ -980,7 +984,7 @@ uvicorn main:app --host 0.0.0.0 --port 8000
 
 **解决方案**：
 - 为插件路由使用唯一的前缀，如 `/plugins/<plugin-name>/`
-- 避免使用系统保留的路由前缀（见 [9.3 节](#93-pluginsecurity-权限与沙箱)）
+- 避免使用系统保留的路由前缀（见 [9.3 节](#93-pluginsecurity-权限声明与异常兜底)）
 - 在添加路由前检查是否已存在
 
 ### 12.8 插件间通信
@@ -1059,9 +1063,10 @@ bun run build
 
 ### 14.4 权限管理
 
-- 仅声明插件实际需要的权限
-- 避免声明不必要的高权限（如 `filesystem:write`）
-- 使用 `PluginSandbox` 包裹可能抛出异常的代码
+- `permissions` 是声明式元数据：安装时只校验枚举合法性，运行期不拦截、不降权；最小权限靠代码自律，不是机制保障
+- 仅声明插件实际需要的权限（便于审计与安装者判断风险）
+- 使用 `PluginSandbox` 包裹可能抛出异常的代码（它只兜异常，不隔离权限）
+- 安装来源不明的第三方插件 = 以服务进程身份执行其任意代码，安装前必须审阅源码
 
 ### 14.5 事件通信
 

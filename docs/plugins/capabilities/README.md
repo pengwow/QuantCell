@@ -12,7 +12,7 @@
 - **插件管理器**：`PluginManager` 负责扫描、加载和管理插件，支持热加载（HotPluginLoader）和重启加载（RestartPluginLoader）
 - **事件总线**：`EventBus` 提供线程安全的发布/订阅事件系统，支持 `subscribe`/`unsubscribe`/`publish`/`publish_async`，使用 `threading.Lock` 确保线程安全
 - **插件存储**：`PluginStore` 基于 SQLAlchemy ORM 的持久化存储，支持 `save_plugin`/`get_plugin`/`get_all_plugins`/`update_status`/`delete_plugin`
-- **安全机制**：`PluginSecurity` 提供权限枚举（`PluginPermission`）、权限校验（`validate_permissions`）、路由冲突检测（`check_system_route_conflict`）和沙箱执行（`PluginSandbox`）
+- **安全机制**：`PluginSecurity` 提供权限枚举（`PluginPermission`）、权限校验（`validate_permissions`）、路由冲突检测（`check_system_route_conflict`）和异常兜底执行（`PluginSandbox`，非安全隔离）
 - **安装器**：`PluginInstaller` 支持从 ZIP 文件（`install_from_zip`）、字节数据（`install_from_zip_bytes`）和 Git 仓库（`install_from_git`）安装插件
 - **插件 API**：`PluginAPI` 提供插件间通信和服务访问
 
@@ -72,7 +72,7 @@
 
 - **权限控制**：插件必须声明所需权限（`PluginPermission` 枚举，包括 `database:read/write`、`api:internal`、`filesystem:read/write`、`network:outbound`），系统会通过 `validate_permissions` 进行权限校验
 - **路由冲突检测**：插件路由前缀不得与系统核心路由（`/api/config`、`/api/system`、`/api/auth` 等）冲突，系统通过 `check_system_route_conflict` 进行检测
-- **沙箱执行**：插件代码在 `PluginSandbox` 中执行，异常不会影响系统稳定性
+- **异常兜底**：`PluginSandbox` 只捕获异常并记日志，不构成安全边界——插件与后端同进程同权限，权限声明运行期不强制
 - **输入验证**：所有用户输入必须经过验证
 - **错误处理**：不应向用户暴露敏感错误信息
 - **依赖管理**：应明确声明插件依赖

@@ -11,7 +11,7 @@
 | `PluginAPI` | 插件API | 提供插件间通信和服务访问 |
 | `EventBus` | 事件总线 | 提供线程安全的发布/订阅事件系统，支持 `subscribe`/`unsubscribe`/`publish`/`publish_async`，使用 `threading.Lock` 确保线程安全 |
 | `PluginStore` | 插件存储 | 基于 SQLAlchemy ORM 的持久化存储，支持 `save_plugin`/`get_plugin`/`get_all_plugins`/`update_status`/`delete_plugin` |
-| `PluginSecurity` | 安全机制 | 提供权限枚举（`PluginPermission`）、权限校验（`validate_permissions`）、路由冲突检测（`check_system_route_conflict`）和沙箱执行（`PluginSandbox`） |
+| `PluginSecurity` | 安全机制 | 提供权限枚举（`PluginPermission`）、权限校验（`validate_permissions`）、路由冲突检测（`check_system_route_conflict`）和异常兜底执行（`PluginSandbox`，非安全隔离） |
 | `PluginInstaller` | 安装器 | 支持从 ZIP 文件（`install_from_zip`）、字节数据（`install_from_zip_bytes`）和 Git 仓库（`install_from_git`）安装插件 |
 
 ### 1.2 插件目录结构
@@ -366,7 +366,7 @@ store.delete_plugin("example_plugin")
 
 ## 10. 插件安全（PluginSecurity）规范
 
-`PluginSecurity` 提供权限枚举、权限校验、路由冲突检测和沙箱执行。
+`PluginSecurity` 提供权限枚举、权限校验、路由冲突检测和异常兜底执行。**它不提供运行期隔离**：权限声明只在安装时校验枚举合法性，插件与后端同进程同权限。
 
 ### 10.1 权限枚举（PluginPermission）
 
@@ -389,26 +389,24 @@ class PluginPermission(Enum):
 |------|------|------|--------|
 | `validate_permissions` | 校验插件权限 | `permissions: List[str]` | `bool` |
 | `check_system_route_conflict` | 检测路由冲突 | `route_prefix: str` | `bool` |
-| `PluginSandbox` | 沙箱执行环境 | - | - |
+| `PluginSandbox` | 异常兜底执行包装（只捕获异常，不隔离权限） | `plugin_name: str, logger` | 实例 |
 
 ### 10.3 使用示例
 
 ```python
-from plugins.plugin_security import PluginSecurity, PluginPermission
+from plugins.plugin_security import PluginSandbox, PluginPermission, check_system_route_conflict, validate_permissions
 
-security = PluginSecurity()
-
-# 校验插件权限
+# 校验插件权限（仅校验枚举合法性，运行期不强制）
 permissions = [PluginPermission.DATABASE_READ.value, PluginPermission.DATABASE_WRITE.value]
-is_valid = security.validate_permissions(permissions)
+is_valid, msg = validate_permissions(permissions)
 
 # 检测路由冲突
 route_prefix = "/api/plugins/example"
-has_conflict = security.check_system_route_conflict(route_prefix)
+has_conflict, msg = check_system_route_conflict(route_prefix)
 
-# 沙箱执行
-with PluginSandbox() as sandbox:
-    result = sandbox.execute(plugin_function, *args, **kwargs)
+# 异常兜底执行（非安全隔离：插件与主进程同权限）
+sandbox = PluginSandbox("my-plugin", logger)
+result = sandbox.execute(plugin_function, *args, **kwargs)
 ```
 
 ## 11. 插件安装器（PluginInstaller）规范
@@ -550,7 +548,7 @@ except Exception as e:
 
 - 插件必须声明所需权限（`permissions`）
 - 路由前缀不得与系统核心路由冲突
-- 插件代码在沙箱中执行，异常不会影响系统稳定性
+- 插件不在沙箱中执行：它与后端同进程同权限，权限声明不强制；`PluginSandbox` 只兜异常。安装第三方插件前必须审阅其代码
 
 ## 12. 插件部署和集成流程
 

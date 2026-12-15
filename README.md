@@ -57,7 +57,7 @@ Desktop builds are available for macOS / Windows / Linux. The desktop app is a T
 
 - **Plugin installation & management**: install, pack, and manage plugins via the `quantcell plugin` command
 - **Event bus**: plugins communicate through a unified event bus
-- **Security sandbox**: plugins run in a restricted sandbox to protect the main process
+- **In-process plugin runtime**: plugins are imported into the backend process with full privileges — installing a third-party plugin executes its code as the service account. There is no sandbox: the `permissions` list in `manifest.json` is checked for spelling at install time and never enforced at runtime.
 
 ### 🛡️ Risk & Compliance
 
@@ -248,7 +248,7 @@ $ quantcell --help
 | List accounts | `quantcell account list` |
 | Migrate database | `quantcell migrate -y` |
 | Run unit tests | `quantcell tests main --unit` |
-| Install a plugin | `quantcell plugin install x.zip` |
+| Install a plugin | `quantcell plugin install --zip x.zip` |
 
 ## 8. Core Usage
 

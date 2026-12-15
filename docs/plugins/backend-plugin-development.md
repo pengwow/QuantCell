@@ -737,7 +737,7 @@ PluginStore 底层使用 `Plugin` ORM 模型，主要字段包括：
 | `installed_at` | DateTime | 安装时间 |
 | `updated_at` | DateTime | 更新时间 |
 
-### 11.3 PluginSecurity 权限声明与沙箱
+### 11.3 PluginSecurity 权限声明与异常兜底
 
 PluginSecurity 模块提供插件权限管理和安全执行环境，包括权限校验、路由冲突检测和异常兜底执行。
 
@@ -761,6 +761,8 @@ from plugins.plugin_security import PluginPermission, validate_permissions, chec
 #### 权限校验
 
 `validate_permissions()` 校验权限声明是否合法，返回 `(是否合法, 错误信息)` 元组。
+
+> 注意：权限只在安装时校验枚举合法性，**运行期不强制**。插件代码仍可自由访问数据库、文件、网络与环境变量；`permissions` 是给安装者看的元数据，不是能力开关。
 
 ```python
 from plugins.plugin_security import validate_permissions
@@ -796,9 +798,9 @@ assert ok is False
 assert "与系统核心路由冲突" in msg
 ```
 
-#### PluginSandbox 沙箱执行
+#### PluginSandbox 异常兜底
 
-PluginSandbox 提供异常兜底执行环境，防止插件代码异常影响系统稳定性。
+PluginSandbox 提供异常兜底执行环境，防止插件代码异常影响系统稳定性。它**不是安全沙箱**：不换进程、不限权限、不拦网络，只是 `try/except` + 日志。
 
 ```python
 from plugins.plugin_security import PluginSandbox
@@ -851,7 +853,7 @@ class SecurePlugin(PluginBase):
         super().register(plugin_manager)
     
     def safe_fetch_data(self):
-        """使用沙箱安全执行外部请求"""
+        """用异常兜底包装外部请求（网络访问本身不受任何限制）"""
         success, result = self.sandbox.execute_safe(self._fetch_from_api)
         if success:
             return result

@@ -26,7 +26,7 @@ QuantCell 项目采用了模块化的插件系统，允许开发者通过创建�
 | 插件加载器 | 动态导入插件模块，支持热加载和重启加载 | `/backend/plugins/plugin_loader.py` |
 | 事件总线 | 全局事件发布/订阅机制 | `/backend/plugins/event_bus.py` |
 | 插件存储 | 插件持久化存储，基于 SQLAlchemy ORM | `/backend/plugins/plugin_store.py` |
-| 插件安全 | 权限校验、路由冲突检测、沙箱执行 | `/backend/plugins/plugin_security.py` |
+| 插件安全 | 权限校验、路由冲突检测、异常兜底（非隔离） | `/backend/plugins/plugin_security.py` |
 | 插件安装器 | 支持从 ZIP 包或 Git 仓库安装插件 | `/backend/plugins/plugin_installer.py` |
 | 插件路由 | 注册插件的API路由 | 插件内部定义 |
 
@@ -129,7 +129,7 @@ PluginSecurity 提供插件权限管理和安全校验功能。
 **核心功能：**
 - `validate_permissions(permissions)` - 校验权限列表是否合法
 - `check_system_route_conflict(router_prefix)` - 检测路由前缀是否与系统路由冲突
-- `PluginSandbox` - 插件沙箱执行环境，隔离插件执行异常
+- `PluginSandbox` - 异常兜底执行包装（只捕获异常，不隔离权限/网络/文件）
 
 **系统保护路由前缀：**
 - `/api/config` - 系统配置
@@ -162,7 +162,7 @@ ok, msg = check_system_route_conflict("/api/my-plugin")
 ok, msg = check_system_route_conflict("/plugins/my-plugin")
 # ok=True, msg=""
 
-# 沙箱执行
+# 异常兜底执行（非安全隔离）
 sandbox = PluginSandbox("my-plugin", logger)
 result = sandbox.execute(risky_function, arg1, arg2)
 # 异常时返回 None，不影响系统
@@ -502,10 +502,11 @@ stopListening();
 
 ### 3.4 插件安全性
 
-- **权限控制**：插件需要在 `manifest.json` 中声明所需权限，系统在安装时校验
+- **权限声明**：插件需要在 `manifest.json` 中声明所需权限，系统在安装时校验枚举合法性；运行期不拦截、不降权
 - **路由隔离**：插件路由前缀不能与系统核心路由冲突
-- **沙箱执行**：使用 `PluginSandbox` 隔离插件执行异常，防止插件崩溃影响系统
+- **异常兜底**：`PluginSandbox` 只捕获异常并记日志，防止插件抛错中断主流程；它不换进程、不限制权限
 - **输入验证**：插件需要对所有输入进行验证
+- **安全边界（必读）**：插件经 `importlib` 加载进 FastAPI 主进程，与后端同权限，可直接读写数据库/文件、访问网络与环境变量。安装第三方插件等同于以服务进程身份执行其任意代码，没有沙箱兜底
 
 ### 3.5 插件管理 UI
 
