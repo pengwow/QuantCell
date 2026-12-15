@@ -101,9 +101,15 @@ jobs:
           if docker exec qc-backend bwrap --unshare-all --ro-bind / / --dev /dev --proc /proc /bin/true; then
             echo "bwrap ok: 指标沙箱在容器内可用"
           else
-            echo "::error::bwrap 失败：指标沙箱在容器内不可用（unprivileged user namespace 被禁 / seccomp 拦截 CLONE_NEWUSER）"
-            echo "--- 容器内诊断 ---"
+            echo "::error::bwrap 失败：指标沙箱在容器内不可用"
+            echo "--- 容器内诊断（bwrap / uid / userns 开关）---"
             docker exec qc-backend sh -c 'command -v bwrap; bwrap --version; id; cat /proc/sys/kernel/unprivileged_userns_clone 2>/dev/null || echo "unprivileged_userns_clone: n/a"' || true
+            echo "--- 容器 LSM 归属（AppArmor 判断依据）---"
+            docker inspect qc-backend --format 'AppArmorProfile={{.AppArmorProfile}} SecurityOpt={{json .HostConfig.SecurityOpt}}' || true
+            docker exec qc-backend sh -c 'cat /proc/self/attr/current' || true
+            docker info --format '{{json .SecurityOptions}}' || true
+            sysctl kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo "apparmor_restrict_unprivileged_userns: n/a"
+            sudo dmesg 2>/dev/null | grep -i "apparmor" | tail -5 || true
             exit 1
           fi
 
