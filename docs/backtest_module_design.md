@@ -60,7 +60,7 @@
 | 前端 | klinecharts | 10.0.0-beta1 | K线图表渲染 |
 | 前端 | echarts | 5+ | 绩效分析图表 |
 | 后端 | FastAPI | 0.100+ | API框架 |
-| 后端 | Python | 3.10+ | 后端开发 |
+| 后端 | Python | 3.15+ | 后端开发 |
 | 后端 | backtesting.py | 0.3.3+ | 回测引擎 |
 | 后端 | SQLAlchemy | 2.0+ | ORM框架 |
 | 数据库 | SQLite | 3+ | 数据存储 |

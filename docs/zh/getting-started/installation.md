@@ -9,7 +9,7 @@ description: QuantCell 安装指南 — 环境要求、一键安装与手动安�
 
 | 组件 | 版本 | 说明 |
 |------|------|------|
-| Python | 3.14 | 后端运行时 |
+| Python | 3.15 | 后端运行时 |
 | uv | latest | Python 包管理器（替代 pip） |
 | bun | latest | 前端包管理器（替代 npm） |
 | Rust 工具链 | stable | 仅桌面端开发需要（Tauri 2） |

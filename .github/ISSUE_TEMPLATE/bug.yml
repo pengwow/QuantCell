@@ -1,0 +1,62 @@
+name: Bug report
+description: 运行/使用中的错误，或文档与实际不符
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        项目仍处于开发阶段（尚未发布正式版本），请把现场描述到可复现的程度。
+        没有具体步骤和报错的问题无法定位，会被标记为 `needs-info` 等待补充。
+  - type: dropdown
+    id: stage
+    attributes:
+      label: 卡在哪一步
+      multiple: false
+      options:
+        - 获取源码 / 安装依赖（uv sync、bun install）
+        - 初始化数据库（init_db.py / quantcell migrate）
+        - 启动后端（uvicorn main:app）
+        - 启动前端（bun run dev）
+        - 准备数据（quantcell data download 等）
+        - 页面操作（请在下栏写明页面路由）
+        - CLI 命令（请写明子命令）
+        - 文档与实际不符
+    validations:
+      required: true
+  - type: input
+    id: location
+    attributes:
+      label: 具体位置
+      description: 页面路由、CLI 子命令，或文档文件路径 + 行号
+      placeholder: 例：/factor/analysis，或 quantcell data download，或 README.md:146
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望 vs 实际
+      description: 你期望发生什么，实际发生了什么
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: 报错输出
+      description: |
+        终端 traceback 关键段（建议前 20 行）、浏览器控制台截图，或接口返回体。
+        请自行脱敏：不要贴 API key、token、账户 id。
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: 复现步骤（可选）
+      description: 从零开始的最小命令序列或点击路径
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 自查
+      options:
+        - label: 已按 README / docs 的当前说明从零跑过一遍

@@ -73,13 +73,13 @@ action = Action(
 | `backend/config/` | 配置管理（pydantic-settings） |
 | `backend/tools/` | 工具函数 |
 | `backend/strategies/` | 用户自定义策略（每策略独立目录） |
-| `backend/plugins/` | 插件基座（事件总线 + 沙箱） |
+| `backend/plugins/` | 插件基座（事件总线 + 异常兜底；插件与主进程同权限） |
 
 ## 后端技术栈
 
 | 类别 | 技术 |
 |------|------|
-| 语言 | Python 3.14 |
+| 语言 | Python 3.15 |
 | Web 框架 | FastAPI 0.136（uvicorn） |
 | 交易引擎 | Rust 核心（PyO3，path 依赖） |
 | 数据库 | DuckDB 1.4 + Parquet + SQLAlchemy 2 + Alembic |
@@ -109,4 +109,3 @@ sidecar 进程随桌面端启动。支持 `local`（本地后端，免登录）�
 ## 数据流
 
 ![实时数据流图（鼠标悬停查看各模块职责）](assets/arch-dataflow.svg)
-

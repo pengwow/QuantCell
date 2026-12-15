@@ -7,10 +7,12 @@
 ## 安装
 
 ```bash
-cd backend && uv pip install -e .
+cd backend && uv sync
 ```
 
-`uv pip install -e .` 会把 `quantcell` 命令注册到当前 venv。
+`uv sync` 按 `uv.lock` 安装依赖并以 editable 方式装入本项目，把 `quantcell`
+命令注册到 `backend/.venv/bin`。Python 版本由 `backend/.python-version`（3.15）
+与 `requires-python = ">=3.15,<3.16"` 共同约束。
 
 ## 查看顶层帮助
 

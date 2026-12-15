@@ -86,7 +86,7 @@ quantcell worker list-workers             # 查看 Worker
 quantcell account add|list|remove         # 凭证管理（加密存储）
 quantcell migrate -y                      # 数据库迁移
 quantcell tests main --unit               # 跑单元测试
-quantcell plugin install x.zip            # 安装插件
+quantcell plugin install --zip x.zip      # 安装插件
 ```
 
 ## 测试运行脚本

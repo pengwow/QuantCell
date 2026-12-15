@@ -9,7 +9,7 @@ description: QuantCell installation guide — prerequisites, one-click and manua
 
 | Component | Version | Notes |
 |-----------|---------|-------|
-| Python | 3.14 | backend runtime |
+| Python | 3.15 | backend runtime |
 | uv | latest | Python package manager (replaces pip) |
 | bun | latest | frontend package manager (replaces npm) |
 | Rust toolchain | stable | only for desktop development (Tauri 2) |

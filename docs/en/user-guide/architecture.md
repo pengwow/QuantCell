@@ -72,13 +72,13 @@ action = Action(
 | `backend/config/` | Configuration management (pydantic-settings) |
 | `backend/tools/` | Utility functions |
 | `backend/strategies/` | User-defined strategies (one directory per strategy) |
-| `backend/plugins/` | Plugin foundation (event bus + sandbox) |
+| `backend/plugins/` | Plugin foundation (event bus + exception guard; plugins share the backend process privileges) |
 
 ## Backend tech stack
 
 | Category | Technology |
 |------|------|
-| Language | Python 3.14 |
+| Language | Python 3.15 |
 | Web framework | FastAPI 0.136 (uvicorn) |
 | Trading engine | Rust core (PyO3, path dependency) |
 | Database | DuckDB 1.4 + Parquet + SQLAlchemy 2 + Alembic |

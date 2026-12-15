@@ -9,7 +9,7 @@ description: 安装、运行、回测与实盘的常见问题与解决方法
 
 ### `uv sync` 失败或依赖冲突
 
-- 确认 Python 3.14（项目目标版本）：`python3 --version`
+- 确认 Python 3.15（项目目标版本，见 `backend/.python-version`）：`python3 --version`
 - 删缓存重装：`uv cache clean && uv sync`
 - 交易内核是 maturin 完整 path 依赖，首次 sync 需要 Rust 编译环境可耗时较长，
   属正常现象

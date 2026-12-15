@@ -143,7 +143,7 @@ Desktop builds are available for macOS / Windows / Linux. The desktop app is a T
 
 | Component | Version |
 |-----------|---------|
-| Python | 3.14 |
+| Python | 3.15 |
 | uv | latest |
 | bun | latest |
 

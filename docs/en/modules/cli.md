@@ -87,7 +87,7 @@ quantcell worker list-workers             # list workers
 quantcell account add|list|remove         # credential management (encrypted)
 quantcell migrate -y                      # database migration
 quantcell tests main --unit               # run unit tests
-quantcell plugin install x.zip            # install a plugin
+quantcell plugin install --zip x.zip      # install a plugin
 ```
 
 ## Test runner

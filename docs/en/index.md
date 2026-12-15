@@ -60,7 +60,7 @@ code and validates it with backtests.
 
 - **Plugin installation & management**: install, pack, and manage plugins via the `quantcell plugin` command
 - **Event bus**: plugins communicate through a unified event bus
-- **Security sandbox**: plugins run in a restricted sandbox to protect the main process
+- **In-process plugin runtime**: plugins are imported into the backend process with full privileges; the `permissions` list is checked at install time and never enforced (no sandbox — review third-party plugin source before installing)
 
 ### 🎨 Modern Frontend
 

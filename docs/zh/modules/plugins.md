@@ -1,6 +1,6 @@
 ---
 title: 插件系统
-description: 插件生命周期、事件总线、CLI 管理与安全沙箱
+description: 插件生命周期、事件总线、CLI 管理与安全边界
 ---
 
 # 插件系统
@@ -8,7 +8,7 @@ description: 插件生命周期、事件总线、CLI 管理与安全沙箱
 ## 概念
 
 QuantCell 插件是遵循 `PluginBase` 协议的 Python 包，可订阅系统事件、扩展能力。
-插件基座位于 `backend/plugins/`，包含插件加载器、事件总线与运行沙箱。
+插件基座位于 `backend/plugins/`，包含插件加载器、事件总线与异常兜底。
 
 ## 插件结构
 
@@ -41,16 +41,18 @@ class MyPlugin(PluginBase):
 ## CLI 管理
 
 ```bash
-quantcell plugin install my-plugin.zip   # 安装插件包
+quantcell plugin install --zip my-plugin.zip   # 安装插件包
 quantcell plugin pack ./my-plugin        # 打包为 zip
 quantcell plugin list                    # 查看已安装插件
 ```
 
-## 安全沙箱
+## 安全边界（必读）
 
-- 插件运行在受限沙箱中，与主进程隔离，异常不会拖垮主机
-- 沙箱限制插件对文件系统与网络的越权访问
-- 方向性建议：仅安装来源可信的插件
+- 插件被加载进后端进程、与宿主同权限，**不存在沙箱**；`permissions` 仅在安装时
+  校验枚举合法性，运行期不强制（含 `network:outbound`）
+- `PluginSandbox` 只捕获异常，保证单个插件出错不中断请求循环；它不隔离文件系统、
+  数据库或网络
+- 方向性建议：安装第三方插件等同于以服务进程身份执行其代码，安装前必须审阅源码
 
 ## 与 extensions 的关系
 

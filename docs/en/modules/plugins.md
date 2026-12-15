@@ -1,6 +1,6 @@
 ---
 title: Plugin System
-description: Plugin lifecycle, event bus, CLI management, and the security sandbox
+description: Plugin lifecycle, event bus, CLI management, and the security boundary
 ---
 
 # Plugin System
@@ -10,7 +10,7 @@ description: Plugin lifecycle, event bus, CLI management, and the security sandb
 A QuantCell plugin is a Python package following the `PluginBase` protocol
 that can subscribe to system events and extend capabilities. The plugin
 foundation lives in `backend/plugins/` and includes the loader, event bus,
-and runtime sandbox.
+and exception guard.
 
 ## Plugin structure
 
@@ -44,17 +44,20 @@ structured dict when the event fires.
 ## CLI management
 
 ```bash
-quantcell plugin install my-plugin.zip   # install a plugin package
+quantcell plugin install --zip my-plugin.zip   # install a plugin package
 quantcell plugin pack ./my-plugin        # pack into a zip
 quantcell plugin list                    # list installed plugins
 ```
 
-## Security sandbox
+## Security boundary (read this)
 
-- Plugins run inside a restricted sandbox isolated from the main process —
-  plugin exceptions cannot take down the host
-- The sandbox limits unauthorized filesystem and network access
-- Rule of thumb: only install plugins from trusted sources
+- Plugins are imported into the backend process and share its privileges —
+  there is no sandbox. The `permissions` list is validated for spelling at
+  install time and never enforced at runtime (including `network:outbound`)
+- `PluginSandbox` only catches exceptions so a failing plugin cannot take down
+  the request loop; it does not isolate filesystem, database, or network access
+- Rule of thumb: installing a third-party plugin means executing its code as
+  the service account — review the source first
 
 ## Relationship with extensions
 

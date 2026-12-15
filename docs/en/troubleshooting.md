@@ -9,7 +9,7 @@ description: Common issues and fixes for installation, runtime, backtesting and 
 
 ### `uv sync` fails or dependency conflicts
 
-- Confirm Python 3.14 (the project's target version): `python3 --version`
+- Confirm Python 3.15 (the project's target version, see `backend/.python-version`): `python3 --version`
 - Clean the cache and reinstall: `uv cache clean && uv sync`
 - The trading kernel is a full maturin path dependency — the first sync needs a Rust
   toolchain and can take a while; this is normal
