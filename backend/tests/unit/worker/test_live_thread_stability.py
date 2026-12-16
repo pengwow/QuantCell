@@ -122,7 +122,7 @@ def test_connect_flaky_self_heals_and_keeps_running(monkeypatch, tmp_path):
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", FlakyDriver)
     monkeypatch.setattr(
         "credentials.service.CredentialsService",
-        lambda: type("C", (), {"get_credential": staticmethod(lambda name: ("k", "s"))})(),
+        lambda: type("C", (), {"get_credential_bundle": staticmethod(lambda name: ("k", "s", None))})(),
     )
     monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path))
     _patch_infra(monkeypatch)
@@ -199,7 +199,7 @@ def test_runtime_crash_self_heals_to_next_round(monkeypatch, tmp_path):
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", _make_driver)
     monkeypatch.setattr(
         "credentials.service.CredentialsService",
-        lambda: type("C", (), {"get_credential": staticmethod(lambda name: ("k", "s"))})(),
+        lambda: type("C", (), {"get_credential_bundle": staticmethod(lambda name: ("k", "s", None))})(),
     )
     monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path))
     _patch_infra(monkeypatch)

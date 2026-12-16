@@ -17,6 +17,7 @@ import json
 import time
 import urllib.request
 from typing import Any, TypedDict
+from urllib.parse import urlencode
 
 # 拉取失败的短退避重试（P1-03）：testnet 端瞬时抖动/限频时，泵轮异常会让
 # 对应 bar 缺口拖到下一周期；窂数重试在单轮内吸收瞬时故障。指数退避
@@ -38,6 +39,19 @@ class PaperKline(TypedDict):
 
 # paper 行情泵轮询端点：testnet 公共 K 线，不签名、无需凭证
 PAPER_KLINES_URL = "https://testnet.binancefuture.com/fapi/v1/klines"
+# OKX 公共行情（Demo 与主网共用同一公共域；私有域才靠 x-simulated-trading 区分）
+OKX_KLINES_URL = "https://www.okx.com/api/v5/market/candles"
+
+# 统一 interval → OKX bar 参数（大小写敏感：1H/4H/1D）
+OKX_BAR_INTERVALS: dict[str, str] = {
+    "1m": "1m",
+    "5m": "5m",
+    "15m": "15m",
+    "30m": "30m",
+    "1h": "1H",
+    "4h": "4H",
+    "1d": "1D",
+}
 
 # 轮询强制直连：urllib 默认读 macOS/GUI 代理工具注册的系统代理（如 127.0.0.1:7897），
 # 代理不在线时整个轮询管线收不到任何 bar；同链路的 requests/python-binance 只读
@@ -73,14 +87,23 @@ def as_kline(row: Any) -> PaperKline:
 
 
 def fetch_paper_klines(
-    api_symbol: str, timeframe: str, limit: int, retries: int = PAPER_FETCH_RETRIES
+    api_symbol: str,
+    timeframe: str,
+    limit: int,
+    retries: int = PAPER_FETCH_RETRIES,
+    venue: str = "BINANCE",
 ) -> list[PaperKline]:
     """拉取已收市判定用的公共 K 线（不签名），返回 typed 行列表。
+
+    ``venue`` 选择端点族：BINANCE 走 USDT-M testnet fapi，OKX 走 v5
+    ``/market/candles``（自动过滤未收市行并按时间升序返回）。
 
     端点错误（限频/参数错）时响应是 ``{"code": ..., "msg": ...}`` dict 而非
     list，显式抛 ValueError 让泵轮按常态异常路径降级告警。
     瞬时网络/限频失败做短指数退避重试（P1-03），耗尽后抛最后一轮异常。
     """
+    if str(venue or "").strip().upper() == "OKX":
+        return fetch_okx_klines(api_symbol, timeframe, limit, retries=retries)
     url = f"{PAPER_KLINES_URL}?symbol={api_symbol}&interval={timeframe}&limit={limit}"
     last_err: Exception | None = None
     for attempt in range(retries + 1):
@@ -95,4 +118,39 @@ def fetch_paper_klines(
             if attempt < retries:
                 time.sleep(PAPER_RETRY_BASE_DELAY_S * (2**attempt))
     assert last_err is not None  # 循环至少跑一轮
+    raise last_err
+
+
+def fetch_okx_klines(
+    inst_id: str,
+    timeframe: str,
+    limit: int,
+    retries: int = PAPER_FETCH_RETRIES,
+) -> list[PaperKline]:
+    """拉取 OKX 公共 K 线，只保留 ``confirm=1`` 的收市行。
+
+    OKX 返回 ``data`` 按时间降序；交易决策与去重都按开市时间升序消费，
+    这里统一翻转为升序。``confirm`` 缺失/为 "0" 的最后一根未收市 K 线丢弃。
+    """
+    bar = OKX_BAR_INTERVALS.get(timeframe)
+    if bar is None:
+        raise ValueError(f"OKX 不支持的时间周期: {timeframe!r}")
+    url = f"{OKX_KLINES_URL}?{urlencode({'instId': inst_id, 'bar': bar, 'limit': limit})}"
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        try:
+            with PAPER_NO_PROXY_OPENER.open(url, timeout=10) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            if not isinstance(payload, dict) or payload.get("code") != "0":
+                raise ValueError(f"OKX klines 响应异常: {payload}")
+            rows = payload.get("data")
+            if not isinstance(rows, list):
+                raise ValueError(f"OKX klines data 非 list: {rows}")
+            closed = [as_kline(r) for r in rows if len(r) > 8 and str(r[8]) == "1"]
+            return sorted(closed, key=lambda item: item["open_time"])
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                time.sleep(PAPER_RETRY_BASE_DELAY_S * (2**attempt))
+    assert last_err is not None
     raise last_err

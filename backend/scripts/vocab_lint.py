@@ -99,6 +99,7 @@ TERM_RULES: dict[str, dict] = {
             r"asset_type, base, quote, margin",  # axon_bridge instrument 元组的文档注释
             r"Column\([\"']margin_ratio",  # alembic 历史迁移里的 DB 列（列保留，ORM 层已删）
             r"\.get\([\"']margin_(?:shortfall_count|settings)[\"']\)",  # 旧结果 JSON/任务行的兼容回退键
+            r"\.get\([\"']margin[\"']\)",  # 交易所原生响应字段（OKX positions.margin = 初始保证金）
             r"market_type\s*=\s*margin\b",  # 迁移脚本/测试里的遗留值 prose（market_type=margin 无等价执行路径）
             r"crypto_instrument_class\(\s*[\"']margin[\"']\)",  # 遗留 ccxt market type "margin" → spot 的迁移映射测试
         ],

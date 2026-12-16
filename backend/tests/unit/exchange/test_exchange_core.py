@@ -373,7 +373,7 @@ class TestConnectionFactory:
 
     def test_create_exchange_instance_okx(self):
         with mock.patch("exchange.okx.exchange.OkxExchange") as mock_cls:
-            result = connection_mod.create_exchange_instance("okx")
+            result = connection_mod.create_exchange_instance("okx", api_passphrase="pass-1")
         mock_cls.assert_called_once_with(
             exchange_name="okx",
             api_key=None,
@@ -381,6 +381,7 @@ class TestConnectionFactory:
             trading_mode="spot",
             proxy_url=None,
             testnet=False,
+            api_passphrase="pass-1",
         )
         assert result is mock_cls.return_value
 

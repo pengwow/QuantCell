@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS credentials (
     id TEXT PRIMARY KEY,
     api_key_enc BLOB NOT NULL,
     api_secret_enc BLOB NOT NULL,
+    passphrase_enc BLOB,
     fingerprint_hash TEXT NOT NULL,
     created_at TEXT NOT NULL,
     rotated_at TEXT
@@ -57,6 +58,10 @@ class CredentialsStore:
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as conn:
             conn.executescript(_SCHEMA)
+            # OKX passphrase 列是后加的：老库用 ALTER 增量补列，不重建表。
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(credentials)")}
+            if "passphrase_enc" not in columns:
+                conn.execute("ALTER TABLE credentials ADD COLUMN passphrase_enc BLOB")
 
     def _conn(self):
         # ponytail: WAL + busy_timeout 防止并发写入时 database is locked
@@ -66,14 +71,24 @@ class CredentialsStore:
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
-    def create_credential(self, api_key_enc: bytes, api_secret_enc: bytes, fingerprint_hash: str) -> str:
-        """新增凭证行，返回 credential_id（UUID4）。"""
+    def create_credential(
+        self,
+        api_key_enc: bytes,
+        api_secret_enc: bytes,
+        fingerprint_hash: str,
+        passphrase_enc: bytes | None = None,
+    ) -> str:
+        """新增凭证行，返回 credential_id（UUID4）。
+
+        ``passphrase_enc`` 仅 OKX 需要；BINANCE 传 None 保持原行形状。
+        """
         with self._conn() as conn:
             cred_id = str(uuid.uuid4())
             conn.execute(
-                "INSERT INTO credentials (id, api_key_enc, api_secret_enc, fingerprint_hash, created_at) "
-                "VALUES (?, ?, ?, ?, ?)",
-                (cred_id, api_key_enc, api_secret_enc, fingerprint_hash, _now_iso()),
+                "INSERT INTO credentials "
+                "(id, api_key_enc, api_secret_enc, passphrase_enc, fingerprint_hash, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (cred_id, api_key_enc, api_secret_enc, passphrase_enc, fingerprint_hash, _now_iso()),
             )
         return cred_id
 
@@ -114,7 +129,8 @@ class CredentialsStore:
         """按账号名取凭证（含加密字段）。"""
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT c.id, c.api_key_enc, c.api_secret_enc, c.fingerprint_hash, c.created_at "
+                "SELECT c.id, c.api_key_enc, c.api_secret_enc, c.passphrase_enc, "
+                "c.fingerprint_hash, c.created_at "
                 "FROM credentials c "
                 "JOIN accounts a ON a.credential_id = c.id "
                 "WHERE a.name=? AND a.deleted_at IS NULL",
