@@ -25,8 +25,8 @@ cd desktop && bunx @tauri-apps/cli dev
 
 ## CI 打包与发布
 
-`.github/workflows/desktop-build.yml` 构建 **Windows / Linux** 两个平台的安装包。macOS 已退出
-CI（无 Apple 开发者账号，无法签名/公证），改由本机命令式构建，见下方「macOS 自构建」。
+`.github/workflows/desktop-build.yml` 构建 **Windows / Linux** 两个平台的安装包。macOS 由用户
+在本机构建，官方渠道不提供签名/公证的 macOS 安装包，构建方式见下方「macOS 自构建」。
 
 **触发**（三种入口）：
 
@@ -63,8 +63,8 @@ PyInstaller 不能交叉编译，各平台包只能在对应 runner 上构建。
 
 ## macOS 自构建（不经 CI）
 
-没有 Apple 开发者付费账号 → 无法签名/公证，CI 不再产 macOS 包。macOS 本机命令式构建，
-需要 macOS + Xcode Command Line Tools + Rust stable + bun。
+官方渠道不提供 macOS 安装包：macOS 版本由用户在本机构建；如需对外分发，请使用自己的
+Apple Developer ID 完成签名与公证。需要 macOS + Xcode Command Line Tools + Rust stable + bun。
 
 ```bash
 # 1. sidecar（PyInstaller --onedir，首次 3-5 分钟）
@@ -86,7 +86,7 @@ cd desktop && bunx @tauri-apps/cli build \
 （Release 的 updater manifest 已不含 darwin 条目）。
 
 **限制**：
-- 无签名/公证：首次打开被 Gatekeeper 拦（「无法验证开发者」）→ 右键应用 →「打开」，或
+- Gatekeeper：首次打开被拦（「无法验证开发者」）→ 右键应用 →「打开」，或
   `xattr -dr com.apple.quarantine /Applications/QuantCell.app` 后双击。
 - 不会自动更新：`latest.json` 只有 windows / linux 条目，macOS 更新检查拿不到本平台产物；
   升级请重新自构建并覆盖 `/Applications` 里的旧版本（覆盖前先退出应用）。
