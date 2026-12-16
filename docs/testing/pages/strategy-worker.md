@@ -168,8 +168,20 @@ DB_FILE=$PWD/data/quantcell_sqlite.db .venv/bin/python -m collector.scripts.migr
 - unresolved 的 Worker 在编辑页会清空三个市场字段并禁用保存，用户显式选择 ready 组合后才能保存/启动；脚本重复执行仍报告同一条 unresolved，不会自行变绿。
 - 迁移后抽查一条 Worker 的创建/编辑/启动，以及回测、research、Ensemble 各一次。
 
+## OKX Demo（testnet）+ USDT 永续（2026-12-16）
+
+- [ ] **能力矩阵**：`GET /api/v1/markets/catalog` 的 worker feature 中 `crypto/OKX/swap` 为 `ready`；`crypto/OKX/spot` 仍 `disabled` 且 reason 为 `worker_venue_not_supported`，`crypto/BINANCE/spot` 仍为 `worker_spot_execution_not_ready`。
+- [ ] **凭证 passphrase**：`quantcell account add --exchange okx --passphrase ...` 后 `get_credential_bundle` 能解出 passphrase；`create_exchange_instance("okx", ..., api_passphrase="...")` 不再丢 passphrase。日志/报错/repr 不得出现 secret 或 passphrase。
+- [ ] **Demo 装配**：worker `venue=OKX`、`instrument_class=swap`、`trading_mode=testnet`、标的 `BTCUSDT-PERP.OKX`，启动装配为 `ExchangeId.Okx`、REST `https://www.okx.com`、WS `wspap.okx.com`、`testnet=True`，交易所原生代码映射为 `BTC-USDT-SWAP`。
+- [ ] **主网闸门**：`venue=OKX` + `trading_mode=live` 启动失败，错误含 `okx_live_not_ready`；不得因矩阵放行 OKX swap 而误开主网。
+- [ ] **paper 复用（非验收）**：`venue=OKX` paper worker 拉 OKX 公共 K 线（响应降序需翻正序，`confirm=1` 才喂 bar），本地模拟撮合可跑。
+- [ ] **缺 passphrase**：OKX Demo 启动失败并提示 passphrase 来源（凭证管理或系统配置），不得用空 passphrase 静默连交易所。
+- [ ] **订单/成交同步**：OKX 走应用层 v5 签名 REST（`/trade/orders-pending`、`/trade/orders-history`、`/trade/fills`，HMAC + OK-ACCESS 头 + `x-simulated-trading: 1`），不把 secret/passphrase 写日志。
+
 ## 历史雷区
 
+- **`create_exchange_instance` 曾吞掉 OKX passphrase（2026-12-16 修）**：工厂参数表没有 `api_passphrase`，连通性测试/采集侧传入的 passphrase 被静默丢弃，OKX 签名请求因缺 passphrase 失败且报错指向不明。现工厂显式接收并只向 OkxExchange 透传；改工厂签名时同步更新 `tests/unit/exchange/test_exchange_core.py` 的调用断言。
+- **OKX 永续统一 ID 不能直接用原生 instId（2026-12-16）**：引擎 Swap 内核只认 `...-PERP.VENUE`（如 `BTCUSDT-PERP.OKX`）；OKX 原生 `BTC-USDT-SWAP` 必须经 `instrument_ids.to_venue_symbol` 在交易所边界转换。直接把 instId 当统一 ID 会在引擎注册期报「缺少 -PERP 身份后缀」。
 - **Worker 归属不能只看 DB 状态或 PID（2026-12-13）**：Worker 是后端进程内线程，PID 是后端进程 PID；多后端共用 SQLite/数据目录时，启动扫描必须先取得 `data/worker_locks/worker_{id}.lock`，拿不到就说明仍有存活 Owner，不能把 `running` 改成 `interrupted`。启动和停止都要先过所有权检查；停止超时且 Driver 仍存活时必须保留锁，只有确认线程退出、运行条目清理或进程退出后才释放。该锁只覆盖同机同数据目录，跨主机部署需另做数据库租约
 - **目标调仓/显式 Submit 的即时成交不会重新进入 `Event::Fill` 队列**：它们由 `BacktestSink` 直接撮合，只写 `fills_detail`；只监听内核事件队列会漏掉 `on_fill`。现由内核账务成交游标增量补发，游标先推进再回调，重演期只推进不通知，EOD 强平也不补发策略回调。改这条链路时必须同时验证目标调仓、显式 Submit 和重复 `tick()` 的 fill ID 去重；`FillRecord.taker_side` 是实际提交方向，不要拿交易所逐笔主动方方向替换。
 - **列表行收起后 `.ant-table-expanded-row` 隐藏节点不卸载（2026-12-03 确认存量行为，非 bug）**：收起后 tbody 会残留一条 `display:none` 的 expanded-row（DOM 计数不回落），切行还会累计多条隐藏面板——antd v6 rc-motion 的 motion-first 固有实现（收起仅隐藏不卸载），旧代码同样如此（git stash 对照已证实），视觉与 aria-expanded 语义均正常、console 无错。做 DOM 断言时必须过滤 `display:none` 的 expanded-row，别把隐藏节点计数当幽灵面板 bug 上报

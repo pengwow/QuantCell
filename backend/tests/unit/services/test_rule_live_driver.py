@@ -95,9 +95,9 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
             calls["shutdown"] = True
 
     class FakeCredentials:
-        def get_credential(self, name):
+        def get_credential_bundle(self, name):
             calls["credential"] = name
-            return "key-1", "secret-1"
+            return "key-1", "secret-1", "pass-1"
 
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", FakeLiveDriver)
     monkeypatch.setattr("credentials.service.CredentialsService", FakeCredentials)
@@ -114,9 +114,9 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
         mgr.start_crypto_live(
             7, dict(good), {"BTCUSDT-PERP.BINANCE": _fake_strategy()}, "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "spot"
         )
-    with pytest.raises(ValueError, match="暂只支持 binance"):
+    with pytest.raises(ValueError, match="永续统一 ID"):
         mgr.start_crypto_live(
-            7, dict(good), {"BTCUSDT-PERP.BINANCE": _fake_strategy()}, "1h", ["BTCUSDT"], "okx", "swap"
+            7, dict(good), {"BTCUSDT.OKX": _fake_strategy()}, "1h", ["BTCUSDT.OKX"], "okx", "swap"
         )
     with pytest.raises(ValueError, match="credentials_account"):
         mgr.start_crypto_live(
@@ -173,6 +173,80 @@ def test_start_crypto_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_
         strategy_registry.unregister(7)
 
 
+def test_start_crypto_live_okx_demo_assembly(monkeypatch, tmp_path):
+    """OKX Demo 装配：ExchangeId.Okx + demo host + passphrase + 原生 instId 映射。"""
+    axon_quant = pytest.importorskip("axon_quant")
+    if not hasattr(axon_quant, "worker"):
+        pytest.skip("axon_quant.worker 不可用")
+
+    from worker.state import StrategyRuntime, strategy_registry
+    from worker.strategy_manager import StrategyManager
+
+    calls: dict[str, object] = {}
+
+    class FakeLiveDriver:
+        def __init__(self, config, symbols, **kwargs):
+            calls["config"] = config
+            calls["symbols"] = symbols
+            calls["init"] = kwargs
+
+        def add_strategy(self, adapter, **kwargs):
+            pass
+
+        def connect(self):
+            pass
+
+        def start(self, journal):
+            pass
+
+        def tick(self):
+            pass
+
+        def shutdown(self):
+            pass
+
+    class FakeCredentials:
+        def get_credential_bundle(self, name):
+            return "key-okx", "secret-okx", "pass-okx"
+
+    monkeypatch.setattr(axon_quant.worker, "LiveDriver", FakeLiveDriver)
+    monkeypatch.setattr("credentials.service.CredentialsService", FakeCredentials)
+    monkeypatch.setattr("settings.models.SystemConfigBusiness.get_all", staticmethod(lambda: {}))
+    monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path))
+    _patch_db(monkeypatch)
+
+    runtime = StrategyRuntime(worker_id=8, strategy_id=0, name="okx-demo", status="starting")
+    strategy_registry.register(runtime)
+    mgr = StrategyManager(max_workers=1)
+    try:
+        mgr.start_crypto_live(
+            8,
+            {"credentials_account": "acct-okx"},
+            {"BTCUSDT-PERP.OKX": _fake_strategy()},
+            "1h",
+            ["BTCUSDT-PERP.OKX"],
+            "okx",
+            "swap",
+        )
+        cfg = calls["config"]
+        assert str(cfg.exchange_id) == "okx"
+        assert cfg.testnet is True
+        assert cfg.rest_base_url == "https://www.okx.com"
+        assert "wspap.okx.com" in cfg.ws_url
+        # passphrase 必须透传到 ExchangeConfig；secret 不可出现在 repr 里
+        assert cfg.passphrase == "pass-okx"
+        assert "secret-okx" not in repr(cfg)
+        assert calls["symbols"] == ["BTCUSDT-PERP.OKX"]
+        assert calls["init"]["raw_symbols"] == ["BTC-USDT-SWAP"]
+        asyncio.run(mgr.stop_strategy(8))
+    finally:
+        live = mgr._kernel_runs.pop(8, None)
+        if live is not None:
+            live["stop_event"].set()
+            live["thread"].join(timeout=5)
+        strategy_registry.unregister(8)
+
+
 def test_start_crypto_live_connect_failure_trips_breaker(monkeypatch, tmp_path):
     """connect 持续失败：监督循环退避自愈到上限后熔断，终态 error + 运行态清空。
 
@@ -202,8 +276,8 @@ def test_start_crypto_live_connect_failure_trips_breaker(monkeypatch, tmp_path):
             pass
 
     class FakeCredentials:
-        def get_credential(self, name):
-            return "k", "s"
+        def get_credential_bundle(self, name):
+            return "k", "s", None
 
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", FakeLiveDriver)
     monkeypatch.setattr("credentials.service.CredentialsService", FakeCredentials)
@@ -291,8 +365,8 @@ def test_do_start_strategy_routes_rule_modes(monkeypatch, tmp_path):
             calls["paper_shutdown"] = True
 
     class FakeCredentials:
-        def get_credential(self, name):
-            return "k", "s"
+        def get_credential_bundle(self, name):
+            return "k", "s", None
 
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", FakeLiveDriver)
     monkeypatch.setattr(axon_quant.worker, "PaperDriver", FakePaperDriver)

@@ -24,8 +24,11 @@ from typing import Any
 
 from axon_quant import worker as axon_worker
 
-from instrument_ids import to_raw_symbol
+from exchange.okx.rest import OKX_DEMO_WS_URL
+from instrument_ids import to_raw_symbol, to_venue_symbol
 from market.crypto.service import fetch_latest_price
+from markets.capabilities import ensure_worker_trading_mode
+from markets.catalog import MarketSelectionError
 from observability import metrics as obs_metrics
 from observability import runtime_health
 from strategy.decision_recording import default_replay_dir, worker_replay_path, wrap_rl_predict
@@ -161,6 +164,18 @@ def _resolve_book_replay_path(raw_path: Any) -> Path:
 def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, Any]) -> tuple[str, str]:
     """解析 live/testnet 装配所需凭证，返回 (api_key, api_secret)。
 
+    保留两元组签名给既有调用方；OKX 需要 passphrase 时用
+    :func:`_resolve_live_credential_bundle`。
+    """
+    api_key, api_secret, _ = _resolve_live_credential_bundle(worker_id, exchange, params)
+    return api_key, api_secret
+
+
+def _resolve_live_credential_bundle(
+    worker_id: int, exchange: str, params: dict[str, Any]
+) -> tuple[str, str, str | None]:
+    """解析 (api_key, api_secret, passphrase)；passphrase 仅 OKX 账号有值。
+
     系统里有两套互不相通的凭证体系：
     1. 「凭证管理」CredentialsService —— CLI `quantcell account add` 创建，
        机器指纹加密存储（credentials.db）。显式路径：策略参数 credentials_account。
@@ -180,7 +195,7 @@ def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, A
     account_name = str(params.get("credentials_account") or "").strip()
     if account_name:
         try:
-            return CredentialsService().get_credential(account_name)
+            return CredentialsService().get_credential_bundle(account_name)
         except AccountNotFoundError as e:
             # 显式指定的账户不存在：报错里带出两个可用配置来源，方便用户纠偏
             raise ValueError(
@@ -206,7 +221,8 @@ def _resolve_live_credentials(worker_id: int, exchange: str, params: dict[str, A
     api_key = str(config_map.get("testnet_api_key") or "").strip()
     api_secret = str(config_map.get("testnet_api_secret") or "").strip()
     if api_key and api_secret:
-        return api_key, api_secret
+        passphrase = str(config_map.get("testnet_passphrase") or config_map.get("passphrase") or "").strip()
+        return api_key, api_secret, passphrase or None
 
     raise ValueError(
         f"worker {worker_id} 实盘未找到可用凭证："
@@ -253,6 +269,44 @@ def _resolve_exchange_proxy(exchange: str) -> str | None:
         scheme, _, rest = url.partition("://")
         url = f"{scheme}://{quote(username, safe='')}:{quote(password, safe='')}@{rest}"
     return url
+
+
+def _testnet_exchange_config(exchange: str, api_key: str, api_secret: str, passphrase: str | None):
+    """按 venue 构造 testnet/Demo ExchangeConfig（Binance USDT-M / OKX Demo）。
+
+    OKX Demo 与主网共用 REST 域，私有请求靠 ``testnet=True`` 触发
+    ``x-simulated-trading`` 头；WS 域不同（wspap.okx.com brokerId=9999）。
+    """
+    from axon_quant.exchange import ExchangeConfig, ExchangeId
+
+    venue = str(exchange or "").strip().lower()
+    if venue == "okx":
+        if not passphrase:
+            msg = "OKX Demo 需要 API passphrase（凭证管理 --passphrase 或系统配置 exchange.okx.passphrase）"
+            raise ValueError(msg)
+        # 引擎侧 PyLiveDriver 目前仍固定 BinanceSession（axon_quant 0.29 pyo3 绑定），
+        # OKX Demo 真实联调需引擎按 exchange_id 选 OkxSession；这里只负责应用层装配。
+        logger.warning("OKX Demo 已按 venue 装配 ExchangeConfig；引擎 PyLiveDriver 需支持 OkxSession 才能真实联调")
+        return ExchangeConfig(
+            exchange_id=ExchangeId.Okx,
+            api_key=api_key,
+            api_secret=api_secret,
+            passphrase=passphrase,
+            rest_base_url="https://www.okx.com",
+            ws_url=OKX_DEMO_WS_URL,
+            testnet=True,
+            proxy=_resolve_exchange_proxy(venue),
+        )
+    # Binance USDT-M 合约 testnet（binance_testnet_config 是现货 URL，不能用）
+    return ExchangeConfig(
+        exchange_id=ExchangeId.Binance,
+        api_key=api_key,
+        api_secret=api_secret,
+        rest_base_url="https://testnet.binancefuture.com",
+        ws_url="wss://stream.binancefuture.com/ws",
+        testnet=True,
+        proxy=_resolve_exchange_proxy(venue),
+    )
 
 
 class StrategyManager:
@@ -940,7 +994,12 @@ class StrategyManager:
                     )
                 rl_mode = trading_config.get("trading_mode", trading_mode)
                 if rl_mode == "live":
-                    # 实盘闸门（设计文档 9.4）：testnet 对账通过前不放行主网
+                    # 实盘闸门（设计文档 9.4）：testnet 对账通过前不放行主网；
+                    # OKX 另给 venue 级 code，避免矩阵放行 OKX swap 被误读成放行主网
+                    try:
+                        ensure_worker_trading_mode(exchange, "live")
+                    except MarketSelectionError as exc:
+                        raise ValueError(f"{exc.code}: {exc}") from exc
                     msg = f"worker {worker_id} 配置了 RL 主网实盘（live），主网闸门尚未开放，请先使用 testnet 模式"
                     raise ValueError(msg)
                 instrument_class = trading_config.get("instrument_class", "swap")
@@ -962,6 +1021,12 @@ class StrategyManager:
             # 主网闸门未开放前 live 拒绝启动（上方 RL 分支同款语义）
             rule_mode = trading_config.get("trading_mode", trading_mode)
             if rule_mode == "live":
+                # 主网闸门未开放前 live 拒绝启动（与上方 RL 分支同语义）；
+                # OKX 主网单独给 okx_live_not_ready code
+                try:
+                    ensure_worker_trading_mode(exchange, "live")
+                except MarketSelectionError as exc:
+                    raise ValueError(f"{exc.code}: {exc}") from exc
                 msg = f"worker {worker_id} 配置了主网实盘（live），主网闸门尚未开放，请先使用 testnet 模式"
                 raise ValueError(msg)
 
@@ -1062,7 +1127,7 @@ class StrategyManager:
             instrument_class=trading_config.get("instrument_class", "swap"),
         )
 
-        raw_symbols = [to_raw_symbol(instrument_id) for instrument_id in instrument_ids]
+        raw_symbols = [to_venue_symbol(instrument_id) for instrument_id in instrument_ids]
         gateway_enabled = _paper_gateway_enabled(params)
         replay_tick_interval_s = _resolve_replay_tick_interval_s(params)
         gateway_tick_interval_s = (
@@ -1087,7 +1152,7 @@ class StrategyManager:
                 gateway_enabled,
                 startup_result,
             ),
-            kwargs={"instrument_ids": instrument_ids},
+            kwargs={"instrument_ids": instrument_ids, "venue": exchange.upper()},
             daemon=True,
             name=f"paper-driver-{worker_id}",
         )
@@ -1173,21 +1238,20 @@ class StrategyManager:
             raise ValueError(msg)
 
         initial_cash = float(params.get("initial_capital", 100_000.0))
-        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
-        # paper 行情泵固定请求 Binance USDT-M fapi；若允许 spot ID，会把永续
-        # 行情喂给现货账务。因此这里明确只接受永续，而不是按 ID 切换错误的行情源。
+        raw_symbols = [to_venue_symbol(value) for value in instrument_ids]
+        # paper 行情源只支持 USDT-M 永续（BINANCE fapi / OKX v5 swap）；若允许
+        # spot ID，会把永续行情喂给现货账务。因此这里明确只接受永续。
         futures_mode = all(value.split(".", 1)[0].upper().endswith("-PERP") for value in instrument_ids)
         if not futures_mode:
             raise ValueError(
-                "paper 当前仅支持 USDT-M 永续 instrument_id（如 BTCUSDT-PERP.BINANCE）；"
-                "历史 spot 配置须经身份迁移器按实际 fapi 行情语义转换"
+                "paper 当前仅支持 USDT-M 永续 instrument_id（如 BTCUSDT-PERP.BINANCE / BTCUSDT-PERP.OKX）；"
+                "历史 spot 配置须经身份迁移器按实际永续行情语义转换"
             )
         exchange_name = str(exchange or "binance").strip().lower()
-        if exchange_name != "binance" or any(not value.upper().endswith(".BINANCE") for value in instrument_ids):
-            raise ValueError(
-                "paper 行情泵固定请求 Binance USDT-M fapi，仅支持 binance exchange "
-                "且 venue=BINANCE 的 instrument_id；其他 venue 不能共用该行情源"
-            )
+        if exchange_name not in ("binance", "okx") or any(
+            not value.upper().endswith(f".{exchange_name.upper()}") for value in instrument_ids
+        ):
+            raise ValueError("paper 行情泵仅支持 binance / okx 的 USDT 永续 instrument_id；其他 venue 不能共用该行情源")
         enable_events = bool(params.get("enable_event_callbacks", False))
         gateway_enabled = _paper_gateway_enabled(params)
         replay_path_raw = params.get("book_replay_path")
@@ -1445,10 +1509,9 @@ class StrategyManager:
             运行态 dict：{driver, stop_event, thread, journal_path}
         """
         from axon_quant import worker as axon_worker
-        from axon_quant.exchange import ExchangeConfig, ExchangeId
 
-        if exchange.lower() != "binance":
-            msg = f"worker {worker_id} RL 实盘暂只支持 binance，当前配置: {exchange}"
+        if exchange.lower() not in ("binance", "okx"):
+            msg = f"worker {worker_id} RL 实盘仅支持 binance/okx，当前配置: {exchange}"
             raise ValueError(msg)
         if str(instrument_class).lower() != "swap":
             msg = (
@@ -1456,27 +1519,18 @@ class StrategyManager:
                 f"当前 instrument_class={instrument_class}，spot 暂不支持"
             )
             raise ValueError(msg)
+        self._require_perp_instrument_ids(worker_id, instrument_ids)
 
         # 凭证解析：策略参数 credentials_account 优先，缺省回退系统配置的测试网 Key
-        api_key, api_secret = _resolve_live_credentials(worker_id, exchange, params)
+        api_key, api_secret, passphrase = _resolve_live_credential_bundle(worker_id, exchange, params)
 
-        # binance_testnet_config() 硬编码的是现货测试网 URL，而 LiveDriver v1
-        # 只支持合约 → 这里手工构造 USDT-M 合约测试网配置
-        # （URL 与 exchange/binance/exchange.py 的既有 testnet 路径一致）
-        config = ExchangeConfig(
-            exchange_id=ExchangeId.Binance,
-            api_key=api_key,
-            api_secret=api_secret,
-            rest_base_url="https://testnet.binancefuture.com",
-            ws_url="wss://stream.binancefuture.com/ws",
-            testnet=True,
-            proxy=_resolve_exchange_proxy(exchange),
-        )
+        # 按 venue 装配 testnet/Demo 配置（Binance USDT-M / OKX Demo）
+        config = _testnet_exchange_config(exchange, api_key, api_secret, passphrase)
 
         # spec 需在 driver 构造前就位：fee_rate 取自训练产物 meta
         spec = self._load_rl_spec(worker_id, params)
         first_instrument_id = instrument_ids[0]
-        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
+        raw_symbols = [to_venue_symbol(value) for value in instrument_ids]
 
         driver = axon_worker.LiveDriver(
             config,
@@ -1514,7 +1568,14 @@ class StrategyManager:
                 journal_path,
                 stop_event,
                 # live 成交落库：构造失败返回 None，线程内跳过轮询，不阻断启动
-                self._build_live_trade_sync(worker_id, api_key, api_secret, instrument_ids),
+                self._build_live_trade_sync(
+                    worker_id,
+                    api_key,
+                    api_secret,
+                    instrument_ids,
+                    venue=exchange,
+                    passphrase=passphrase,
+                ),
                 risk_enabled,
             ),
             daemon=True,
@@ -1570,12 +1631,11 @@ class StrategyManager:
             运行态 dict：{driver, stop_event, thread, journal_path}
         """
         from axon_quant import worker as axon_worker
-        from axon_quant.exchange import ExchangeConfig, ExchangeId
 
         from strategy.rust_adapter import RustStrategyAdapter
 
-        if exchange.lower() != "binance":
-            msg = f"worker {worker_id} 实盘暂只支持 binance，当前配置: {exchange}"
+        if exchange.lower() not in ("binance", "okx"):
+            msg = f"worker {worker_id} 实盘仅支持 binance/okx，当前配置: {exchange}"
             raise ValueError(msg)
         if str(instrument_class).lower() != "swap":
             msg = (
@@ -1583,24 +1643,16 @@ class StrategyManager:
                 f"当前 instrument_class={instrument_class}，spot 暂不支持"
             )
             raise ValueError(msg)
+        self._require_perp_instrument_ids(worker_id, instrument_ids)
 
         # 凭证解析：策略参数 credentials_account 优先，缺省回退系统配置的测试网 Key
-        api_key, api_secret = _resolve_live_credentials(worker_id, exchange, params)
+        api_key, api_secret, passphrase = _resolve_live_credential_bundle(worker_id, exchange, params)
 
-        # 与 start_rl_live 相同：binance_testnet_config() 是现货 URL，这里手工
-        # 构造 USDT-M 合约测试网配置（URL 与 exchange/binance/exchange.py 一致）
-        config = ExchangeConfig(
-            exchange_id=ExchangeId.Binance,
-            api_key=api_key,
-            api_secret=api_secret,
-            rest_base_url="https://testnet.binancefuture.com",
-            ws_url="wss://stream.binancefuture.com/ws",
-            testnet=True,
-            proxy=_resolve_exchange_proxy(exchange),
-        )
+        # 按 venue 装配 testnet/Demo 配置（Binance USDT-M / OKX Demo）
+        config = _testnet_exchange_config(exchange, api_key, api_secret, passphrase)
 
         initial_cash = float(params.get("initial_capital", 100_000.0))
-        raw_symbols = [to_raw_symbol(value) for value in instrument_ids]
+        raw_symbols = [to_venue_symbol(value) for value in instrument_ids]
         driver = axon_worker.LiveDriver(
             config,
             instrument_ids,
@@ -1634,7 +1686,14 @@ class StrategyManager:
                 journal_path,
                 stop_event,
                 # live 成交落库：构造失败返回 None，线程内跳过轮询，不阻断启动
-                self._build_live_trade_sync(worker_id, api_key, api_secret, instrument_ids),
+                self._build_live_trade_sync(
+                    worker_id,
+                    api_key,
+                    api_secret,
+                    instrument_ids,
+                    venue=exchange,
+                    passphrase=passphrase,
+                ),
                 risk_enabled,
             ),
             daemon=True,
@@ -1670,7 +1729,29 @@ class StrategyManager:
             raise ValueError(msg)
 
     @staticmethod
-    def _build_live_trade_sync(worker_id: int, api_key: str, api_secret: str, instrument_ids: list[str]) -> Any | None:
+    @staticmethod
+    def _require_perp_instrument_ids(worker_id: int, instrument_ids: list[str]) -> None:
+        """实盘统一 ID 必须是 ``...-PERP.VENUE``：引擎 Swap 内核只认该身份后缀。
+
+        OKX 原生 instId（``BTC-USDT-SWAP``）由 ``to_venue_symbol`` 在装配边界
+        转换，不能直接当统一 ID，否则引擎会按现货币种解析失败。
+        """
+        from instrument_ids import InstrumentId
+
+        bad = [value for value in instrument_ids if not InstrumentId(value).symbol.endswith("-PERP")]
+        if bad:
+            msg = f"worker {worker_id} 实盘仅接受永续统一 ID（如 BTCUSDT-PERP.OKX），收到非永续身份: {bad}"
+            raise ValueError(msg)
+
+    def _build_live_trade_sync(
+        worker_id: int,
+        api_key: str,
+        api_secret: str,
+        instrument_ids: list[str],
+        *,
+        venue: str = "BINANCE",
+        passphrase: str | None = None,
+    ) -> Any | None:
         """构造 live 成交落库同步器；统一身份与 raw 交易所代码分开保存。
 
         构造失败只记日志并返回 None（观测性组件，不阻断实盘启动）。
@@ -1681,6 +1762,8 @@ class StrategyManager:
                 api_key=api_key,
                 api_secret=api_secret,
                 instrument_ids=instrument_ids,
+                venue=venue,
+                passphrase=passphrase,
             )
         except Exception as e:
             logger.warning(
@@ -2227,6 +2310,7 @@ class StrategyManager:
         gateway_enabled: bool = False,
         startup_result: dict[str, str] | None = None,
         instrument_ids: list[str] | None = None,
+        venue: str = "BINANCE",
     ) -> None:
         """paper 行情泵驱动线程（RL/规则/LLM driver 共用）：start → 睡到收市点 → 拉收市 K 线喂 driver。
 
@@ -2300,6 +2384,7 @@ class StrategyManager:
                     limit,
                     pnl_feeder,
                     wlog,
+                    venue=venue,
                 )
                 limit = 2
                 last_risk_reject = None
@@ -2383,6 +2468,7 @@ class StrategyManager:
         limit: int,
         pnl_feeder: RiskPnlFeeder | None = None,
         wlog: Any | None = None,
+        venue: str = "BINANCE",
     ) -> None:
         """拉一轮收市 K 线并注入 driver，全部喂完后 tick 一次。
 
@@ -2400,7 +2486,7 @@ class StrategyManager:
         if len(raw_symbols) != len(instrument_ids):
             raise ValueError("raw_symbols 与 instrument_ids 数量不一致，无法映射 paper 行情")
         for api_symbol, instrument_id in zip(raw_symbols, instrument_ids, strict=True):
-            for row in self._paper_fetch_klines(api_symbol, timeframe, limit):
+            for row in self._paper_fetch_klines(api_symbol, timeframe, limit, venue=venue):
                 kline = as_kline(row)  # monkeypatch 注入的原始行与 client 输出统一转 typed
                 open_ms = kline["open_time"]
                 if open_ms + step_ms > now_ms:
@@ -2437,13 +2523,15 @@ class StrategyManager:
         except Exception as e:
             log.debug(f"[StrategyManager] paper snapshot 推送失败: worker_id={worker_id}, error={e}")
 
-    def _paper_fetch_klines(self, api_symbol: str, timeframe: str, limit: int) -> list[PaperKline]:
-        """拉 binance USDT-M testnet 公共收市 K 线，委托 pump_client typed 实现。
+    def _paper_fetch_klines(
+        self, api_symbol: str, timeframe: str, limit: int, venue: str = "BINANCE"
+    ) -> list[PaperKline]:
+        """拉公共收市 K 线，委托 pump_client typed 实现（BINANCE / OKX）。
 
-        保留方法作为测试挂点：services 测试 monkeypatch 本方法注入 binance
+        保留方法作为测试挂点：services 测试 monkeypatch 本方法注入平台
         原始行，泵轮消费端用 as_kline 统一转换，两种注入形态均兼容。
         """
-        return fetch_paper_klines(api_symbol, timeframe, limit)
+        return fetch_paper_klines(api_symbol, timeframe, limit, venue=venue)
 
     @staticmethod
     def _push_kernel_snapshot(worker_id: int, snap: Any) -> None:

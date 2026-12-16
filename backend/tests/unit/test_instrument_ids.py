@@ -9,6 +9,7 @@ from instrument_ids import (
     raw_instrument_map,
     split_legacy_crypto_symbol,
     to_raw_symbol,
+    to_venue_symbol,
 )
 
 
@@ -69,6 +70,15 @@ def test_engine_key_is_crypto_only() -> None:
     assert engine_instrument_key("BTCUSDT-PERP.BINANCE") == "BTC/USDT"
     with pytest.raises(ValueError, match="无法识别"):
         engine_instrument_key("600000.XSHG")
+
+
+def test_okx_swap_venue_symbol_mapping() -> None:
+    # 统一 ID 保持引擎可解析的 -PERP 身份；OKX 原生的 BASE-QUOTE-SWAP 只在边界转换
+    assert to_venue_symbol("BTCUSDT-PERP.OKX") == "BTC-USDT-SWAP"
+    assert to_venue_symbol("ethusdt-perp.okx") == "ETH-USDT-SWAP"
+    assert to_venue_symbol("BTC-USDT-SWAP.OKX") == "BTC-USDT-SWAP"
+    # 非 OKX 不受影响
+    assert to_venue_symbol("BTCUSDT-PERP.BINANCE") == "BTCUSDT"
 
 
 def test_legacy_pair_split_is_limited_to_crypto() -> None:

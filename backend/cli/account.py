@@ -32,11 +32,12 @@ def add_cmd(
     exchange: str = typer.Option(..., "--exchange", help="binance | okx"),
     api_key: str = typer.Option(..., "--api-key"),
     api_secret: str = typer.Option(..., "--api-secret"),
+    passphrase: str | None = typer.Option(None, "--passphrase", help="OKX API passphrase（仅 okx 需要）"),
 ):
     """新增账号（凭证加密入库）。"""
     try:
         svc = _service()
-        acct = svc.add_account(name, exchange, api_key, api_secret)
+        acct = svc.add_account(name, exchange, api_key, api_secret, passphrase=passphrase)
         console.print(f"[green]✓[/green] 账号 '{name}' 创建成功 (UUID: {acct.id})")
     except AccountAlreadyExistsError as e:
         console.print(f"[red]✗[/red] {e}")

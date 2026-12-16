@@ -394,3 +394,40 @@ def test_sync_once_none_anchor_never_writes(fake_adapter: _FakeAdapter, monkeypa
     with factory() as db:
         assert len(db.scalars(select(WorkerTrade)).all()) == 0
         assert len(db.scalars(select(WorkerOrder)).all()) == 0
+
+
+def test_okx_venue_uses_native_inst_id_and_passphrase(monkeypatch):
+    """OKX 成交同步走应用层签名 REST，raw symbol 用原生 BTC-USDT-SWAP。"""
+    captured: dict = {}
+
+    def _fake_build(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return object()
+
+    monkeypatch.setattr(lts, "build_signed_okx_adapter", _fake_build)
+    sync = LiveTradeSync(
+        worker_id=9,
+        api_key="k",
+        api_secret="s",
+        instrument_ids=["BTCUSDT-PERP.OKX"],
+        venue="OKX",
+        passphrase="p",
+    )
+    assert sync.venue == "OKX"
+    assert sync.raw_symbols == ["BTC-USDT-SWAP"]
+    assert captured["args"][2] == "p"
+    assert captured["kwargs"]["testnet"] is True
+
+
+def test_venue_mismatch_is_rejected(monkeypatch):
+    monkeypatch.setattr(lts, "build_signed_okx_adapter", lambda *a, **k: object())
+    with pytest.raises(ValueError, match="仅支持 OKX venue"):
+        LiveTradeSync(
+            worker_id=9,
+            api_key="k",
+            api_secret="s",
+            instrument_ids=["BTCUSDT-PERP.BINANCE"],
+            venue="OKX",
+            passphrase="p",
+        )

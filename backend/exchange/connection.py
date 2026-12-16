@@ -31,6 +31,7 @@ def create_exchange_instance(
     trading_mode="spot",
     proxy_url=None,
     testnet=False,
+    api_passphrase=None,
 ) -> BaseExchange:
     """按名称构造交易所实例（公开工厂，供连通性探测等场景复用）"""
     if exchange_name == "binance":
@@ -54,6 +55,7 @@ def create_exchange_instance(
             trading_mode=trading_mode,
             proxy_url=proxy_url,
             testnet=testnet,
+            api_passphrase=api_passphrase,
         )
     else:
         msg = f"不支持的交易所: {exchange_name}"
@@ -105,6 +107,7 @@ async def test_exchange_connection(
                 trading_mode=trading_mode,
                 proxy_url=proxy_url,
                 testnet=testnet,
+                api_passphrase=api_passphrase,
             )
             logger.debug("调用 test_connection()...")
             result = exchange.test_connection()
@@ -182,6 +185,7 @@ def test_exchange_connection_sync(
             trading_mode=trading_mode,
             proxy_url=proxy_url,
             testnet=testnet,
+            api_passphrase=api_passphrase,
         )
         return exchange.test_connection()
     except Exception as e:
