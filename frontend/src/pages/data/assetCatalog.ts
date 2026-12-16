@@ -101,7 +101,7 @@ const STOCK_KINDS: AssetKindSpec[] = [
 ];
 
 const FUTURES_KINDS: AssetKindSpec[] = [
-  { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'wip' },
+  { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'ready' },
   { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'plan' },
   { id: 'contractSpec', labelKey: 'dm_kind_contract_spec', status: 'plan' },
   { id: 'futuresOpenInterest', labelKey: 'dm_kind_futures_oi', status: 'plan' },
@@ -209,9 +209,9 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
     key: 'futures',
     labelKey: 'dm_asset_futures',
     mark: 'FU',
-    status: 'wip',
-    statusKey: 'dm_asset_catalog_ready',
-    chipClass: 'warn',
+    status: 'ready',
+    statusKey: 'dm_asset_ready',
+    chipClass: 'ok',
     subKey: 'dm_asset_futures_sub',
     scopeKey: 'dm_scope_futures',
     calendarKey: 'dm_calendar_futures',
@@ -236,7 +236,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
       { labelKey: 'dm_rule_source', valueKey: 'dm_rule_futures_source' },
     ],
     watermarks: [
-      { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'wip', path: 'futures/{venue}/klines/{interval}/{contract}.parquet' },
+      { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'ready', path: 'futures/{venue}/klines/{interval}/{contract}.parquet' },
       { id: 'futuresOpenInterest', labelKey: 'dm_kind_futures_oi', status: 'plan', path: 'futures/{venue}/oi/{contract}.parquet' },
       { id: 'contractSpec', labelKey: 'dm_kind_contract_spec', status: 'plan', path: 'futures/{venue}/contract_spec/{contract}.json' },
       { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'plan', path: 'futures/{venue}/main/{product}.parquet' },

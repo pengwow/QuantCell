@@ -10,7 +10,11 @@ import { message, Select, Spin } from 'antd';
 import type { SelectProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { AssetClass, InstrumentClass } from '@/market/types';
-import { buildInstrumentIdForMarket, InstrumentIdError, isInstrumentId } from '@/utils/instrumentId';
+import {
+  buildInstrumentIdForMarket,
+  InstrumentIdError,
+  isInstrumentId,
+} from '@/utils/instrumentId';
 import { buildSymbolOptions, expandPoolSelection } from '@/utils/symbolOptions';
 import type { QcSymbolOption } from '@/utils/symbolOptions';
 import { useSymbolSource } from './useSymbolSource';
@@ -84,10 +88,16 @@ export default function InstrumentSelect({
   const canResolve =
     assetClass === 'stock' ||
     isCffexFutures ||
+    // 期货目录（futures_instruments）给的是完整 ID；有 source 时不再要求 CFFEX IF 那一套三元组
+    (assetClass === 'futures' && Boolean(symbolSource)) ||
     (assetClass === 'crypto' && Boolean(venue) && (instrumentClass === 'spot' || instrumentClass === 'swap'));
 
   const mapRaw = useCallback(
-    (raw: string) => buildInstrumentIdForMarket(raw, assetClass, venue, instrumentClass),
+    (raw: string) => {
+      // 目录/自选组里的期货合约已是 `rb2605.SHFE` 形状：保留原始大小写（郑商所 rb2605 不能变 RB2605）
+      if (assetClass === 'futures' && isInstrumentId(raw)) return String(raw).trim();
+      return buildInstrumentIdForMarket(raw, assetClass, venue, instrumentClass);
+    },
     [assetClass, venue, instrumentClass],
   );
 

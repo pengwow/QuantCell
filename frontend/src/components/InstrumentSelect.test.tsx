@@ -117,6 +117,29 @@ describe('InstrumentSelect', () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith('600000.XSHG', expect.anything()));
   });
 
+  it('futures 目录 source 给完整 ID 时可用，且不按 CFFEX IF 规则重造', async () => {
+    const onChange = vi.fn();
+    const { container } = render(
+      <InstrumentSelect
+        assetClass="futures"
+        source={{ directSymbols: ['rb2605.SHFE'] }}
+        onChange={onChange}
+        open
+      />,
+    );
+
+    expect(container.querySelector('.ant-select-disabled')).toBeNull();
+    const option = await waitFor(() => {
+      const node = [...document.querySelectorAll('.ant-select-item-option-content')].find(
+        (item) => item.textContent === 'rb2605.SHFE',
+      );
+      if (!node) throw new Error('option not rendered');
+      return node;
+    });
+    fireEvent.click(option);
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith('rb2605.SHFE', expect.anything()));
+  });
+
   it('CFFEX IF 从目录加载已到期合约，且不请求 crypto collection symbols', async () => {
     vi.mocked(dataApi.getInstruments).mockResolvedValue({
       total: 1,

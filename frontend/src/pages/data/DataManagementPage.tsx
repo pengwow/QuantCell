@@ -23,6 +23,9 @@ import AssetClassBar from './AssetClassBar';
 import ArchivePane from './panes/ArchivePane';
 import CollectionPane, { type CollectionPaneHandle } from './panes/CollectionPane';
 import QualityPane, { type QualityRequest } from './panes/QualityPane';
+import FuturesArchivePane from './panes/FuturesArchivePane';
+import FuturesCollectionPane from './panes/FuturesCollectionPane';
+import FuturesQualityPane from './panes/FuturesQualityPane';
 import FuturesSymbolsPane from './panes/FuturesSymbolsPane';
 import StockArchivePane from './panes/StockArchivePane';
 import StockCollectionPane from './panes/StockCollectionPane';
@@ -30,7 +33,6 @@ import StockQualityPane from './panes/StockQualityPane';
 import StockSymbolsPane from './panes/StockSymbolsPane';
 import SymbolsPane from './panes/SymbolsPane';
 import { ASSET_CLASS_BY_KEY, parseAssetClass, type AssetClass, type AssetTab } from './assetCatalog';
-import AssetTabPlaceholder from './AssetTabPlaceholder';
 import AssetWatermarkStrip from './AssetWatermarkStrip';
 import StorageReportModal from './StorageReportModal';
 import { SYSTEM_CONFIG } from './dataConfig';
@@ -367,13 +369,17 @@ const DataManagementPage = () => {
                       <FuturesSymbolsPane />
                     ) : tab === 'collection' && assetClass === 'stock' ? (
                       <StockCollectionPane favoriteGroups={favoriteGroups} />
+                    ) : tab === 'collection' && assetClass === 'futures' ? (
+                      <FuturesCollectionPane />
                     ) : tab === 'quality' && assetClass === 'stock' ? (
                       <StockQualityPane />
+                    ) : tab === 'quality' && assetClass === 'futures' ? (
+                      <FuturesQualityPane />
                     ) : tab === 'archive' && assetClass === 'stock' ? (
                       <StockArchivePane />
-                    ) : (
-                      <AssetTabPlaceholder asset={assetClass} tab={tab} />
-                    )}
+                    ) : tab === 'archive' && assetClass === 'futures' ? (
+                      <FuturesArchivePane />
+                    ) : null}
                   </div>
                 ),
               }))}
