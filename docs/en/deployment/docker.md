@@ -190,12 +190,14 @@ for health.
 - Code in the plugin directory is loaded inside the backend process — equivalent to arbitrary code
   execution. Only install plugins you trust.
 - **Market capability boundaries** (matrix in `backend/markets/capabilities.py`):
-  - Worker / paper / live support crypto **Binance perpetual only**; spot, stocks and futures
-    cannot be started.
+  - Worker / paper / live support crypto perpetuals only: Binance USDT-M and OKX. OKX starts in
+    Demo (`testnet`) mode only — mainnet is rejected by `ensure_worker_trading_mode` with
+    `okx_live_not_ready`; spot, stocks and futures cannot be started.
   - Backtests cover crypto spot/perp plus **daily** bars for stocks (XSHG/XSHE/XNYS/XNAS) and
     CFFEX index futures; minute-level, tick and order-book matching are not available for these.
   - Research, factors, ensemble and indicator alerts currently support crypto only.
-  - Data collection supports crypto and stocks; futures collection is not wired up.
+  - Data collection supports crypto, stocks and futures (CFFEX / SHFE / DCE / CZCE / INE / GFEX;
+    daily bars only, DCE falls back to Sina).
 
 ## Troubleshooting
 

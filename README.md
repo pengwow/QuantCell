@@ -250,14 +250,14 @@ The capability matrix lives in `backend/markets/capabilities.py`; anything not e
 | Backtest | crypto `BINANCE` / `OKX` × spot / swap, `1m`–`1d` | other venues/instrument classes are disabled |
 | Backtest | stocks `XSHG` / `XSHE` / `XNYS` / `XNAS` equity — **daily bars only** | other exchanges: `stock_backtest_not_ready` |
 | Backtest | futures `CFFEX` IF — **daily bars only** | other futures products: `futures_backtest_not_ready` |
-| Worker / paper / live | crypto `BINANCE` **perpetual only** | spot/leverage: `worker_spot_execution_not_ready`; stocks/futures: `worker_asset_class_not_supported`; OKX is not executable |
+| Worker / paper / live | crypto `BINANCE` / `OKX` **perpetual only** | spot/leverage: `worker_spot_execution_not_ready`; stocks/futures: `worker_asset_class_not_supported`; OKX mainnet: `okx_live_not_ready` (Demo/testnet only) |
 | Research / factor / ensemble / alerts | crypto only | `research_asset_class_not_ready`, `ensemble_asset_class_not_ready`, `alert_asset_class_not_supported` |
-| Data collection | crypto + stocks | futures collection is not wired up |
+| Data collection | crypto + stocks + futures (`CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX`, **daily bars only**) | other venues/instrument classes are disabled |
 
 Hard limitations to keep in mind:
 
 - **Daily bars only for stocks and futures.** Minute-level bars, tick data and level-2 book matching are not in scope for these asset classes.
-- **Paper/live is crypto-perpetual only**, and only on Binance. Paper always uses the Binance USDT-M perpetual feed.
+- **Paper/live is crypto-perpetual only**, on Binance and on OKX Demo (`trading_mode=testnet`); OKX mainnet is rejected by `ensure_worker_trading_mode` with `okx_live_not_ready`. Paper streams the venue's USDT-M perpetual feed (Binance `fapi` / OKX v5 swap).
 - **SQLite is single-writer**: one backend replica, no `--scale`, no network filesystems for `/data`.
 - **Coin-margin accounting is approximate**: `contract_size` is not yet applied to notional/PnL (see the `ponytail:` note in `backtest/engine_service.py`).
 - **No plugin sandbox**: plugins are imported into the API process with full privileges.

@@ -317,6 +317,9 @@ jobs:
       - name: Aggregate updater manifest
         env:
           MIRROR_BASE_URL: ${{ vars.UPDATE_MIRROR_BASE_URL }}
+          # 与 version-gate 计算矩阵用的是同一个 platform 输入：单平台发版时聚合只校验
+          # 该平台，不再因为另一平台目录缺失 Exit(1)；push tag 无输入时回落 both。
+          PLATFORM: ${{ inputs.platform || 'both' }}
         run: |
           uv run --no-project --with typer python desktop/scripts/aggregate_updater_manifest.py \
             --version "${TAG#v}" \
@@ -324,7 +327,8 @@ jobs:
             --input dist \
             --output dist/manifest \
             --notes "QuantCell $TAG" \
-            --mirror-base "$MIRROR_BASE_URL"
+            --mirror-base "$MIRROR_BASE_URL" \
+            --platform "$PLATFORM"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

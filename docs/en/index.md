@@ -68,7 +68,7 @@ code and validates it with backtests.
 - **Ant Design 6**: enterprise-grade UI components
 - **KLineCharts / ECharts**: professional candlestick and indicator charts
 - **Monaco editor**: built-in code editor
-- **Tauri 2 desktop**: cross-platform desktop app for macOS / Windows / Linux
+- **Tauri 2 desktop**: Windows / Linux installers with auto-update ship in Releases; macOS is a local self-build only (not in Releases, no auto-update)
 
 ---
 

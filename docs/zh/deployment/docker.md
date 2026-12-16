@@ -167,11 +167,12 @@ config.toml           # 恢复到 /app/backend/config.toml
 - 公网部署请在前面再加一层 TLS 终止（或给 web 挂证书），并考虑 `QC_LIVE_TRADING=false`。
 - 插件目录里的代码会在后端进程内加载，等同任意代码执行，仅安装可信插件。
 - **市场能力边界**（能力矩阵见 `backend/markets/capabilities.py`）：
-  - Worker / paper / live 仅支持加密 **Binance 永续**；现货、股票、期货均不可启动。
+  - Worker / paper / live 仅支持加密永续：Binance USDT-M 与 OKX；OKX 仅 Demo（testnet）可启动，
+    主网由 `ensure_worker_trading_mode` 以 `okx_live_not_ready` 拒绝；现货、股票、期货均不可启动。
   - 回测支持加密现货/永续，以及股票（XSHG/XSHE/XNYS/XNAS）与中金所股指期货的**日线**回测；
     股票/期货没有分钟级、tick 与盘口撮合。
   - 研究、因子、Ensemble、指标提醒目前仅支持加密标的。
-  - 数据采集支持加密与股票，期货采集未接入。
+  - 数据采集支持加密、股票与期货（CFFEX / SHFE / DCE / CZCE / INE / GFEX，**仅日线**；DCE 走新浪兜底）。
 
 ## 故障排查
 
