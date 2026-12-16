@@ -6,7 +6,7 @@
 #   docker build -f docker/Dockerfile --target backend -t quantcell-backend .
 #   docker build -f docker/Dockerfile --target web     -t quantcell-web .
 #
-# 引擎安装策略：默认从 PyPI 装 axon-quant==0.29.0（显式 --index-url，避免私有镜像源缺包）；
+# 引擎安装策略：默认从 PyPI 装 axon-quant==0.30.0（显式 --index-url，避免私有镜像源缺包）；
 # 若 docker/wheels/ 下存在 wheel，则优先用本地 wheel（离线/带增量提交的构建）。
 #
 # 体积说明：默认 full（含 torch/stable-baselines3 的 CUDA 传递依赖，约 6.2GB venv）。
@@ -58,7 +58,7 @@ RUN uv sync --frozen --no-dev --no-install-project \
       --no-install-package axon-quant --inexact
 
 ARG ENGINE_SOURCE=pypi
-ARG ENGINE_VERSION=0.29.0
+ARG ENGINE_VERSION=0.30.0
 ARG ENGINE_INDEX_URL=https://pypi.org/simple
 COPY docker/wheels/ /wheels/
 RUN if ls /wheels/*.whl >/dev/null 2>&1; then \

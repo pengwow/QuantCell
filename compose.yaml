@@ -12,7 +12,7 @@ services:
       dockerfile: docker/Dockerfile
       target: backend
       args:
-        # pypi = 从 PyPI 装 axon-quant==0.29.0；docker/wheels/ 有 wheel 时自动优先用本地 wheel
+        # pypi = 从 PyPI 装 axon-quant==0.30.0；docker/wheels/ 有 wheel 时自动优先用本地 wheel
         ENGINE_SOURCE: ${QC_ENGINE_SOURCE:-pypi}
     image: quantcell-backend:${QC_IMAGE_TAG:-local}
     environment:
