@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from datetime import date
+
 import pandas as pd
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-import strategy.models  # noqa: F401  create_all 前必须注册 ORM 模型
-import worker.models  # noqa: F401
+import strategy.models
+import worker.models
 from collector.db.database import Base
+from collector.db.models import FuturesInstrument
 from market.cffex_if import parquet_store, provider
 from market.cffex_if.share import cffex_if_spec, register_cffex_if_spec
 from quality.futures_quality_service import check_futures_quality
@@ -144,3 +147,125 @@ def test_date_range_filter(env):
 
     assert result["total_records"] == 3
     assert result["time_range"] == {"start": "2025-12-02", "end": "2025-12-04"}
+
+
+def test_settle_gap_after_no_trade_day_is_tolerated(monkeypatch, tmp_path):
+    """无成交日被丢弃后，缺口后第一根 bar 的 pre_settle 不参与一致性判定。"""
+    from market.cn_futures import parquet_store as cn_store
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            FuturesInstrument(
+                instrument_id="CU2705.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="cu2705",
+                underlying="cu",
+                status="active",
+                multiplier=5,
+                tick_size=1,
+                expiry=date(2027, 5, 17),
+                listed_at=date(2025, 1, 1),
+            )
+        )
+        session.commit()
+    monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(cn_store, "get_source_data_dir", lambda: tmp_path)
+
+    rows = [
+        {
+            "timestamp": provider.day_to_ns("2025-12-02"),
+            "open": 100.0,
+            "high": 101.0,
+            "low": 99.0,
+            "close": 100.0,
+            "volume": 10,
+            "amount": 50000.0,
+            "source": "exchange_official",
+            "open_interest": 100,
+            "settle": 100.0,
+            "pre_settle": 99.0,
+            "turnover": 5.0,
+        },
+        {
+            "timestamp": provider.day_to_ns("2025-12-04"),
+            "open": 105.0,
+            "high": 106.0,
+            "low": 104.0,
+            "close": 105.0,
+            "volume": 10,
+            "amount": 52500.0,
+            "source": "exchange_official",
+            "open_interest": 100,
+            "settle": 105.0,
+            # 2025-12-03 无成交被丢弃，它的结算价 105 才是当日 pre_settle
+            "pre_settle": 105.0,
+            "turnover": 6.0,
+        },
+    ]
+    cn_store.save_bars("CU2705.SHFE", pd.DataFrame(rows))
+    cn_store.save_no_trade_dates("CU2705.SHFE", {"2025-12-03"})
+
+    result = check_futures_quality("CU2705.SHFE", session_factory=lambda: Session(engine))
+
+    assert result["details"]["settle_consistency"]["status"] == "pass"
+    assert result["details"]["settle_consistency"]["skipped_after_no_trade"] == ["2025-12-04"]
+    assert result["summary"]["grade"] == "A"
+
+
+def test_dce_turnover_zero_is_warning_not_failure(monkeypatch, tmp_path):
+    """DCE 新浪源没有成交额：turnover 恒 0 记为 warning，不是数据损坏。"""
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            FuturesInstrument(
+                instrument_id="M2705.DCE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="DCE",
+                raw_symbol="m2705",
+                underlying="m",
+                status="active",
+                multiplier=10,
+                tick_size=1,
+                expiry=date(2027, 5, 14),
+                listed_at=date(2025, 1, 1),
+            )
+        )
+        session.commit()
+    monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+
+    rows = []
+    for index, day in enumerate(DAYS):
+        settle = 2800.0 + index
+        rows.append(
+            {
+                "timestamp": provider.day_to_ns(day),
+                "open": settle - 1,
+                "high": settle + 5,
+                "low": settle - 5,
+                "close": settle,
+                "volume": 100,
+                "amount": 0.0,
+                "source": "sina",
+                "open_interest": 100,
+                "settle": settle,
+                "pre_settle": 2798.0 if index == 0 else 2800.0 + (index - 1),
+                "turnover": 0.0,
+            }
+        )
+    parquet_store.save_bars("M2705.DCE", pd.DataFrame(rows))
+
+    result = check_futures_quality("M2705.DCE", session_factory=lambda: Session(engine))
+
+    assert result["details"]["turnover"]["status"] == "warning"
+    assert result["details"]["settle_consistency"]["status"] == "pass"
+    assert result["pre_settle_source"] == "derived_previous_settle"
+    assert result["turnover_source"] == "sina_unavailable"
+    assert result["summary"]["status"] == "warning"
+    assert result["summary"]["grade"] == "B"
+    assert result["details"]["expiry_completeness"]["status"] == "skipped"

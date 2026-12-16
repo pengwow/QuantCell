@@ -123,7 +123,9 @@ def run_futures_daily_collection(
         "failed": 0,
         "rows_added": 0,
         "rows_fetched": 0,
+        "dropped_rows": 0,
         "errors": [],
+        "warnings": [],
         "missing_days": {},
         "day_errors": [],
     }
@@ -140,9 +142,10 @@ def run_futures_daily_collection(
 
 
 def _merge(base: dict, part: dict) -> dict:
-    for key in ("succeeded", "failed", "rows_added", "rows_fetched"):
+    for key in ("succeeded", "failed", "rows_added", "rows_fetched", "dropped_rows"):
         base[key] += part.get(key, 0)
     base["errors"].extend(part.get("errors", []))
+    base["warnings"].extend(part.get("warnings", []))
     base["missing_days"].update(part.get("missing_days", {}))
     base["day_errors"].extend(part.get("day_errors", []))
     return base
@@ -244,7 +247,9 @@ def _run_cffex(task_id, symbols, start, end, progress: _Progress) -> dict[str, A
 def _run_commodity(task_id, symbols, start, end, progress: _Progress) -> dict[str, Any]:
     """六所商品期货：目录生命周期校验 → 按所批量抓取 → 逐合约落盘 → 重建主力。"""
     errors: list[str] = []
+    warnings: list[str] = []
     specs: dict[str, Any] = {}
+    dropped_rows = 0
     missing_days: dict[str, list[str]] = {value: [] for value in symbols}
     done = failed = 0
 
@@ -273,10 +278,21 @@ def _run_commodity(task_id, symbols, start, end, progress: _Progress) -> dict[st
             progress.update(task_id, instrument_id, f"{instrument_id}: 失败（{fetch_errors[instrument_id]}）")
             continue
         frame = frames.get(instrument_id)
+        contract_dropped = int((frame.attrs.get("dropped_rows") if frame is not None else 0) or 0)
+        dropped_rows += contract_dropped
+        if contract_dropped:
+            dropped_detail = (frame.attrs.get("dropped") or [])[:5]
+            warnings.append(
+                f"{instrument_id}: 丢弃 {contract_dropped} 行无效日线（"
+                + "；".join(f"{item['date']} {item['reason']}" for item in dropped_detail)
+                + "）"
+            )
         if frame is None or frame.empty:
             failed += 1
             progress.failed += 1
             message = f"{start}~{end} 未取得任何日线"
+            if contract_dropped:
+                message += f"（上游 {contract_dropped} 行全部无效）"
             errors.append(f"{instrument_id}: {message}")
             progress.update(task_id, instrument_id, f"{instrument_id}: 失败（{message}）")
             continue
@@ -290,6 +306,8 @@ def _run_commodity(task_id, symbols, start, end, progress: _Progress) -> dict[st
             done += 1
             progress.done += 1
             status = f"{instrument_id}: +{persisted.get('rows_added')} 行"
+            if contract_dropped:
+                status += f"（丢弃 {contract_dropped} 行）"
         except Exception as exc:  # 单合约写盘/绑定失败不中断整批
             failed += 1
             progress.failed += 1
@@ -312,7 +330,9 @@ def _run_commodity(task_id, symbols, start, end, progress: _Progress) -> dict[st
         "failed": failed,
         "rows_added": rows_added,
         "rows_fetched": rows_fetched,
+        "dropped_rows": dropped_rows,
         "errors": errors,
+        "warnings": warnings,
         "missing_days": missing_days,
         "day_errors": [],
     }
