@@ -169,9 +169,9 @@ Desktop builds reuse the same `frontend/` code in a Tauri 2 shell, with the loca
 | Linux x86_64 | `quantcell_<ver>_amd64.deb` / `.AppImage` | CI (`desktop-build`), attached to the GitHub Release |
 | macOS arm64 / x86_64 | `.app` / `.dmg` | **local self-build only** — no CI package |
 
-- macOS left CI: without a paid Apple Developer account the app cannot be signed/notarized, so Gatekeeper would block it. Build locally with `bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`; macOS is not covered by the auto-updater (`latest.json` only contains Windows/Linux entries).
+- macOS builds are produced locally by users: official channels do not ship signed/notarized macOS installers; to distribute builds, sign and notarize them with your own Apple Developer ID. Build with `bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`; macOS is not covered by the auto-updater (`latest.json` only contains Windows/Linux entries).
 - CI packaging: `.github/workflows/desktop-build.yml`, triggered by `workflow_dispatch`, `v*` tags, or `release-bump` via `workflow_call`.
-- Binaries are unsigned. macOS: right-click → Open (or `xattr -dr com.apple.quarantine`). Windows: "More info" → "Run anyway".
+- Gatekeeper / SmartScreen: macOS first launch via right-click → Open (or `xattr -dr com.apple.quarantine`); Windows: "More info" → "Run anyway".
 
 Details: [desktop/README.md](desktop/README.md).
 
