@@ -1,4 +1,4 @@
-"""归档端点：asset_class 契约（parquet 读路径；unsupported 只留给未接入的期货）。"""
+"""归档端点：asset_class 契约（crypto/stock/futures 都读 parquet）。"""
 
 from __future__ import annotations
 
@@ -78,13 +78,18 @@ def _add_stock_day(day: str, instrument: str = "600519.XSHG", close: float = 100
     )
 
 
-def test_futures_reports_unsupported():
+def test_futures_watermark_reads_parquet_store(tmp_path, monkeypatch):
+    """期货归档根已接：空目录也要 supported=true（与 crypto/stock 同口径）。"""
+    from market.cffex_if import parquet_store as cffex_store
+
+    monkeypatch.setattr(cffex_store, "get_source_data_dir", lambda: tmp_path)
     payload = archive.get_watermark("futures")
-    assert payload["supported"] is False
+    assert payload["supported"] is True
     assert payload["asset_class"] == "futures"
     assert payload["watermarks"] == []
     assert payload["storage"] == []
     assert payload["total_bytes"] == 0
+    assert payload["storage_supported"] is True
 
 
 def test_crypto_still_returns_real_watermark(monkeypatch):

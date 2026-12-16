@@ -3,7 +3,7 @@
 - crypto：`data/source/crypto/{spot|future}/klines/{interval}/{SYMBOL}.parquet`
   （`ParquetDataProvider`，落盘时间单位不统一，按量级归一到毫秒出参）；
 - stock：`data/source/stock/{venue}/klines/1d/{code}.parquet`（`parquet_store`）；
-- futures：尚未接入，返回空集 + 明确 message。
+- futures：`data/source/futures/CFFEX/klines/1d/{raw}.parquet`（`cffex_if.parquet_store`）。
 
 返回形状与旧 DB 读路径一致：`{success, message, kline_data:[{timestamp(ms), open, close, high, low, volume, turnover}]}`，
 升序；`order=asc|desc` 决定窗口内从哪一端取 `limit` 条。
@@ -15,6 +15,7 @@ from typing import Any
 
 import pandas as pd
 
+from market.cffex_if import parquet_store as cffex_store
 from market.cn_a import parquet_store
 from quality.parquet_provider import ParquetDataProvider
 from utils import normalize_symbol
@@ -22,6 +23,7 @@ from utils import normalize_symbol
 _MARKET_MESSAGE = {
     "crypto": "查询 K 线数据成功",
     "stock": "查询 K 线数据成功",
+    "futures": "查询 K 线数据成功",
 }
 
 
@@ -55,7 +57,15 @@ def _frame_to_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for record in normalized.to_dict("records"):
         amount = record.get("amount")
-        turnover = float(amount) if amount is not None else float(record.get("turnover") or 0.0)
+        turnover = record.get("turnover")
+        # 美股只给量、期货只给万元成交额：空值/NaN 回退到 turnover，再回退 0，
+        # 不能把 NaN 透传到 JSON（allow_nan=False 会直接 500）。
+        if amount is not None and not pd.isna(amount):
+            quote_volume = float(amount)
+        elif turnover is not None and not pd.isna(turnover):
+            quote_volume = float(turnover)
+        else:
+            quote_volume = 0.0
         rows.append(
             {
                 "timestamp": int(record["timestamp"]) // 1_000_000,
@@ -64,7 +74,7 @@ def _frame_to_rows(frame: pd.DataFrame) -> list[dict[str, Any]]:
                 "high": float(record["high"]),
                 "low": float(record["low"]),
                 "volume": float(record["volume"]),
-                "turnover": turnover,
+                "turnover": quote_volume,
             }
         )
     return rows
@@ -83,9 +93,11 @@ def get_kline_data(
     """按市场读 parquet；没有文件时返回空集（不报错、不造数）。"""
     interval = (interval or "").lower()
     if market_type == "futures":
-        return {"success": True, "message": "期货 K 线尚未接入", "kline_data": []}
-
-    if market_type == "stock":
+        if interval != "1d":
+            return {"success": True, "message": "期货目前只支持日线（interval=1d）", "kline_data": []}
+        frame = cffex_store.read_bars(symbol, interval="1d")
+        message = "查询 K 线数据成功" if len(frame) else "本地还没有该合约的日线（先去数据采集）"
+    elif market_type == "stock":
         frame = parquet_store.read_bars(symbol, interval="1d")
         message = "查询 K 线数据成功" if len(frame) else "本地还没有该标的的日线（先去数据采集）"
     elif market_type == "crypto":

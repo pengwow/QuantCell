@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-from zoneinfo import ZoneInfo
 
 from market.common import parquet_bars
 from utils import get_source_data_dir
@@ -15,6 +15,7 @@ INTERVAL = "1d"
 MARKET_TZ = ZoneInfo("Asia/Shanghai")
 _ASSET_DIR = "futures"
 _MARKET = "cffex_if"
+_VENUES: tuple[str, ...] = ("CFFEX",)
 
 
 def _base(base_dir: Path | None) -> Path:
@@ -56,4 +57,23 @@ def get_meta(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None
         tz=MARKET_TZ,
         interval=interval,
         base_dir=_base(base_dir),
+    )
+
+
+def list_instruments(interval: str = INTERVAL, base_dir: Path | None = None) -> list[str]:
+    return parquet_bars.list_instruments(
+        asset_dir=_ASSET_DIR,
+        interval=interval,
+        base_dir=_base(base_dir),
+        venues=_VENUES,
+    )
+
+
+def get_storage(interval: str = INTERVAL, base_dir: Path | None = None) -> dict:
+    return parquet_bars.get_storage(
+        asset_dir=_ASSET_DIR,
+        tz=MARKET_TZ,
+        interval=interval,
+        base_dir=_base(base_dir),
+        venues=_VENUES,
     )

@@ -28,6 +28,62 @@ def _calendar_days(start: str, end: str) -> list[str]:
     return [day for day in provider.natural_days(start, end) if date.fromisoformat(day).weekday() < 5]
 
 
+def _bind_dataset(db, spec, start_ts: int, end_ts: int) -> MarketDataDataset:
+    """幂等绑定 ``cffex_official/raw/1d`` 唯一数据集；回测门禁依赖这条记录。"""
+    dataset = db.scalar(
+        select(MarketDataDataset).where(
+            MarketDataDataset.instrument_id == spec.instrument_id,
+            MarketDataDataset.source == DATASET_SOURCE,
+            MarketDataDataset.data_type == "kline",
+            MarketDataDataset.interval == "1d",
+            MarketDataDataset.adjust == "raw",
+        )
+    )
+    if dataset is None:
+        dataset = MarketDataDataset(
+            instrument_id=spec.instrument_id,
+            venue=spec.venue,
+            raw_symbol=spec.raw_symbol,
+            source=DATASET_SOURCE,
+            data_type="kline",
+            interval="1d",
+            adjust="raw",
+            start_ts=start_ts,
+            end_ts=end_ts,
+            provider_version=provider.PROVIDER_VERSION,
+        )
+        db.add(dataset)
+    else:
+        dataset.start_ts = min(dataset.start_ts or start_ts, start_ts)
+        dataset.end_ts = max(dataset.end_ts or end_ts, end_ts)
+        dataset.provider_version = provider.PROVIDER_VERSION
+    return dataset
+
+
+def persist_cffex_bars(db, spec, bars: list, *, base_dir=None) -> dict:
+    """单合约落盘：parquet 合并 → 双表注册 → dataset 绑定（全部成功后由调用方提交）。
+
+    单合约下载与批量采集共用这一出口，保证两条链路的列、绑定和幂等口径一致。
+    """
+    frame = pd.DataFrame([asdict(bar) for bar in bars]).drop(columns=["trade_date"])
+    # CFFEX 成交额是「万元」；amount 按 CNY 同列写入，避免全空列被质量检查
+    # 判成缺失值（turnover 仍保留交易所原始万元口径）。
+    frame["amount"] = pd.to_numeric(frame["turnover"], errors="coerce") * 10_000
+    frame["source"] = DATASET_SOURCE
+    # 先完成全部网络/解析再落盘；save_bars 按 timestamp 保留本次修正值。
+    added = parquet_store.save_bars(spec.instrument_id, frame, base_dir=base_dir)
+    register_cffex_if_spec(db, spec)
+    _bind_dataset(db, spec, min(bar.timestamp for bar in bars), max(bar.timestamp for bar in bars))
+    db.flush()
+    return {
+        "instrument_id": spec.instrument_id,
+        "rows_fetched": len(bars),
+        "rows_added": added,
+        "first_trade_date": bars[0].trade_date,
+        "last_trade_date_in_data": bars[-1].trade_date,
+    }
+
+
 def download_cffex_if_daily(
     db,
     instrument_id: str,
@@ -66,41 +122,7 @@ def download_cffex_if_daily(
     if not bars:
         raise provider.CffexDataError(f"{instrument_id} {start}~{end} 未取得任何官方日线；工作日空响应: {missing_days}")
 
-    frame = pd.DataFrame([asdict(bar) for bar in bars]).drop(columns=["trade_date"])
-    # 先完成全部网络/解析再落盘；save_bars 按 timestamp 保留本次修正值。
-    added = parquet_store.save_bars(spec.instrument_id, frame, base_dir=base_dir)
-    register_cffex_if_spec(db, spec)
-
-    start_ts = min(bar.timestamp for bar in bars)
-    end_ts = max(bar.timestamp for bar in bars)
-    dataset = db.scalar(
-        select(MarketDataDataset).where(
-            MarketDataDataset.instrument_id == spec.instrument_id,
-            MarketDataDataset.source == DATASET_SOURCE,
-            MarketDataDataset.data_type == "kline",
-            MarketDataDataset.interval == "1d",
-            MarketDataDataset.adjust == "raw",
-        )
-    )
-    if dataset is None:
-        dataset = MarketDataDataset(
-            instrument_id=spec.instrument_id,
-            venue=spec.venue,
-            raw_symbol=spec.raw_symbol,
-            source=DATASET_SOURCE,
-            data_type="kline",
-            interval="1d",
-            adjust="raw",
-            start_ts=start_ts,
-            end_ts=end_ts,
-            provider_version=provider.PROVIDER_VERSION,
-        )
-        db.add(dataset)
-    else:
-        dataset.start_ts = min(dataset.start_ts or start_ts, start_ts)
-        dataset.end_ts = max(dataset.end_ts or end_ts, end_ts)
-        dataset.provider_version = provider.PROVIDER_VERSION
-    db.flush()
+    persisted = persist_cffex_bars(db, spec, bars, base_dir=base_dir)
     return {
         "instrument_id": spec.instrument_id,
         "venue": spec.venue,
@@ -119,9 +141,9 @@ def download_cffex_if_daily(
         "listed_at": listed,
         "requested_start": start,
         "requested_end": end,
-        "rows_fetched": len(bars),
-        "rows_added": added,
+        "rows_fetched": persisted["rows_fetched"],
+        "rows_added": persisted["rows_added"],
         "empty_weekdays": missing_days,
-        "first_trade_date": bars[0].trade_date,
-        "last_trade_date_in_data": bars[-1].trade_date,
+        "first_trade_date": persisted["first_trade_date"],
+        "last_trade_date_in_data": persisted["last_trade_date_in_data"],
     }
