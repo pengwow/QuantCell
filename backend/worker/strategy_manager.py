@@ -284,7 +284,7 @@ def _testnet_exchange_config(exchange: str, api_key: str, api_secret: str, passp
         if not passphrase:
             msg = "OKX Demo 需要 API passphrase（凭证管理 --passphrase 或系统配置 exchange.okx.passphrase）"
             raise ValueError(msg)
-        # 引擎侧 PyLiveDriver 目前仍固定 BinanceSession（axon_quant 0.29 pyo3 绑定），
+        # 引擎侧 PyLiveDriver 目前仍固定 BinanceSession（axon_quant 的 pyo3 绑定），
         # OKX Demo 真实联调需引擎按 exchange_id 选 OkxSession；这里只负责应用层装配。
         logger.warning("OKX Demo 已按 venue 装配 ExchangeConfig；引擎 PyLiveDriver 需支持 OkxSession 才能真实联调")
         return ExchangeConfig(

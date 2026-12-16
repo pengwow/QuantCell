@@ -47,7 +47,7 @@ permissions:
 
 env:
   AXON_QUANT_REPO: pengwow/axon_quant
-  # 与 desktop-build.yml / backend-tests.yml 钉同一提交（origin/0.29.0 头）
+  # 与 desktop-build.yml / backend-tests.yml 钉同一提交（v0.30.0 发布提交 ba88907）
   AXON_QUANT_REF_DEFAULT: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
 
 jobs:

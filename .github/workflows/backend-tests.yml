@@ -2,30 +2,27 @@ name: Backend Tests
 
 # 后端 pytest（回测引擎 parity / 上游契约 / 集成 API）。
 #
-# 为什么需要 sibling checkout：backend/pyproject.toml 当前把引擎钉在本地 path 依赖
-# （[tool.uv.sources] axon-quant = { path = "../../axon_quant" }）——PyPI 上最新的
-# 0.28.0 wheel（2026-12-04 发布）不含 QuantCell 在用的上游增量（InstrumentId 贯通、
-# A 股 Equity/订单资金门禁、InstrumentMode::Equity 参数化，即 axon_quant 的
-# v0.28.0..fe5ec4d 这 15 个提交）。
-# CI runner 上没有那个目录，所以这里把 axon_quant checkout 到 `<workspace>/axon_quant`，
-# 与 `<workspace>/QuantCell/backend` 正好构成 ../../axon_quant 的相对关系。
+# 为什么需要 sibling checkout：backend/pyproject.toml 仍保留 [tool.uv.sources]
+# path 覆盖（axon-quant = { path = "../../axon_quant" }），撤销覆盖回归 registry 是
+# 独立变更；CI runner 上没有那个目录，所以这里把 axon_quant checkout 到
+# `<workspace>/axon_quant`，与 `<workspace>/QuantCell/backend` 正好构成
+# ../../axon_quant 的相对关系。
 #
-# 上游把含上述增量的版本发到 PyPI 后：删掉 pyproject 的 [tool.uv.sources] path 覆盖
-# + `uv lock` + 删本文件的 sibling checkout/Rust 工具链三段，回归 registry 形态。
+# ref 钉在 v0.30.0 发布提交 ba88907（与 desktop-build.yml / release-bump.yml 同一
+# 提交），该版本已包含 QuantCell 在用的 InstrumentId 贯通、A 股 Equity/订单资金门禁、
+# future_specs 期货内核参数与拒单结构化计数。回归 registry 后删 pyproject 的 path
+# 覆盖，并同步删本文件的 sibling checkout / Rust 工具链两段。
 # 不要指向已删除的历史分支/被 GC 的游离提交：0.25.0 分支远程已删（仅剩 tag），
-# checkout fetch 会 exit 1 直接挂掉。当前 ref = ba88907ba8905d44c2f16e68b97c49bba658f31f
-# （完整 40 位 SHA，即 origin/0.29.0 头，含 future_specs 期货内核参数与拒单结构化
-# 计数——backend 侧 test_cffex_if_futures_engine 依赖这两个增量，旧 ref fe5ec4d
-# 缺它们会报 Kernel.__new__() got an unexpected keyword argument 'future_specs'）。
-# 必须写全 40 位：短 SHA 会被 actions/checkout 当分支名去 fetch refs/heads/<short>
-# 并重试三次后失败。
+# checkout fetch 会 exit 1 直接挂掉。
+# ref 必须写全 40 位 SHA（短 SHA 会被 actions/checkout 当分支名去 fetch
+# refs/heads/<short> 并重试三次后失败）。
 # 紧急换 ref 可用 workflow_dispatch 的 axon_quant_ref 覆盖。
 
 on:
   workflow_dispatch:
     inputs:
       axon_quant_ref:
-        description: "axon_quant 仓库 ref（默认 338f56f，origin/0.29.0 头，含 future_specs）"
+        description: "axon_quant 仓库 ref（默认 ba88907，v0.30.0 发布提交）"
         required: false
         default: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
   pull_request:
