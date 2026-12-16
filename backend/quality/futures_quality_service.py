@@ -3,8 +3,8 @@
 维度口径：
 
 - 完整性 / 有效性 / 唯一性：直接复用 `KlineQualityService`（与加密、股票同一实现）；
-- 结算价一致性：仅在同一合约内比较 `pre_settle[t] ≈ settle[t-1]`，容差取最小跳动
-  ``PRICE_TICK``（0.2 点）；跨合约比较没有意义，绝不跨文件拼接；
+- 结算价一致性：仅在同一合约内比较 `pre_settle[t] ≈ settle[t-1]`，容差取该合约
+  最小跳动（CFFEX 0.2 点；商品期货用目录 tick_size）；跨合约比较没有意义；
 - 到期完整性：合约已到期时，最后一条 bar 必须落在官方最后交易日（不多不少）；
   尚未到期（数据截至日早于最后交易日）如实 skipped，不拿 0 分冒充。
 
@@ -15,15 +15,17 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import pandas as pd
 from sqlalchemy import select
 
-from collector.db.models import InstrumentSpecRecord
+from collector.db.models import FuturesInstrument, InstrumentSpecRecord
 from market.cffex_if import parquet_store
-from market.cffex_if.share import PRICE_TICK, _spec_lifecycle, cffex_if_spec
+from market.cffex_if.share import PRICE_TICK, _spec_lifecycle
+from market.cn_futures.share import futures_spec
 from quality.kline_quality_service import KlineQualityService
 
 FUTURES_INTERVAL = "1d"
@@ -52,10 +54,22 @@ def _prepare(frame: pd.DataFrame, start: str | None, end: str | None) -> pd.Data
     return df.sort_values("timestamp").reset_index(drop=True)
 
 
-def _load_lifecycle(instrument_id: str, session_factory) -> tuple[str, str]:
-    """从注册表读取官方生命周期（上市日/最后交易日）；缺失时拒绝出报告。"""
+def _load_lifecycle(instrument_id: str, venue: str, session_factory) -> tuple[str | None, str, Decimal]:
+    """读取官方生命周期与最小跳动；缺失时拒绝出报告。"""
     if session_factory is None:
         from utils.db_session import get_db_session as session_factory
+    if venue != "CFFEX":
+        with session_factory() as db:
+            row = db.get(FuturesInstrument, instrument_id)
+        if row is None:
+            raise ValueError(f"{instrument_id} 不在 futures_instruments 目录；请先同步期货标的目录")
+        if not row.expiry:
+            raise ValueError(f"{instrument_id} 缺少最后交易日；请重新同步/采集期货目录")
+        return (
+            (row.listed_at.isoformat() if row.listed_at else None),
+            row.expiry.isoformat(),
+            (row.tick_size or Decimal("0.01")),
+        )
     with session_factory() as db:
         record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == instrument_id))
     if record is None:
@@ -63,12 +77,11 @@ def _load_lifecycle(instrument_id: str, session_factory) -> tuple[str, str]:
     listed, expiry, _payload = _spec_lifecycle(record)
     if not listed or not expiry:
         raise ValueError(f"{instrument_id} 缺少官方上市日/最后交易日；请重新下载 CFFEX 交易参数")
-    return listed, expiry
+    return listed, expiry, Decimal(str(PRICE_TICK))
 
 
-def _check_settle_consistency(frame: pd.DataFrame) -> dict[str, Any]:
+def _check_settle_consistency(frame: pd.DataFrame, tolerance: float) -> dict[str, Any]:
     """同合约内 ``pre_settle[t] ≈ settle[t-1]``；容差按最小跳动。"""
-    tolerance = float(PRICE_TICK)
     result: dict[str, Any] = {
         "status": "pass",
         "checked_records": 0,
@@ -150,9 +163,9 @@ def check_futures_quality(
     *,
     session_factory=None,
 ) -> dict[str, Any]:
-    """检查一个 CFFEX 股指期货合约（IF/IH/IC/IM）的日线质量。"""
-    spec = cffex_if_spec(instrument_id)  # 非 CFFEX 股指期货代码在这里显式拒绝
-    listed, expiry = _load_lifecycle(spec.instrument_id, session_factory)
+    """检查一个期货合约（CFFEX 股指 / 六所商品）的日线质量。"""
+    spec = futures_spec(instrument_id)  # 非期货代码在这里显式拒绝
+    listed, expiry, tick = _load_lifecycle(spec.instrument_id, spec.venue, session_factory)
 
     frame = _prepare(parquet_store.read_bars(spec.instrument_id), start, end)
     base = {
@@ -160,7 +173,7 @@ def check_futures_quality(
         "interval": FUTURES_INTERVAL,
         "candle_type": "futures",
         "asset_class": "futures",
-        "market": "cffex_if",
+        "market": "cffex_if" if spec.venue == "CFFEX" else "cn_futures",
         "venue": spec.venue,
         "listed_at": listed,
         "last_trade_date": expiry,
@@ -182,7 +195,7 @@ def check_futures_quality(
         "integrity": checker.check_integrity(frame),
         "validity": checker.check_validity(frame),
         "uniqueness": checker.check_uniqueness(frame),
-        "settle_consistency": _check_settle_consistency(frame),
+        "settle_consistency": _check_settle_consistency(frame, float(tick)),
         "expiry_completeness": _check_expiry_completeness(frame, expiry),
     }
     dates = pd.to_datetime(frame["trading_date"]).dt.date

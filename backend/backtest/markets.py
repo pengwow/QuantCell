@@ -181,12 +181,19 @@ def resolve_selection(
 
     if asset == "futures":
         ensure_supported("backtest", "futures", normalized_venue, "futures")
-        # 函数内 import：仅期货选择加载 IF 身份规则，不影响 crypto/stock 冷启动。
-        from market.cffex_if.share import cffex_if_spec
+        # 期货规格按 venue 分派：CFFEX 股指走 cffex_if，商品期货走 cn_futures。
+        # 主力连续不是可回测合约，由各 profile.parse 拒绝（品种代码无年月）。
+        from market.base import profile_for_venue
 
+        if normalized_venue == "CFFEX":
+            from market.cffex_if.profile import CFFEX_IF_PROFILE
+        else:
+            from market.cn_futures.profile import CN_FUTURES_PROFILE
+
+        profile = profile_for_venue(normalized_venue)
         for item in parsed:
             try:
-                cffex_if_spec(str(item))
+                profile.parse(str(item))
             except ValueError as exc:
                 raise MarketSelectionError("invalid_futures_spec", str(exc)) from exc
         return ResolvedSelection(
@@ -195,7 +202,7 @@ def resolve_selection(
             instrument_class="futures",
             instrument_ids=tuple(str(item) for item in parsed),
             currency="CNY",
-            market="cffex_if",
+            market=profile.market,
         )
 
     if asset == "crypto":

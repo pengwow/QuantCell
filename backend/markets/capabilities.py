@@ -50,8 +50,8 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
     "collection": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
         *(("stock", venue, "equity") for venue in ("XSHG", "XSHE", "XNYS", "XNAS")),
-        # CFFEX 股指期货日线采集已接入（官方 AKShare 日行情 → 本地 parquet）
-        ("futures", "CFFEX", "futures"),
+        # 期货日线采集：CFFEX 股指 + 六所商品期货（DCE 走新浪兜底）
+        *(("futures", venue, "futures") for venue in ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")),
     },
     "alert": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),

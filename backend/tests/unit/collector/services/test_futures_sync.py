@@ -35,13 +35,74 @@ def tiny_floor(monkeypatch):
     monkeypatch.setattr(futures_sync, "_MIN_FUTURES_ROWS", 1)
 
 
-def test_expiry_from_symbol():
-    assert futures_sync._expiry_from_symbol("cu2605") == date(2026, 5, 31)
-    assert futures_sync._expiry_from_symbol("IF2603") == date(2026, 3, 31)
-    assert futures_sync._expiry_from_symbol("SR605") == date(2026, 5, 31)  # 郑商所 3 位年月
-    assert futures_sync._expiry_from_symbol("AP612") == date(2026, 12, 31)
-    assert futures_sync._expiry_from_symbol("坏合约") is None
-    assert futures_sync._expiry_from_symbol("cu2613") is None  # 月份 13 越界
+def test_official_expiries_parses_shfe_到期日_and_czce_最后交易日(monkeypatch):
+    monkeypatch.setattr(
+        futures_sync,
+        "_official_expiry_frame",
+        lambda venue: (
+            pd.DataFrame([{"合约代码": "cu2605", "到期日": date(2026, 5, 15)}]),
+            "到期日",
+        )
+        if venue == "SHFE"
+        else (
+            # 郑商所列名带「待国家公布节假日安排后调整」长后缀，按前缀取
+            pd.DataFrame(
+                [{"合约代码": "SR605", "最后交易日待国家公布2025年节假日安排后进行调整": date(2026, 5, 14)}]
+            ),
+            "最后交易日",
+        ),
+    )
+    shfe = futures_sync._official_expiries("SHFE")
+    assert shfe == {"CU2605": date(2026, 5, 15)}
+    czce = futures_sync._official_expiries("CZCE")
+    assert czce == {"SR605": date(2026, 5, 14)}
+
+
+def test_dce_expiry_uses_sina_tail_only_after_expiry(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+
+    def _fake_sina(symbol):
+        return pd.DataFrame({"date": ["2026-05-14", "2026-05-15"]})
+
+    monkeypatch.setitem(sys.modules, "akshare", SimpleNamespace(futures_zh_daily_sina=_fake_sina))
+    monkeypatch.setattr(futures_sync, "_today", lambda: date(2026, 6, 1))
+    assert futures_sync._dce_expiry_from_sina("m2605") == date(2026, 5, 15)
+
+    # 合约仍在交易：尾 bar 只是最新交易日，不能当最后交易日
+    monkeypatch.setattr(futures_sync, "_today", lambda: date(2026, 5, 15))
+    assert futures_sync._dce_expiry_from_sina("m2605") is None
+
+    # 交割月在未来：直接跳过，不发新浪请求
+    monkeypatch.setattr(
+        sys.modules["akshare"],
+        "futures_zh_daily_sina",
+        lambda symbol: (_ for _ in ()).throw(AssertionError("未来合约不应请求新浪")),
+    )
+    monkeypatch.setattr(futures_sync, "_today", lambda: date(2026, 5, 1))
+    assert futures_sync._dce_expiry_from_sina("m2610") is None
+
+
+def test_fetch_expiries_covers_six_venues(monkeypatch):
+    monkeypatch.setattr(
+        futures_sync,
+        "_official_expiries",
+        lambda venue: (
+            {"CU2605": date(2026, 5, 15)}
+            if venue == "SHFE"
+            else {"SR605": date(2026, 5, 14)}
+            if venue == "CZCE"
+            else {}
+        ),
+    )
+    monkeypatch.setattr(futures_sync, "_dce_expiry_from_sina", lambda raw: date(2026, 5, 13))
+    rows = [{"venue": "SHFE", "symbol": "cu2605"}, {"venue": "CZCE", "symbol": "SR605"}, {"venue": "DCE", "symbol": "m2605"}]
+    expiries = futures_sync.fetch_expiries(rows)
+    assert expiries == {
+        "CU2605": date(2026, 5, 15),
+        "SR605": date(2026, 5, 14),
+        "M2605": date(2026, 5, 13),
+    }
 
 
 def test_fetch_futures_rows_normalizes(monkeypatch, tiny_floor):
@@ -83,7 +144,7 @@ def test_fetch_futures_rows_normalizes(monkeypatch, tiny_floor):
             ]
         ),
     )
-    rows = futures_sync.fetch_futures_rows()
+    rows = futures_sync.fetch_futures_rows(expiries={"CU2605": date(2026, 5, 15)})
     assert len(rows) == 2  # 未知交易所被跳过
     cu = next(r for r in rows if r["symbol"] == "cu2605")
     assert cu["venue"] == "SHFE"
@@ -92,9 +153,10 @@ def test_fetch_futures_rows_normalizes(monkeypatch, tiny_floor):
     assert float(cu["multiplier"]) == 5
     assert float(cu["tick_size"]) == 10
     assert float(cu["margin_rate"]) == 0.10
-    assert cu["expiry"] == date(2026, 5, 31)
+    assert cu["expiry"] == date(2026, 5, 15)
     lc = next(r for r in rows if r["symbol"] == "lc2607")
     assert lc["venue"] == "GFEX"
+    assert lc["expiry"] is None  # 不退回月末近似
 
 
 def test_fetch_marks_main_contract_by_max_oi(monkeypatch, tiny_floor):
@@ -204,6 +266,7 @@ def test_fetch_rejects_small_list(monkeypatch):
 
 
 def test_sync_futures_insert_update_delist(db, monkeypatch, tiny_floor):
+    monkeypatch.setattr(futures_sync, "fetch_expiries", lambda rows: {})
     monkeypatch.setattr(
         futures_sync,
         "_fetch_fee_ctp",
