@@ -39,8 +39,8 @@ QuantCell.app
 
 **未签名提示**：Windows 提示未知发布者时点击「仍要运行」。
 
-macOS **不提供 CI 安装包**：没有 Apple 开发者付费账号，无法签名/公证，Gatekeeper 会拦住
-未经公证的包，因此 macOS 改为本机自构建（见下节）。
+macOS **不提供 CI 安装包**：macOS 版本由用户在本机构建，官方渠道不提供签名/公证的 macOS
+安装包；如需对外分发，请使用自己的 Apple Developer ID 完成签名与公证（本机构建见下节）。
 
 ## macOS 自构建
 
@@ -57,7 +57,7 @@ cd desktop && bunx @tauri-apps/cli build \
 
 产物在 `desktop/src-tauri/target/release/bundle/macos/`。限制：
 
-- 无签名/公证：首次打开用右键 →「打开」，或 `xattr -dr com.apple.quarantine` 解除隔离
+- Gatekeeper：首次打开用右键 →「打开」，或 `xattr -dr com.apple.quarantine` 解除隔离
 - 不参与自动更新：Release 的 `latest.json` 只含 windows / linux，升级需重新自构建覆盖安装
 - 关闭 `createUpdaterArtifacts` 是因为本机没有 CI 的 `TAURI_SIGNING_PRIVATE_KEY`，
   开着会在签名阶段直接失败；macOS 的更新包本身也不发布

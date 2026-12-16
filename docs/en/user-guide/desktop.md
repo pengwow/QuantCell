@@ -43,8 +43,9 @@ generated automatically on `v*` tags. Version bump + packaging can be done in on
 **Unsigned binary prompts**: Windows: click "Run anyway" when prompted about an
 unknown publisher.
 
-macOS has **no CI installer**: without a paid Apple Developer account the app cannot be
-signed/notarized and Gatekeeper blocks it, so macOS builds locally (see below).
+macOS has **no CI installer**: macOS builds are produced locally by users, and official
+channels do not ship signed/notarized macOS installers; to distribute builds, sign and
+notarize them with your own Apple Developer ID (see below for the local build).
 
 ## macOS self-build
 
@@ -61,7 +62,7 @@ cd desktop && bunx @tauri-apps/cli build \
 
 The output lands in `desktop/src-tauri/target/release/bundle/macos/`. Limitations:
 
-- Unsigned/notarized: first launch via right-click → Open, or
+- Gatekeeper: first launch via right-click → Open, or
   `xattr -dr com.apple.quarantine` to clear the quarantine flag
 - No auto-update: the release `latest.json` only carries windows / linux entries, so
   upgrades require rebuilding and overwriting the app
