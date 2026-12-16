@@ -11,7 +11,7 @@ on:
       axon_quant_ref:
         description: "axon_quant 仓库 ref（默认 origin/0.29.0 头 338f56f，含 future_specs）"
         required: false
-        default: "338f56fe1b6d5856507e9492e2a81511054c5019"
+        default: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
   # 供 release-bump.yml 调用。GITHUB_TOKEN 触发的 push 不会再触发本 workflow，故 tag
   # 发布只能走 workflow_call：调用方显式传 tag（workflow_call 下 GITHUB_REF 是调用方分支）。
   workflow_call:
@@ -27,7 +27,7 @@ on:
       axon_quant_ref:
         description: "axon_quant 仓库 ref"
         type: string
-        default: "338f56fe1b6d5856507e9492e2a81511054c5019"
+        default: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
   push:
     tags: ["v*"]          # 直接推 tag 时自动出包（手动 workflow_dispatch 之外的常规入口）
 
@@ -36,7 +36,7 @@ env:
   # 与 backend-tests.yml 钉同一提交（origin/0.29.0 头）；必须写全 40 位 SHA，
   # 短 SHA 会被 actions/checkout 当分支名去 fetch 并重试三次后失败。
   # 上游发 0.29.0 到 PyPI 后可同 backend-tests.yml 一起回归 registry 形态。
-  AXON_QUANT_REF_DEFAULT: "338f56fe1b6d5856507e9492e2a81511054c5019"
+  AXON_QUANT_REF_DEFAULT: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
 
 jobs:
   # tag 闸门：VERSION 是仓库内版本单源，tag 是发布入口；二者不一致直接中止，
