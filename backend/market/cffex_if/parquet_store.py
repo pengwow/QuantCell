@@ -60,20 +60,28 @@ def get_meta(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None
     )
 
 
-def list_instruments(interval: str = INTERVAL, base_dir: Path | None = None) -> list[str]:
+def list_instruments(
+    interval: str = INTERVAL,
+    base_dir: Path | None = None,
+    venues: tuple[str, ...] | None = None,
+) -> list[str]:
     return parquet_bars.list_instruments(
         asset_dir=_ASSET_DIR,
         interval=interval,
         base_dir=_base(base_dir),
-        venues=_VENUES,
+        venues=venues or _VENUES,
     )
 
 
-def get_storage(interval: str = INTERVAL, base_dir: Path | None = None) -> dict:
+def get_storage(
+    interval: str = INTERVAL,
+    base_dir: Path | None = None,
+    venues: tuple[str, ...] | None = None,
+) -> dict:
     return parquet_bars.get_storage(
         asset_dir=_ASSET_DIR,
         tz=MARKET_TZ,
         interval=interval,
         base_dir=_base(base_dir),
-        venues=_VENUES,
+        venues=venues or _VENUES,
     )

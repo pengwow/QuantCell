@@ -30,7 +30,7 @@ def test_ready_combo_counts():
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),
-        ("collection", 9),  # crypto 4 + stock 4 + CFFEX 股指期货 1
+        ("collection", 14),  # crypto 4 + stock 4 + 六所期货 6
         ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]

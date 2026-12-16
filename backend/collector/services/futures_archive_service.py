@@ -1,12 +1,13 @@
-"""CFFEX 股指期货归档读路径：直接读 parquet（`futures/CFFEX/klines/1d/{raw}.parquet`）。
+"""期货归档读路径：直接读 parquet（`futures/{venue}/klines/1d/{raw}.parquet`）。
 
 与股票归档同一套形状（symbols / meta / data / watermark / coverage），区别只有布局：
 
-- symbol = `instrument_id`（`IF2512.CFFEX`）；
+- symbol = `instrument_id`（`IF2512.CFFEX` / `rb2605.SHFE`）；
 - 只有日线（`1d`），分钟线未接入 → 空集；
 - meta 现算（行数 / 交易日区间 / 文件数 1 / 字节数），没有 `_meta.json`；
 - 交易日还原时区固定 Asia/Shanghai；
-- 行内保留结算价 / 前结算价 / 持仓量 / 成交额（万元）等期货扩展列。
+- 行内保留结算价 / 前结算价 / 持仓量 / 成交额（万元）等期货扩展列；
+- 主力连续在 `futures/{venue}/main/{product}.parquet`，只列不混进合约 symbols。
 """
 
 from __future__ import annotations
@@ -17,10 +18,11 @@ import pandas as pd
 
 from collector.db.models import FuturesInstrument
 from market.cffex_if import parquet_store
-from market.cffex_if.share import cffex_if_spec
+from market.cn_futures.main_series import list_main_series as _list_main_series
+from market.cn_futures.share import ALL_FUTURES_VENUES, futures_spec
 
 FUTURES_INTERVAL = "1d"
-FUTURES_VENUE = "CFFEX"
+FUTURES_VENUES = ALL_FUTURES_VENUES
 
 
 def _check_interval(interval: Any) -> None:
@@ -38,7 +40,12 @@ def _number(value: Any) -> float | None:
 
 def list_symbols(interval: str | None = None) -> list[str]:
     _check_interval(interval)
-    return parquet_store.list_instruments(interval=FUTURES_INTERVAL)
+    return parquet_store.list_instruments(interval=FUTURES_INTERVAL, venues=FUTURES_VENUES)
+
+
+def list_main_series(venue: str | None = None) -> list[dict[str, str]]:
+    """已生成的主力连续序列（不伪装成具体合约，单独列出）。"""
+    return _list_main_series(venue)
 
 
 def get_meta(symbol: str, interval: str | None = None) -> dict[str, Any] | None:
@@ -85,8 +92,8 @@ def query_data(
 
 
 def get_watermark() -> dict[str, Any]:
-    """期货数据源水位 + 真实 parquet 体积（CFFEX 单市场）。"""
-    payload = parquet_store.get_storage(interval=FUTURES_INTERVAL)
+    """期货数据源水位 + 真实 parquet 体积（六所合并）。"""
+    payload = parquet_store.get_storage(interval=FUTURES_INTERVAL, venues=FUTURES_VENUES)
     return {
         "watermarks": payload["watermarks"],
         "storage": payload["storage"],
@@ -99,7 +106,7 @@ def get_coverage(instrument_ids: list[str]) -> list[dict[str, Any]]:
     """按合约批量查询日线覆盖；目录里有但没文件 → has_data=false（不造 0 行）。"""
     items: list[dict[str, Any]] = []
     for instrument_id in instrument_ids:
-        spec = cffex_if_spec(instrument_id)  # 非 CFFEX 股指期货代码在这里显式拒绝
+        spec = futures_spec(instrument_id)  # 非期货代码在这里显式拒绝
         meta = parquet_store.get_meta(spec.instrument_id, interval=FUTURES_INTERVAL)
         items.append(
             {
@@ -115,21 +122,22 @@ def get_coverage(instrument_ids: list[str]) -> list[dict[str, Any]]:
     return items
 
 
-def get_coverage_summary(db) -> dict[str, Any]:
+def get_coverage_summary(db, venue: str | None = None) -> dict[str, Any]:
     """全市场覆盖率汇总：目录 active 数 / 已采集数 / 行数 / 日期区间 / 磁盘体积。"""
-    active = {
-        row[0]
-        for row in db.query(FuturesInstrument.instrument_id)
-        .filter(FuturesInstrument.venue == FUTURES_VENUE, FuturesInstrument.status == "active")
-        .all()
-    }
-    collected = set(parquet_store.list_instruments(interval=FUTURES_INTERVAL))
-    payload = parquet_store.get_storage(interval=FUTURES_INTERVAL)
+    normalized_venue = str(venue).strip().upper() if isinstance(venue, str) and venue else None
+    query = db.query(FuturesInstrument.instrument_id).filter(FuturesInstrument.status == "active")
+    if normalized_venue:
+        query = query.filter(FuturesInstrument.venue == normalized_venue)
+    active = {row[0] for row in query.all()}
+    collected = set(parquet_store.list_instruments(interval=FUTURES_INTERVAL, venues=FUTURES_VENUES))
+    if normalized_venue:
+        collected = {value for value in collected if value.endswith(f".{normalized_venue}")}
+    payload = parquet_store.get_storage(interval=FUTURES_INTERVAL, venues=FUTURES_VENUES)
     watermark = payload["watermarks"][0] if payload["watermarks"] else {}
     return {
         "asset_class": "futures",
-        "venue": FUTURES_VENUE,
-        "market": "cffex_if",
+        "venue": normalized_venue,
+        "market": "cffex_if" if normalized_venue == "CFFEX" else "cn_futures",
         "interval": FUTURES_INTERVAL,
         "instrument_count": len(active),
         "collected_count": len(collected),

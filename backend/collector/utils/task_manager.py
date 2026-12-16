@@ -60,6 +60,7 @@ _MARKET_LABELS = {
     "um": "U本位合约",
     "cm": "币本位合约",
     "cffex_if": "中金所股指期货",
+    "cn_futures": "商品期货",
     "cn_a": "A 股",
     "us": "美股",
 }
@@ -77,8 +78,8 @@ def _describe_task(task_type: str, params: dict[str, Any]) -> str:
         label = "美股日线（qfq 前复权）"
         interval_text = "1d"
     elif task_type == "download_futures":
-        # CFFEX 股指期货：官方日线 + 结算价口径，同样不暴露内部类型名
-        label = "期货日线（CFFEX 官方结算价）"
+        # 六所期货：交易所官方结算价口径（DCE 新浪兜底），不暴露内部类型名
+        label = "期货日线（交易所结算价）"
         interval_text = "1d"
     elif task_type == "download_stock":
         label = "股票日线（不复权）"

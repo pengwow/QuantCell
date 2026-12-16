@@ -3,7 +3,7 @@
 - crypto：`data/source/crypto/{spot|future}/klines/{interval}/{SYMBOL}.parquet`
   （`ParquetDataProvider`，落盘时间单位不统一，按量级归一到毫秒出参）；
 - stock：`data/source/stock/{venue}/klines/1d/{code}.parquet`（`parquet_store`）；
-- futures：`data/source/futures/CFFEX/klines/1d/{raw}.parquet`（`cffex_if.parquet_store`）。
+- futures：`data/source/futures/{venue}/klines/1d/{raw}.parquet`（CFFEX 股指 + 六所商品）。
 
 返回形状与旧 DB 读路径一致：`{success, message, kline_data:[{timestamp(ms), open, close, high, low, volume, turnover}]}`，
 升序；`order=asc|desc` 决定窗口内从哪一端取 `limit` 条。

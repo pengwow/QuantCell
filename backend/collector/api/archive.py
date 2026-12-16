@@ -171,7 +171,15 @@ def get_symbols(
     if asset_class == "futures":
         _require_kline(kind, "期货")
         symbols = _stock_call(futures_archive_service.list_symbols, interval)
-        return {"success": True, "supported": True, "asset_class": "futures", "symbols": symbols, "total": len(symbols)}
+        main_series = _stock_call(futures_archive_service.list_main_series)
+        return {
+            "success": True,
+            "supported": True,
+            "asset_class": "futures",
+            "symbols": symbols,
+            "main_series": main_series,
+            "total": len(symbols),
+        }
     if kind == KLINE_KIND:
         market_e = _parse_market(market)
         symbols = kline_browse_service.list_symbols(market_e.value, interval)

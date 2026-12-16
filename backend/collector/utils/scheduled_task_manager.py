@@ -330,7 +330,7 @@ class ScheduledTaskManager:
                 # 执行加密货币数据下载
                 self._download_crypto_data(task_info)
             elif task_info["task_type"] == "download_futures":
-                # 执行 CFFEX 股指期货日线下载
+                # 执行期货日线下载（CFFEX + 商品六所）
                 self._download_futures_data(task_info)
             else:
                 logger.error(f"不支持的任务类型: task_type={task_info['task_type']}")
@@ -409,7 +409,7 @@ class ScheduledTaskManager:
             raise
 
     def _download_futures_data(self, task_info: dict):
-        """执行 CFFEX 股指期货日线下载。
+        """执行期货日线下载（CFFEX 股指 + 六所商品；按合约 venue 分派）。
 
         定时任务模型没有独立的数据区间字段：``start_time`` / ``end_time`` 复用为
         采集区间（``last_collected_date`` 可作为增量起点）。缺区间直接报错，不猜。
@@ -430,7 +430,7 @@ class ScheduledTaskManager:
         start_date, end_date = str(start)[:10], str(end)[:10]
         # 复用采集任务表：定时触发也生成可查进度的 download_futures 任务
         task_id = create_futures_collection_task(symbols=symbols, start=start_date, end=end_date)
-        logger.info(f"开始下载 CFFEX 股指期货日线: symbols={symbols}, {start_date}~{end_date}")
+        logger.info(f"开始下载期货日线: symbols={symbols}, {start_date}~{end_date}")
         return run_futures_daily_collection(task_id, symbols, start_date, end_date)
 
 
