@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import datetime
 from pathlib import Path
@@ -59,6 +60,45 @@ def ns_to_trade_date(timestamp_ns: int) -> str:
 
 def day_to_ns(day: str) -> int:
     return int(datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=MARKET_TZ).timestamp() * 1_000_000_000)
+
+
+# =================== 无成交日旁路元数据 ===================
+#
+# 无成交日上游有行（settle 有效、volume=0）但没有可用 OHLC，不能写进日线；
+# 同时它也不是「缺失交易日」。把日期记在同目录的 sidecar，回测完整性校验
+# 据此从期望交易日中剔除，而不是把缺口当数据缺失拒绝整个合约。
+
+
+def no_trade_path(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None = None) -> Path:
+    return instrument_path(instrument_id, interval=interval, base_dir=base_dir).with_suffix(".no_trade.json")
+
+
+def read_no_trade_dates(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None = None) -> set[str]:
+    path = no_trade_path(instrument_id, interval=interval, base_dir=base_dir)
+    if not path.exists():
+        return set()
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return set()
+    days = payload.get("no_trade_dates") if isinstance(payload, dict) else None
+    return {str(day)[:10] for day in days or [] if str(day).strip()}
+
+
+def save_no_trade_dates(
+    instrument_id: str,
+    days: set[str] | list[str] | tuple[str, ...],
+    interval: str = INTERVAL,
+    base_dir: Path | None = None,
+) -> None:
+    """并入既有集合（重复采集小窗口不能丢掉更早的无成交日）。"""
+    merged = read_no_trade_dates(instrument_id, interval=interval, base_dir=base_dir)
+    merged |= {str(day)[:10] for day in days if str(day).strip()}
+    path = no_trade_path(instrument_id, interval=interval, base_dir=base_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".json.tmp")
+    temp.write_text(json.dumps({"no_trade_dates": sorted(merged)}, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, path)
 
 
 def get_meta(instrument_id: str, interval: str = INTERVAL, base_dir: Path | None = None) -> dict | None:

@@ -37,8 +37,8 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
     "backtest": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
         *(("stock", venue, "equity") for venue in ("XSHG", "XSHE", "XNYS", "XNAS")),
-        # 仅 CFFEX IF；其他期货品种仍由下面的默认矩阵显式禁用。
-        ("futures", "CFFEX", "futures"),
+        # 期货日线回测：CFFEX 股指 + 六所商品期货（主力连续 ID 仍由 profile.parse 拒绝）
+        *(("futures", venue, "futures") for venue in ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")),
     },
     "worker": {("crypto", "BINANCE", "swap")},
     "research": {

@@ -14,7 +14,6 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from collector.db.models import FuturesInstrument
 from instrument_ids import InstrumentId
 from market.base import FuturesSpec, register_spec
 
@@ -104,6 +103,13 @@ def sina_symbol(venue: str, raw_symbol: str) -> str:
 def _digits(raw_symbol: str) -> str:
     matched = _RAW_RE.fullmatch(str(raw_symbol or "").strip())
     return matched.group("digits") if matched else ""
+
+
+def is_main_series(value: str) -> bool:
+    """``rb`` / ``rb.SHFE`` 这类无年月的品种代码是主力连续 ID，不是可回测合约。"""
+    text = str(value or "").strip().upper()
+    raw = text.rsplit(".", 1)[0] if "." in text else text
+    return bool(re.fullmatch(r"[A-Z]{1,2}", raw))
 
 
 def cn_futures_raw_symbol(value: str, venue: str | None = None) -> tuple[str, str]:
@@ -202,6 +208,10 @@ def _iso_date(value: Any, field: str, instrument_id: str) -> str | None:
 
 def register_cn_futures_spec(db, spec: FuturesSpec) -> None:
     """统一规格 + futures_instruments 双写；不覆盖目录运营状态。"""
+    # 函数内 import：collector/__init__ 会反向 import 本模块（routes→archive→main_series），
+    # 顶层 import 会形成 share ↔ collector 的循环导入，只有单独 import provider 时才暴露。
+    from collector.db.models import FuturesInstrument
+
     if spec.market != MARKET or spec.instrument_class != "futures":
         raise CnFuturesIdentityError(f"{spec.instrument_id} 不是 {MARKET}/futures 规格")
     register_spec(db, spec)
@@ -225,7 +235,9 @@ def register_cn_futures_spec(db, spec: FuturesSpec) -> None:
     db.flush()
 
 
-def contract_from_directory(db, instrument_id: str) -> FuturesInstrument | None:
+def contract_from_directory(db, instrument_id: str):
+    from collector.db.models import FuturesInstrument
+
     return db.scalar(sa.select(FuturesInstrument).where(FuturesInstrument.instrument_id == instrument_id))
 
 

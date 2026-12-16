@@ -448,10 +448,12 @@ class EventDrivenBacktestService:
         if requested_instrument_class not in (None, "") and str(requested_instrument_class).lower() != instrument_class:
             raise ValueError(f"instrument_class={requested_instrument_class} 与标的推导类别 {instrument_class} 不一致")
         is_equity_market = asset_class == "stock"
-        is_cffex_if = asset_class == "futures" and selection.market == "cffex_if"
+        is_futures_market = asset_class == "futures"
+        is_cffex_if = is_futures_market and selection.market == "cffex_if"
         requested_market = str(engine_cfg.get("market") or "")
-        if is_cffex_if and requested_market not in ("", "cffex_if", "futures"):
-            raise ValueError(f"market={requested_market} 不适用于 CFFEX 股指期货日线回测")
+        if is_futures_market and requested_market not in ("", selection.market, "futures"):
+            market_label = "CFFEX 股指期货" if is_cffex_if else "商品期货"
+            raise ValueError(f"market={requested_market} 不适用于 {market_label}日线回测")
         candle_type = {"spot": "spot", "swap": "future", "equity": "stock", "futures": "future"}[instrument_class]
         adapter_market = adapter_market or ("um" if instrument_class == "swap" else "spot")
         # 股票/证券路径的市场差异（费用、日期、数据加载、结果元数据）由 venue
@@ -488,14 +490,14 @@ class EventDrivenBacktestService:
         # + 「ratio → 合约张数」的换算，属独立立项。
         swap_settle = str(engine_cfg.get("settle") or selection.settle or "usd_margin")
         contract_size = float(engine_cfg.get("contract_size", 1.0))
-        futures_account_cfg = engine_cfg.get("futures_account") if is_cffex_if else None
-        if is_cffex_if and not futures_account_cfg:
-            raise ValueError("CFFEX 股指期货缺少 futures_account 固定保证金/费用假设")
-        if is_cffex_if and leverage != 1.0:
-            raise ValueError("CFFEX 股指期货的杠杆固定为 1，资金与敞口由期货保证金率控制")
+        futures_account_cfg = engine_cfg.get("futures_account") if is_futures_market else None
+        if is_futures_market and not futures_account_cfg:
+            raise ValueError("期货回测缺少 futures_account 固定保证金/费用假设")
+        if is_futures_market and leverage != 1.0:
+            raise ValueError("期货回测的杠杆固定为 1，资金与敞口由期货保证金率控制")
         if futures_account_cfg is not None and hasattr(futures_account_cfg, "model_dump"):
             futures_account_cfg = futures_account_cfg.model_dump()
-        if is_cffex_if:
+        if is_futures_market:
             # 直接服务调用/历史任务绕过 Pydantic 时，也不能把缺字段、负数费率或
             # 0 保证金悄悄交给 Rust 默认值；与 API 使用同一份六字段校验。
             futures_account_cfg = CffexIfAccountConfig.model_validate(futures_account_cfg).model_dump()
@@ -504,22 +506,22 @@ class EventDrivenBacktestService:
         # 强平与保证金都会算错，所以硬拒绝而不是给出一份看起来正常的结果。
         # 旧任务行落库的配置键名是 margin_settings，回退一行避免历史任务丢杠杆配置
         specs_cfg = list(engine_cfg.get("margin_specs") or engine_cfg.get("margin_settings") or [])
-        if is_cffex_if and specs_cfg:
-            raise ValueError("CFFEX 股指期货不接受加密永续 margin_specs，请使用 futures_account")
+        if is_futures_market and specs_cfg:
+            raise ValueError("期货不接受加密永续 margin_specs，请使用 futures_account")
         if specs_cfg and swap_settle == "coin_margin":
             msg = "币本位合约暂不支持杠杆与保证金模拟，请改用 U 本位合约"
             raise ValueError(msg)
 
         # 先建立完整 ID ↔ raw symbol 的唯一映射。本地 Parquet/因子适配器只有
         # raw symbol，没有 venue；同一 raw 对应多个 ID 时无法区分数据来源，必须拒绝。
-        if is_equity_market or is_cffex_if:
-            market_label = "CFFEX 股指期货" if is_cffex_if else "A 股"
+        if is_equity_market or is_futures_market:
+            market_label = "A 股" if is_equity_market else ("CFFEX 股指期货" if is_cffex_if else "商品期货")
             # schema 已校验 API 请求；直接服务调用/历史任务也必须过同一市场边界。
             if timeframes != ["1d"]:
                 raise ValueError(f"{market_label}回测仅支持 1d 日线")
             if capital_mode != "per_symbol":
                 raise ValueError(f"{market_label}回测仅支持 capital_mode=per_symbol")
-            if specs_cfg and not is_cffex_if:
+            if specs_cfg and not is_futures_market:
                 raise ValueError("A 股回测不支持杠杆/保证金配置")
             if engine_cfg.get("runner", "kernel") != "kernel":
                 raise ValueError(f"{market_label}回测仅支持 runner=kernel")
@@ -529,8 +531,9 @@ class EventDrivenBacktestService:
             from market.cn_a.profile import CN_A_PROFILE  # 触发注册
             from market.us.profile import US_PROFILE  # 触发注册
 
-            if is_cffex_if:
-                from market.cffex_if.profile import CFFEX_IF_PROFILE  # 触发注册
+            if is_futures_market:
+                from market.cffex_if.profile import CFFEX_IF_PROFILE
+                from market.cn_futures.profile import CN_FUTURES_PROFILE
 
             market_profile = profile_for_venue(venue)
             market_profile.validate_request_dates(
@@ -603,10 +606,10 @@ class EventDrivenBacktestService:
                         db, normalized_instrument_ids, start_time, end_time
                     )
                 loaded_data.update(loaded_by_id)
-                if is_cffex_if:
+                if is_futures_market:
                     for instrument_id in normalized_instrument_ids:
-                        # 规格已由 prepare_cffex_if_data 校验；metadata 含官方
-                        # last_trade_date，禁止按合约年月重新推导。
+                        # 规格已由 prepare_cffex_if_data / prepare_cn_futures_data 校验；
+                        # metadata 含目录/官方 last_trade_date 与逐合约乘数。
                         meta = loaded_data[instrument_id]["market_metadata"]
                         future_specs[instrument_id] = {
                             "symbol": meta["raw_symbol"],
@@ -770,12 +773,12 @@ class EventDrivenBacktestService:
         use_rust_runner = runner_mode != "python" and data_type in RUST_RUNNER_DATA_TYPES
         if is_equity_market and runner_mode != "kernel":
             raise ValueError("A 股回测仅支持默认 kernel 路径（python/legacy 缺少 T+1/整手语义）")
-        if is_cffex_if and (runner_mode != "kernel" or not use_rust_runner):
-            raise ValueError("CFFEX IF 回测仅支持 kernel + kline 路径")
-        if is_cffex_if and capital_mode != "per_symbol":
-            raise ValueError("CFFEX IF 仅支持逐合约独立资金池")
-        if is_cffex_if and len(normalized_instrument_ids) != len(future_specs):
-            raise ValueError("CFFEX IF 缺少完整官方合约规格，拒绝启动引擎")
+        if is_futures_market and (runner_mode != "kernel" or not use_rust_runner):
+            raise ValueError("期货回测仅支持 kernel + kline 路径")
+        if is_futures_market and capital_mode != "per_symbol":
+            raise ValueError("期货仅支持逐合约独立资金池")
+        if is_futures_market and len(normalized_instrument_ids) != len(future_specs):
+            raise ValueError("期货缺少完整官方/目录合约规格，拒绝启动引擎")
 
         # 协作式取消：stop 令牌置位后，每个品种开跑前（及结果汇总前）提前退出
         def _check_cancelled() -> None:
@@ -1053,12 +1056,14 @@ class EventDrivenBacktestService:
                 formatted_results["portfolio"]["currency"] = market_profile.currency
                 formatted_results["market_metadata"] = market_meta
                 fee_cfg = market_profile.fee_config(engine_cfg)
-                if is_cffex_if:
+                if is_futures_market:
                     only_meta = market_metadata_by_id.get(normalized_instrument_ids[0], {})
-                    if only_meta.get("multiplier") is not None:
-                        fee_cfg["multiplier"] = int(only_meta["multiplier"])
+                    # 乘数/最小跳动/手数逐合约不同：报告口径以目录 metadata 为准
+                    for key in ("multiplier", "price_tick", "lot_size"):
+                        if only_meta.get(key) is not None:
+                            fee_cfg[key] = int(float(only_meta[key])) if key != "price_tick" else float(only_meta[key])
                 formatted_results["fee_model"] = fee_cfg.get("assumptions", fee_cfg)
-                if is_cffex_if:
+                if is_futures_market:
                     # 固定账户假设同时放入期货报告，前端不依赖顶层费用模型也能核对。
                     futures_report = formatted_entry.get("futures")
                     if isinstance(futures_report, dict):
@@ -1083,11 +1088,11 @@ class EventDrivenBacktestService:
             formatted_results["skipped_instrument_ids"] = skipped_instrument_ids
         if market_profile is not None and len(normalized_instrument_ids) > 1:
             fee_cfg = market_profile.fee_config(engine_cfg)
-            if is_cffex_if:
+            if is_futures_market:
                 # 混合品种不能用单一顶层 multiplier 描述；逐合约值已在各
                 # entry.market_metadata/futures.accounts 中，这里显式声明。
                 fee_cfg["multiplier_by_instrument"] = {
-                    instrument_id: int(meta["multiplier"])
+                    instrument_id: int(float(meta["multiplier"]))
                     for instrument_id, meta in market_metadata_by_id.items()
                     if meta.get("multiplier") is not None
                 }

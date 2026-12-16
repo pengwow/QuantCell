@@ -7,13 +7,18 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from importlib.metadata import version
 from typing import Any
 
 import pandas as pd
 
+from utils.logger import LogType, get_logger
+
 from .parquet_store import day_to_ns
 from .share import DATASET_SOURCE, SINA_DATASET_SOURCE, product_of_raw, provider_symbol, sina_symbol
+
+logger = get_logger(__name__, LogType.APPLICATION)
 
 PROVIDER = "akshare"
 try:
@@ -80,10 +85,62 @@ def _normalize_sina(frame: pd.DataFrame, raw_symbol: str) -> pd.DataFrame:
 
 
 def _date_text(value: Any) -> str:
+    """日期归一化；郑商所官方 ``date`` 列是 ``int64`` 的 ``YYYYMMDD``。
+
+    ``pd.Timestamp(20260316)`` 会把整数当纳秒时间戳解析成 1970-01-01，必须先把
+    紧凑整数/字符串识别为 ``YYYYMMDD``。
+    """
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        number = float(value)
+        if number.is_integer() and 19000101 <= number <= 29991231:
+            return _parse_compact_date(str(int(number)))
+    text = str(value).strip()
+    if len(text) == 8 and text.isdigit():
+        return _parse_compact_date(text)
     try:
         return pd.Timestamp(value).strftime("%Y-%m-%d")
     except (TypeError, ValueError) as exc:
         raise CnFuturesDataError(f"日期无法解析: {value!r}") from exc
+
+
+def _parse_compact_date(text: str) -> str:
+    try:
+        return datetime.strptime(text, "%Y%m%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise CnFuturesDataError(f"日期无法解析: {text!r}") from exc
+
+
+def _today() -> date:
+    return date.today()
+
+
+#: 无成交日：上游仍有行（settle 有效、volume=0），但 OHLC 缺失/为 0，不能当 bar
+_NO_TRADE = "无成交"
+_UNCLOSED = "当日未收盘（缺收盘价/结算价）"
+
+
+def _row_issue(record: dict) -> str | None:
+    """返回该行不可用原因；``None`` 表示保留。"""
+    prices = ("open", "high", "low", "close", "settle", "pre_settle")
+    numeric = (*prices, "volume", "open_interest", "turnover")
+    settle = record["settle"]
+    ohlc_valid = all(not pd.isna(record[field]) and record[field] > 0 for field in ("open", "high", "low", "close"))
+    if not pd.isna(settle) and settle > 0 and record.get("volume") == 0 and not ohlc_valid:
+        # 无成交日（含挂牌初期 OHLC=0）：不算缺失交易日，由采集侧单独记录
+        return _NO_TRADE
+    if any(pd.isna(record[field]) for field in numeric):
+        if pd.isna(record["close"]) or pd.isna(record["settle"]):
+            return _UNCLOSED
+        return "非数值字段"
+    if any(record[field] <= 0 for field in prices):
+        return "非正价格/结算价"
+    if record["high"] < max(record["open"], record["close"], record["low"]) or record["low"] > min(
+        record["open"], record["close"], record["high"]
+    ):
+        return "OHLC 关系非法"
+    if record["volume"] < 0 or record["open_interest"] < 0 or record["turnover"] < 0:
+        return "负成交量/持仓量/成交额"
+    return None
 
 
 def normalize_frame(
@@ -95,7 +152,13 @@ def normalize_frame(
     start: str | None = None,
     end: str | None = None,
 ) -> pd.DataFrame:
-    """从全市场/单合约 frame 提取目标合约并统一为 parquet 列。"""
+    """从全市场/单合约 frame 提取目标合约并统一为 parquet 列。
+
+    真实交易所日线会有脏点（无成交日 OHLC 为空、挂牌初期价格为 0、当日未收盘
+    缺收盘/结算价）。这里逐行丢弃无效行并记录原因，而不是用一行脏点拒绝整个
+    合约；``dropped_rows`` / ``dropped`` / ``no_trade_dates`` 通过 ``frame.attrs``
+    传给采集层。
+    """
     if frame is None or frame.empty:
         raise CnFuturesDataError(f"{instrument_id} 上游返回空表")
     required = {
@@ -121,54 +184,90 @@ def normalize_frame(
     rows = frame.loc[symbols == expected.upper()].copy()
     if rows.empty:
         return pd.DataFrame()
-    if len(rows) != len({_date_text(value) for value in rows["date"]}):
+
+    dropped: list[dict[str, str]] = []
+    parsed_dates: list[str | None] = []
+    for value in rows["date"]:
+        try:
+            parsed_dates.append(_date_text(value))
+        except CnFuturesDataError:
+            parsed_dates.append(None)
+            dropped.append({"date": str(value), "reason": "日期无法解析"})
+    rows["trading_date"] = parsed_dates
+    rows = rows[rows["trading_date"].notna()].copy()
+    if rows.empty:
+        return _empty_with_dropped(dropped)
+
+    duplicated = rows["trading_date"].duplicated(keep=False)
+    if duplicated.any():
         raise CnFuturesDataError(f"{instrument_id} 上游同日出现多行，拒绝选择其中一行")
 
-    rows["trading_date"] = rows["date"].map(_date_text)
     if start:
         rows = rows[rows["trading_date"] >= str(start)[:10]]
     if end:
         rows = rows[rows["trading_date"] <= str(end)[:10]]
     if rows.empty:
-        return pd.DataFrame()
+        return _empty_with_dropped(dropped)
 
     numeric = ("open", "high", "low", "close", "volume", "open_interest", "settle", "pre_settle", "turnover")
     for field in numeric:
         rows[field] = pd.to_numeric(rows[field], errors="coerce")
-    # 信任边界：请求到的合约只要有非法值就整段拒绝，不写半套日线
-    bad = rows[list(numeric)].isna().any(axis=1)
-    if bad.any():
-        day = rows.loc[bad, "trading_date"].iloc[0]
-        raise CnFuturesDataError(f"{instrument_id} {day} 存在非数值字段")
-    if (rows[["open", "high", "low", "close", "settle", "pre_settle"]] <= 0).any(axis=None):
-        raise CnFuturesDataError(f"{instrument_id} 存在非正价格/结算价")
-    if (
-        (rows["high"] < rows[["open", "close", "low"]].max(axis=1))
-        | (rows["low"] > rows[["open", "close", "high"]].min(axis=1))
-    ).any():
-        raise CnFuturesDataError(f"{instrument_id} OHLC 关系非法")
-    if (rows[["volume", "open_interest", "turnover"]] < 0).any(axis=None):
-        raise CnFuturesDataError(f"{instrument_id} 成交量/持仓量/成交额不能为负")
 
-    rows = rows.sort_values("trading_date").reset_index(drop=True)
-    return pd.DataFrame(
+    kept: list[dict] = []
+    no_trade_dates: set[str] = set()
+    for record in rows.to_dict("records"):
+        reason = _row_issue(record)
+        if reason is None:
+            kept.append(record)
+            continue
+        dropped.append({"date": str(record["trading_date"]), "reason": reason})
+        if reason == _NO_TRADE:
+            no_trade_dates.add(str(record["trading_date"]))
+    if not kept:
+        return _empty_with_dropped(dropped, no_trade_dates)
+
+    # 只有「已完成交易日」才能确定无成交；当天未收盘不能写死成无成交日
+    today = _today().isoformat()
+    no_trade_dates = {day for day in no_trade_dates if day < today}
+    if dropped:
+        logger.warning(
+            f"{instrument_id} 丢弃 {len(dropped)} 行无效日线: "
+            + "；".join(f"{item['date']} {item['reason']}" for item in dropped[:10])
+        )
+
+    kept_frame = pd.DataFrame(kept, columns=rows.columns)
+    kept_frame = kept_frame.sort_values("trading_date").reset_index(drop=True)
+    normalized = pd.DataFrame(
         {
-            "timestamp": [day_to_ns(day) for day in rows["trading_date"]],
-            "open": rows["open"].astype(float),
-            "high": rows["high"].astype(float),
-            "low": rows["low"].astype(float),
-            "close": rows["close"].astype(float),
-            "volume": rows["volume"].astype(float),
+            "timestamp": [day_to_ns(day) for day in kept_frame["trading_date"]],
+            "open": kept_frame["open"].astype(float),
+            "high": kept_frame["high"].astype(float),
+            "low": kept_frame["low"].astype(float),
+            "close": kept_frame["close"].astype(float),
+            "volume": kept_frame["volume"].astype(float),
             # 交易所成交额是万元，amount 统一按 CNY（与 CFFEX 口径一致）
-            "amount": rows["turnover"].astype(float) * 10_000,
-            "open_interest": rows["open_interest"].astype(float),
-            "settle": rows["settle"].astype(float),
-            "pre_settle": rows["pre_settle"].astype(float),
-            "turnover": rows["turnover"].astype(float),
+            "amount": kept_frame["turnover"].astype(float) * 10_000,
+            "open_interest": kept_frame["open_interest"].astype(float),
+            "settle": kept_frame["settle"].astype(float),
+            "pre_settle": kept_frame["pre_settle"].astype(float),
+            "turnover": kept_frame["turnover"].astype(float),
             "source": source,
             "_product": product_of_raw(raw),
         }
     )
+    normalized.attrs["dropped_rows"] = len(dropped)
+    normalized.attrs["dropped"] = dropped
+    normalized.attrs["no_trade_dates"] = sorted(no_trade_dates)
+    return normalized
+
+
+def _empty_with_dropped(dropped: list[dict[str, str]], no_trade_dates: set[str] | None = None) -> pd.DataFrame:
+    empty = pd.DataFrame()
+    empty.attrs["dropped_rows"] = len(dropped)
+    empty.attrs["dropped"] = dropped
+    empty.attrs["no_trade_dates"] = sorted(no_trade_dates or ())
+    return empty
+
 
 
 def contract_daily_frame(venue: str, raw_symbol: str, start: str, end: str) -> tuple[pd.DataFrame, str]:

@@ -138,11 +138,9 @@ class BacktestService:
         config = task.get("config", {}) or {}
         if config.get("data_type", "kline") != "kline":
             return
-        if config.get("asset_class") == "stock" or (
-            config.get("asset_class") == "futures" and config.get("venue") == "CFFEX"
-        ):
-            # A 股/CFFEX IF 只允许各自 market adapter 的完整 ID 与专用数据源下载；
-            # 不能把 600000/IF2512 当 Binance raw symbol。是否缺数据由 engine
+        if config.get("asset_class") in ("stock", "futures"):
+            # A 股/期货只允许各自 market adapter 的完整 ID 与专用数据源下载；
+            # 不能把 600000/IF2512/RB2705 当 Binance raw symbol。是否缺数据由 engine
             # 的注册规格、dataset 覆盖和交易日历门禁判定。
             return
         start_raw, end_raw = config.get("start_time"), config.get("end_time")

@@ -498,8 +498,6 @@ def run_backtest(request: BacktestRunRequest) -> ApiResponse:
     from .markets import MarketSelectionError, resolve_selection
 
     cfg = request.backtest_config
-    if cfg.asset_class == "futures" and cfg.venue != "CFFEX":
-        raise HTTPException(status_code=400, detail="该期货市场尚未接入：首期仅支持 CFFEX IF 到期期货日线回测")
 
     if cfg.pool_id is not None:
         resolved_instrument_ids = _resolve_pool_instrument_ids(cfg.pool_id, cfg.asset_class, cfg.venue)
