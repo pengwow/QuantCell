@@ -33,7 +33,9 @@ import { useTranslation } from 'react-i18next';
 
 import { useWorkerStore } from '../../store/workerStore';
 import { buildWorkerName } from './workerName';
-import { strategyApi, configApi } from '../../api';
+import { buildWorkerTradingConfig } from './tradingConfigPayload';
+import OkxDemoNotice from './OkxDemoNotice';
+import { strategyApi } from '../../api';
 import { upsertRiskControl } from '../../api/workerApi';
 import PricePlanAutoPreview from '../pricePlan/PricePlanAutoPreview';
 import RiskControlForm, {
@@ -102,8 +104,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [strategies, setStrategies] = useState<StrategyInfo[]>([]);
   const [loadingStrategies, setLoadingStrategies] = useState(false);
-  // 交易所相关
-  const [exchanges, setExchanges] = useState<{ value: string; label: string }[]>([]);
 
   // 交易相关
 
@@ -150,7 +150,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
   useEffect(() => {
     if (visible) {
       fetchStrategies();
-      fetchExchanges();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 组件函数每渲染重建，补 deps 会重复执行
   }, [visible]);
@@ -194,49 +193,6 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
       setStrategyParams({});
     } finally {
       setLoadingParams(false);
-    }
-  };
-
-  // 获取已启用的交易所列表
-  const fetchExchanges = async () => {
-    try {
-      // GET /config/ 返回按 name 分组的配置：
-      // { exchange: { 'exchange.binance.is_enabled': 'true', 'exchange.binance.name': 'Binance', ... } }
-      const response = await configApi.getConfig();
-      const exchangeGroup =
-        response && typeof response.exchange === 'object' && response.exchange !== null
-          ? (response.exchange as Record<string, string>)
-          : {};
-
-      // 解析启用状态的交易所：key 形如 exchange.<scope>.is_enabled
-      const enabledExchanges: { value: string; label: string }[] = [];
-      for (const [key, value] of Object.entries(exchangeGroup)) {
-        const parts = key.split('.');
-        if (parts[0] === 'exchange' && parts[2] === 'is_enabled' && value === 'true') {
-          const scope = parts[1];
-          const name = exchangeGroup[`exchange.${scope}.name`] || scope;
-          enabledExchanges.push({ value: scope.toUpperCase(), label: name });
-        }
-      }
-
-      // 如果没有从配置获取到，使用默认列表
-      if (enabledExchanges.length === 0) {
-        setExchanges([
-          { value: 'BINANCE', label: 'Binance' },
-          { value: 'OKX', label: 'OKX' },
-          { value: 'BYBIT', label: 'Bybit' },
-        ]);
-      } else {
-        setExchanges(enabledExchanges);
-      }
-    } catch (error) {
-      console.error('获取交易所列表失败:', error);
-      // 使用默认列表
-      setExchanges([
-        { value: 'BINANCE', label: 'Binance' },
-        { value: 'OKX', label: 'OKX' },
-        { value: 'BYBIT', label: 'Bybit' },
-      ]);
     }
   };
 
@@ -293,14 +249,7 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
         strategy_file_name: strategyFileName,  // 策略文件名
         strategy_name: selectedStrategy?.name || null,  // 策略名称（冗余存储）
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
-        trading_config: {
-          asset_class: values.asset_class,
-          venue: values.venue,
-          instrument_class: values.instrument_class,
-          instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
-          interval: values.interval,
-          trading_mode: values.trading_mode,
-        },
+        trading_config: buildWorkerTradingConfig(values, instrumentIds),
         config: {
           initial_capital: values.initial_capital || 10000,
           max_position_size: values.max_position_size || 0.1,
@@ -546,9 +495,11 @@ const WorkerCreateModal: React.FC<WorkerCreateModalProps> = ({
 
         <MarketSelectionFields
           feature="worker"
-          venueFilter={(venue) => exchanges.some((item) => item.value === venue)}
           onSelectionChange={handleMarketSelectionChange}
         />
+
+        {/* OKX 仅接 Demo（testnet）执行环境，选中即显式标注 */}
+        <OkxDemoNotice venue={watchedVenue} />
 
         <Row gutter={16}>
           <Col span={12}>
