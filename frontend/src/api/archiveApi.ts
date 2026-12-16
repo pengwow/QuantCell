@@ -11,6 +11,7 @@
  * 复用项目已有的 apiRequest（带 token、401 拦截、code 适配）
  */
 import { apiRequest } from './index';
+import type { FuturesMainSeriesItem } from './dataApi';
 import type {
   ArchiveKind,
   ArchiveMeta,
@@ -54,6 +55,8 @@ export interface ArchiveSymbolsResponse {
   total: number;
   supported?: boolean;
   asset_class?: string;
+  /** 期货：主力连续单独列出，绝不混进 symbols（主力 ID 不是可回测合约） */
+  main_series?: FuturesMainSeriesItem[];
 }
 
 /**

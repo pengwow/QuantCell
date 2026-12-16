@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, App, Button, Card, DatePicker, Flex, Form, Space, Table } from 'antd';
 import type { TableProps } from 'antd';
 import { CloudDownloadOutlined, ReloadOutlined } from '@ant-design/icons';
@@ -38,7 +38,8 @@ function statusLabelKey(status: string) {
  * - 标的来自 `futures_instruments` 目录（`GET /data/instruments?asset_class=futures`），
  *   不在前端拼 raw symbol / venue；
  * - 下方任务表只列 `download_futures`，运行中可协作式停止，失败/完成可原样重跑；
- * - 只有日线：主力连续 / 持仓量 / 基差 / 仓单未接，页脚如实说明。
+ * - 只有日线：持仓量 / 基差 / 仓单未接，页脚如实说明；
+ * - 六所（CFFEX/SHFE/DCE/CZCE/INE/GFEX）胶囊只做目录过滤，标的仍是目录完整 ID。
  */
 export default function FuturesCollectionPane() {
   const { t } = useTranslation();
@@ -50,9 +51,25 @@ export default function FuturesCollectionPane() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [tasksLoading, setTasksLoading] = useState(false);
   const [instruments, setInstruments] = useState<string[]>([]);
+  const [venue, setVenue] = useState<string>('all');
   const pollTimer = useRef<number | null>(null);
 
   const rules = ASSET_CLASS_BY_KEY.futures.rules ?? [];
+  const venues = ASSET_CLASS_BY_KEY.futures.venues;
+
+  // 六所过滤只按完整 ID 的后缀比对，保留 rb2605.SHFE / SR605.CZCE 的原始大小写
+  const visibleInstruments = useMemo(
+    () => (venue === 'all'
+      ? instruments
+      : instruments.filter((id) => id.toUpperCase().endsWith(`.${venue}`))),
+    [instruments, venue],
+  );
+
+  const pickVenue = (next: string) => {
+    setVenue(next);
+    // 换所后旧合约不属于当前筛选，清掉已选，避免提交跨所混选
+    form.setFieldValue('instrumentIds', []);
+  };
 
   // 目录下拉：一次拉全（期货合约量级远小于股票，翻页上限兜底）
   useEffect(() => {
@@ -279,6 +296,28 @@ export default function FuturesCollectionPane() {
         extra={<span className="qc-card-sub qc-mono">{t('dm_futures_collect_scope')}</span>}
       >
         <Alert type="info" showIcon style={{ marginBottom: 12 }} title={t('dm_futures_collect_hint')} />
+        <div
+          role="group"
+          aria-label={t('dm_col_venue')}
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 12 }}
+        >
+          <span className="qc-card-sub">{t('dm_col_venue')}</span>
+          {[{ value: 'all', label: t('dm_all') }, ...venues.map((value) => ({ value, label: t(`dm_venue_${value.toLowerCase()}`) }))]
+            .map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                className={`qc-ichip${venue === chip.value ? ' qc-ichip-on' : ''}`}
+                aria-pressed={venue === chip.value}
+                onClick={() => pickVenue(chip.value)}
+              >
+                {chip.label}
+              </button>
+            ))}
+          {instruments.length > 0 && visibleInstruments.length === 0 && (
+            <span className="qc-card-sub">{t('dm_futures_venue_empty')}</span>
+          )}
+        </div>
         <Form form={form} layout="vertical">
           <Flex gap="middle" wrap align="flex-start">
             <Form.Item
@@ -290,7 +329,7 @@ export default function FuturesCollectionPane() {
               <InstrumentSelect
                 mode="multiple"
                 assetClass="futures"
-                source={{ dataPools: [], directSymbols: instruments }}
+                source={{ dataPools: [], directSymbols: visibleInstruments }}
                 placeholder={t('dm_futures_instruments_placeholder')}
                 style={{ minWidth: 320 }}
               />
@@ -309,7 +348,7 @@ export default function FuturesCollectionPane() {
                 type="primary"
                 icon={<CloudDownloadOutlined />}
                 loading={submitting}
-                disabled={instruments.length === 0}
+                disabled={visibleInstruments.length === 0}
                 onClick={handleSubmit}
               >
                 {t('dm_stock_collect_start')}

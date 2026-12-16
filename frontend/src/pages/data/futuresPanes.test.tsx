@@ -18,6 +18,7 @@ const dataMocks = vi.hoisted(() => ({
   cancelTask: vi.fn(),
   deleteTask: vi.fn(),
   checkKlineQuality: vi.fn(),
+  getFuturesMainSeries: vi.fn(),
 }));
 
 const archiveMocks = vi.hoisted(() => ({
@@ -28,12 +29,20 @@ const archiveMocks = vi.hoisted(() => ({
 
 vi.mock('@/api/dataApi', () => ({ dataApi: dataMocks }));
 vi.mock('@/api/archiveApi', () => ({ archiveApi: archiveMocks }));
-// 采集表单只关心「拿到完整 instrument_id」，InstrumentSelect 内部目录逻辑另有单测
+// 主力连续曲线是 canvas 渲染，单测只验证接待读与标记，图表本身另有组件口径
+vi.mock('@/components/EChart', () => ({ default: () => <div data-testid="main-series-chart" /> }));
+// 采集表单只关心「拿到完整 instrument_id / 六所过滤后的候选」，InstrumentSelect 内部目录逻辑另有单测
 vi.mock('@/components/InstrumentSelect', () => ({
-  default: ({ onChange }: { onChange?: (value: string[]) => void }) => (
-    <button type="button" onClick={() => onChange?.(['rb2605.SHFE'])}>
-      pick-contract
-    </button>
+  default: ({ onChange, source }: {
+    onChange?: (value: string[]) => void;
+    source?: { directSymbols?: string[] };
+  }) => (
+    <div>
+      <button type="button" onClick={() => onChange?.(['rb2605.SHFE'])}>
+        pick-contract
+      </button>
+      <span data-testid="direct-symbols">{(source?.directSymbols ?? []).join(',')}</span>
+    </div>
   ),
 }));
 
@@ -70,8 +79,12 @@ beforeEach(() => {
   vi.clearAllMocks();
   dataMocks.getTasks.mockResolvedValue({ tasks: [], pagination: { page: 1, page_size: 10, total: 0, pages: 0 } });
   dataMocks.getInstruments.mockResolvedValue({
-    items: [{ instrument_id: 'rb2605.SHFE', asset_class: 'futures', instrument_class: 'futures', venue: 'SHFE', raw_symbol: 'rb2605', status: 'active' }],
-    total: 1,
+    items: [
+      { instrument_id: 'rb2605.SHFE', asset_class: 'futures', instrument_class: 'futures', venue: 'SHFE', raw_symbol: 'rb2605', status: 'active' },
+      { instrument_id: 'm2605.DCE', asset_class: 'futures', instrument_class: 'futures', venue: 'DCE', raw_symbol: 'm2605', status: 'active' },
+      { instrument_id: 'SR605.CZCE', asset_class: 'futures', instrument_class: 'futures', venue: 'CZCE', raw_symbol: 'SR605', status: 'active' },
+    ],
+    total: 3,
   });
 });
 
@@ -105,6 +118,22 @@ describe('FuturesCollectionPane', () => {
     expect((screen.getByRole('button', { name: /开始采集/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: /开始采集/ }));
     expect(dataMocks.downloadData).not.toHaveBeenCalled();
+  });
+
+  it('六所筛选：胶囊覆盖六所，切换后只给该所完整 ID 且保留大小写', async () => {
+    renderWithProviders(<FuturesCollectionPane />);
+
+    await waitFor(() => expect(dataMocks.getInstruments).toHaveBeenCalled());
+    for (const venue of ['中金所', '上期所', '大商所', '郑商所', '上能源', '广期所']) {
+      expect(screen.getByRole('button', { name: venue })).toBeTruthy();
+    }
+    await waitFor(() => expect(screen.getByTestId('direct-symbols').textContent).toContain('rb2605.SHFE'));
+
+    fireEvent.click(screen.getByRole('button', { name: '上期所' }));
+    expect(screen.getByTestId('direct-symbols').textContent).toBe('rb2605.SHFE');
+
+    fireEvent.click(screen.getByRole('button', { name: '郑商所' }));
+    expect(screen.getByTestId('direct-symbols').textContent).toBe('SR605.CZCE');
   });
 
   it('任务轮询：提交后轮询到 completed 并刷新任务表', async () => {
@@ -173,6 +202,19 @@ describe('FuturesQualityPane', () => {
     expect(screen.getByText('settle_mismatch_count')).toBeTruthy();
     expect(screen.getAllByText('2').length).toBeGreaterThan(0);
     expect(screen.getByText('2026-01-06')).toBeTruthy();
+  });
+
+  it('六所筛选：切换交易所后质量请求用该所完整合约 ID', async () => {
+    dataMocks.checkKlineQuality.mockResolvedValue({ supported: true, status: 'empty', symbol: 'SR605.CZCE', interval: '1d' });
+
+    renderWithProviders(<FuturesQualityPane />);
+    await waitFor(() => expect(dataMocks.getInstruments).toHaveBeenCalled());
+    fireEvent.click(screen.getByRole('button', { name: '郑商所' }));
+    fireEvent.click(screen.getByRole('button', { name: /运行检查/ }));
+
+    await waitFor(() => expect(dataMocks.checkKlineQuality).toHaveBeenCalledWith(
+      expect.objectContaining({ symbol: 'SR605.CZCE', market_type: 'futures', interval: '1d' }),
+    ));
   });
 
   it('disabled：能力未放行时显示 supported=false 提示，不渲染分数', async () => {
@@ -258,6 +300,95 @@ describe('FuturesArchivePane', () => {
     }
     // archive/data 的 turnover 是万元，列头必须带单位（/data/klines 才是 CNY）
     expect(screen.getAllByText('turnover（万元）').length).toBeGreaterThan(0);
+  });
+
+  it('main_series 空态：切换到主力连续时提示先采集两个合约', async () => {
+    archiveMocks.listSymbols.mockResolvedValue({ symbols: ['rb2605.SHFE'], total: 1, supported: true, main_series: [] });
+
+    renderWithProviders(<FuturesArchivePane />);
+    await waitFor(() => expect(archiveMocks.listSymbols).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('主力连续'));
+
+    expect(await screen.findByText('还没有可用的主力连续')).toBeTruthy();
+    // 主力 ID 不在合约下拉/可选合约列表里
+    expect(screen.queryByRole('button', { name: 'rb.SHFE' })).toBeNull();
+  });
+
+  it('main_series 数据态：曲线 + 明细展示当日合约与换月标记', async () => {
+    archiveMocks.listSymbols.mockResolvedValue({
+      symbols: ['rb2605.SHFE'],
+      total: 1,
+      supported: true,
+      main_series: [{ venue: 'SHFE', product: 'rb', main_id: 'rb.SHFE' }],
+    });
+    dataMocks.getFuturesMainSeries.mockResolvedValue({
+      venue: 'SHFE',
+      product: 'rb',
+      total: 2,
+      roll_count: 1,
+      rows: [
+        {
+          timestamp: 1767312000000,
+          trading_date: '2026-01-02',
+          open: 3000,
+          high: 3020,
+          low: 2990,
+          close: 3000,
+          volume: 1200,
+          contract: 'RB2605.SHFE',
+          roll_flag: 0,
+        },
+        {
+          timestamp: 1767398400000,
+          trading_date: '2026-01-05',
+          open: 3010,
+          high: 3040,
+          low: 3005,
+          close: 3030,
+          volume: 1500,
+          contract: 'RB2609.SHFE',
+          roll_flag: 1,
+        },
+      ],
+    });
+
+    renderWithProviders(<FuturesArchivePane />);
+    await waitFor(() => expect(archiveMocks.listSymbols).toHaveBeenCalled());
+    // 单合约模式下 main_series 不进入可选合约列表
+    expect(screen.queryByText('rb.SHFE')).toBeNull();
+    fireEvent.click(screen.getByText('主力连续'));
+    fireEvent.click(screen.getByRole('button', { name: /查询/ }));
+
+    await waitFor(() => expect(dataMocks.getFuturesMainSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ venue: 'SHFE', product: 'rb' }),
+    ));
+    expect(await screen.findByText('RB2609.SHFE')).toBeTruthy();
+    expect(screen.getByTestId('main-series-chart')).toBeTruthy();
+    expect(screen.getByText('仅浏览/研究，不可回测')).toBeTruthy();
+    // 表头 + 换月行 chip 都会出现「换月」
+    expect(screen.getAllByText('换月').length).toBeGreaterThan(1);
+  });
+
+  it('六所筛选：主力连续品种按交易所过滤', async () => {
+    archiveMocks.listSymbols.mockResolvedValue({
+      symbols: [],
+      total: 0,
+      supported: true,
+      main_series: [
+        { venue: 'SHFE', product: 'rb', main_id: 'rb.SHFE' },
+        { venue: 'DCE', product: 'm', main_id: 'm.DCE' },
+      ],
+    });
+
+    renderWithProviders(<FuturesArchivePane />);
+    await waitFor(() => expect(archiveMocks.listSymbols).toHaveBeenCalled());
+    fireEvent.click(screen.getByText('主力连续'));
+    expect(await screen.findByRole('button', { name: 'rb.SHFE' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'm.DCE' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '大商所' }));
+    expect(screen.queryByRole('button', { name: 'rb.SHFE' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'm.DCE' })).toBeTruthy();
   });
 
   it('disabled：supported=false 时提示归档未放行，不把空集当没数据', async () => {
