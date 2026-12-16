@@ -30,7 +30,7 @@ def test_ready_combo_counts():
         ("worker", 1),
         ("research", 4),
         ("ensemble", 4),
-        ("collection", 8),  # crypto 4 + stock 4（沪/深/纽交所/纳斯达克）
+        ("collection", 9),  # crypto 4 + stock 4 + CFFEX 股指期货 1
         ("alert", 4),
     ):
         ready = [item for item in get_feature_markets(feature) if item["status"] == "ready"]
@@ -95,6 +95,7 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("collection", "stock", "XSHG", "equity")
     ensure_supported("collection", "stock", "XNYS", "equity")
     ensure_supported("collection", "stock", "XNAS", "equity")
+    ensure_supported("collection", "futures", "CFFEX", "futures")
     ensure_supported("alert", "crypto", "okx", "swap")
 
 
@@ -108,7 +109,6 @@ def test_ensure_supported_accepts_ready():
         ("worker", "stock", "XSHG", "equity", "worker_asset_class_not_supported"),
         ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
         ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
-        ("collection", "futures", "CFFEX", "futures", "futures_collection_not_ready"),
         ("collection", "stock", "BJSE", "equity", "stock_collection_not_ready"),
         ("alert", "stock", "XSHG", "equity", "alert_asset_class_not_supported"),
         ("alert", "futures", "CFFEX", "futures", "alert_asset_class_not_supported"),

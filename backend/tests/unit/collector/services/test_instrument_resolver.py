@@ -157,11 +157,13 @@ def test_mixed_asset_class_rejected(db):
     assert excinfo.value.code == "mixed_asset_class"
 
 
-def test_futures_rejected_by_capability_matrix(db):
-    """期货采集未接入 → 能力矩阵的 futures_collection_not_ready，而不是建个假任务。"""
-    with pytest.raises(CollectionInstrumentError) as excinfo:
-        resolve_collection_instruments(db, ["IF2601.CFFEX"])
-    assert excinfo.value.code == "futures_collection_not_ready"
+def test_cffex_futures_collection_is_ready(db):
+    """CFFEX 股指期货采集已放行：解析成功，身份为 futures/CFFEX。"""
+    items = resolve_collection_instruments(db, ["IF2601.CFFEX"])
+    assert items[0].asset_class == "futures"
+    assert items[0].instrument_class == "futures"
+    assert items[0].venue == "CFFEX"
+    assert items[0].raw_symbol == "IF2601"
 
 
 def test_empty_list_rejected(db):

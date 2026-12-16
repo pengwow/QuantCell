@@ -11,9 +11,9 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from importlib.metadata import version
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
-from zoneinfo import ZoneInfo
 
 PROVIDER = "akshare"
 try:
@@ -127,8 +127,12 @@ def normalize_daily_frame(
     )
 
 
-def fetch_daily_bar(raw_symbol: str, trade_date: str) -> CffexDailyBar | None:
-    """获取一个交易日的官方行情；非交易日/无该合约由日历与后续门禁区分。"""
+def fetch_daily_market_frame(trade_date: str) -> pd.DataFrame | None:
+    """获取某交易日的 CFFEX 全市场日行情（一次网络请求覆盖全部合约）。
+
+    批量采集按「天 × 全市场」抓取：一天只打一次上游，再分发给各合约。
+    空表可能是非交易日也可能是上游拦截，由调用方决定是否计入缺失。
+    """
     # 函数内 import：AKShare 是重依赖，且只在下载分支使用。
     import akshare as ak
 
@@ -136,10 +140,18 @@ def fetch_daily_bar(raw_symbol: str, trade_date: str) -> CffexDailyBar | None:
     try:
         frame = ak.futures_hist_daily_cffex(date=compact)
     except Exception as exc:
-        raise CffexDataError(f"CFFEX 官方日线获取失败 {raw_symbol} {trade_date}: {exc}") from exc
+        raise CffexDataError(f"CFFEX 官方日线获取失败 {trade_date}: {exc}") from exc
     if frame is None:
         raise CffexDataError(f"CFFEX 官方日线返回 None {trade_date}")
     if frame.empty:
+        return None
+    return frame
+
+
+def fetch_daily_bar(raw_symbol: str, trade_date: str) -> CffexDailyBar | None:
+    """获取一个交易日的官方行情；非交易日/无该合约由日历与后续门禁区分。"""
+    frame = fetch_daily_market_frame(trade_date)
+    if frame is None:
         # 空表可能是非交易日，也可能是上游拦截；下载 service 仅在日历确认的交易日调用。
         return None
     return normalize_daily_frame(frame, raw_symbol, trade_date)

@@ -114,13 +114,13 @@ async def check_kline_quality(
 
     - crypto：读 Parquet，四维全量检查
     - stock：读 `stock/{venue}/klines/1d`（market=cn_a 工作日近似 / us 真实交易日），一致性维显式 skipped
-    - futures：未接入，返回 supported=false（不编造分数）
+    - futures：读 `futures/CFFEX/klines/1d`，复用完整性/有效性/唯一性 + 结算价一致性 + 到期完整性
     """
-    if market not in {"cn_a", "us"}:
+    if market_type == "stock" and market not in {"cn_a", "us"}:
         # 非股票请求不读 market（Query 默认 cn_a 恒有值），只做取值白名单，不误伤 crypto/futures
         raise HTTPException(status_code=400, detail=f"无效的 market: {market}")
-    if market_type == "stock" and interval != "1d":
-        raise HTTPException(status_code=400, detail="股票目前只支持日线（interval=1d）")
+    if market_type in {"stock", "futures"} and interval != "1d":
+        raise HTTPException(status_code=400, detail="股票/期货目前只支持日线（interval=1d）")
     try:
         if market_type == "stock":
             from quality.stock_quality_service import check_stock_quality
@@ -131,17 +131,13 @@ async def check_kline_quality(
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)
         if market_type == "futures":
-            return ApiResponse(
-                code=0,
-                message="期货质量检查尚未接入",
-                data={
-                    "supported": False,
-                    "asset_class": "futures",
-                    "symbol": symbol,
-                    "interval": interval,
-                    "status": "unsupported",
-                },
-            )
+            from quality.futures_quality_service import check_futures_quality
+
+            try:
+                result = check_futures_quality(symbol, start, end)
+            except ValueError as exc:  # 非 CFFEX 代码 / 缺少官方生命周期
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            return ApiResponse(code=0, message="获取K线数据质量报告成功", data=result)
         from quality.kline_quality_service import KlineQualityService
         from quality.parquet_provider import ParquetDataProvider
 
@@ -441,6 +437,43 @@ def _start_us_download(
     )
 
 
+def _start_futures_download(
+    request: DownloadCryptoRequest,
+    background_tasks: BackgroundTasks,
+    items: list,
+):
+    """CFFEX 股指期货采集分派：只接受 kline/1d + 显式 start/end。"""
+    from collector.services.futures_collection import (
+        FuturesAdapterNotReady,
+        create_futures_collection_task,
+        run_futures_daily_collection,
+        validate_futures_request,
+    )
+
+    try:
+        validate_futures_request(data_type=request.data_type, intervals=request.interval)
+    except FuturesAdapterNotReady as exc:
+        # 能力没接就明说，不建一个「成功但没数据」的任务
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not request.start or not request.end:
+        raise HTTPException(status_code=400, detail="期货日线采集必须提供 start / end（YYYY-MM-DD）")
+    from market.cffex_if.provider import CffexDataError, validate_natural_days
+
+    try:
+        validate_natural_days(request.start, request.end)
+    except CffexDataError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    instrument_ids = [item.instrument_id for item in items]
+    task_id = create_futures_collection_task(symbols=instrument_ids, start=request.start, end=request.end)
+    background_tasks.add_task(run_futures_daily_collection, task_id, instrument_ids, request.start, request.end)
+    return ApiResponse(
+        code=0,
+        message="期货日线采集任务已创建",
+        data={"task_id": task_id, "asset_class": "futures", "market": "cffex_if"},
+    )
+
+
 @router.post("/download", response_model=ApiResponse)
 def download_data(
     request: DownloadCryptoRequest,
@@ -452,13 +485,15 @@ def download_data(
     - crypto：与 `/download/crypto` 完全同一条路径（任务落 `tasks.params.asset_class`）；
     - stock（沪/深/北）：走 A 股适配器（日线 + 必带 start/end）；
     - stock（XNYS/XNAS）：走美股适配器（日线 qfq + 全历史覆盖，不接受时间窗/增量）；
-    - `scope=market`：只支持美股，按目录展开（可只取未采集）；
-    - futures：能力矩阵未放行，返回 422 `futures_collection_not_ready`，**不建假任务**。
+    - futures（CFFEX）：走股指期货适配器（官方日线 + 必带 start/end）；
+    - `scope=market`：只支持美股，按目录展开（可只取未采集）。
     """
     if request.scope == "market":
         return _start_us_download(request, background_tasks, db)
 
     items = _resolve_collection_request(db, request)
+    if items[0].asset_class == "futures":
+        return _start_futures_download(request, background_tasks, items)
     if items[0].asset_class == "stock":
         from market.us.share import US_VENUES
 
@@ -576,6 +611,33 @@ def get_stock_coverage_summary(
 
     try:
         summary = get_summary(db, market)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ApiResponse(code=0, message="获取覆盖率汇总成功", data=summary)
+
+
+@router.get("/futures/coverage", response_model=ApiResponse)
+def get_futures_coverage(
+    instrument_ids: str = Query(..., description="逗号分隔的完整合约 ID（如 IF2512.CFFEX,IC2512.CFFEX）"),
+):
+    """按合约批量查询日线覆盖率（parquet footer；缺失返回 has_data=false）"""
+    from ..services.futures_archive_service import get_coverage
+
+    ids = [value for value in instrument_ids.split(",") if value]
+    try:
+        items = get_coverage(ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return ApiResponse(code=0, message="获取覆盖率成功", data={"asset_class": "futures", "items": items})
+
+
+@router.get("/futures/coverage/summary", response_model=ApiResponse)
+def get_futures_coverage_summary(db: Session = Depends(get_db)):
+    """全市场覆盖率汇总：目录 active 数 / 已采集数 / 行数 / 日期区间 / 磁盘体积"""
+    from ..services.futures_archive_service import get_coverage_summary
+
+    try:
+        summary = get_coverage_summary(db)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return ApiResponse(code=0, message="获取覆盖率汇总成功", data=summary)

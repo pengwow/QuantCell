@@ -55,7 +55,14 @@ _ARCHIVE_TASK_LABELS = {
     "archive_index_klines": "指数价格K线下载",
     "archive_premium_klines": "溢价指数K线下载",
 }
-_MARKET_LABELS = {"spot": "现货", "um": "U本位合约", "cm": "币本位合约"}
+_MARKET_LABELS = {
+    "spot": "现货",
+    "um": "U本位合约",
+    "cm": "币本位合约",
+    "cffex_if": "中金所股指期货",
+    "cn_a": "A 股",
+    "us": "美股",
+}
 
 
 def _describe_task(task_type: str, params: dict[str, Any]) -> str:
@@ -68,6 +75,13 @@ def _describe_task(task_type: str, params: dict[str, Any]) -> str:
     if task_type == "download_us":
         # 美股采集固定 qfq 日线 + 全历史覆盖，通知行直接用可读标签，不暴露内部类型名
         label = "美股日线（qfq 前复权）"
+        interval_text = "1d"
+    elif task_type == "download_futures":
+        # CFFEX 股指期货：官方日线 + 结算价口径，同样不暴露内部类型名
+        label = "期货日线（CFFEX 官方结算价）"
+        interval_text = "1d"
+    elif task_type == "download_stock":
+        label = "股票日线（不复权）"
         interval_text = "1d"
     elif task_type == "download_crypto":
         label = _DATA_TYPE_LABELS.get(params.get("data_type", "kline"), "K线数据")
@@ -759,7 +773,7 @@ def compensate_interrupted_tasks() -> int:
     for task_id, task_type, params_raw in stale:
         try:
             params = json.loads(params_raw) if params_raw else {}
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             params = {}
         _notify_terminal(
             {"task_id": task_id, "task_type": task_type or "", "params": params},

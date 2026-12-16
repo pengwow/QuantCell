@@ -329,6 +329,9 @@ class ScheduledTaskManager:
             if task_info["task_type"] == "download_crypto":
                 # 执行加密货币数据下载
                 self._download_crypto_data(task_info)
+            elif task_info["task_type"] == "download_futures":
+                # 执行 CFFEX 股指期货日线下载
+                self._download_futures_data(task_info)
             else:
                 logger.error(f"不支持的任务类型: task_type={task_info['task_type']}")
 
@@ -404,6 +407,31 @@ class ScheduledTaskManager:
         except Exception as e:
             logger.error(f"下载加密货币数据失败: error={e}")
             raise
+
+    def _download_futures_data(self, task_info: dict):
+        """执行 CFFEX 股指期货日线下载。
+
+        定时任务模型没有独立的数据区间字段：``start_time`` / ``end_time`` 复用为
+        采集区间（``last_collected_date`` 可作为增量起点）。缺区间直接报错，不猜。
+        """
+        from collector.services.futures_collection import (
+            create_futures_collection_task,
+            run_futures_daily_collection,
+        )
+
+        symbols = task_info.get("symbols") or []
+        if not symbols:
+            raise ValueError("download_futures 定时任务缺少 symbols（合约 instrument_id 列表）")
+        end = task_info.get("end_time") or datetime.now().strftime("%Y-%m-%d")
+        start = task_info.get("start_time") or task_info.get("last_collected_date")
+        if not start:
+            raise ValueError("download_futures 定时任务缺少采集区间（start_time/end_time）")
+
+        start_date, end_date = str(start)[:10], str(end)[:10]
+        # 复用采集任务表：定时触发也生成可查进度的 download_futures 任务
+        task_id = create_futures_collection_task(symbols=symbols, start=start_date, end=end_date)
+        logger.info(f"开始下载 CFFEX 股指期货日线: symbols={symbols}, {start_date}~{end_date}")
+        return run_futures_daily_collection(task_id, symbols, start_date, end_date)
 
 
 # 创建全局定时任务管理器实例
