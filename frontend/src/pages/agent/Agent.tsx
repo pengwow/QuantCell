@@ -147,7 +147,11 @@ const Agent = () => {
   };
 
   const handleNewSession = async () => {
-    await createSession();
+    const created = await createSession();
+    if (!created) {
+      message.error(t('agent_create_session_failed'));
+      return;
+    }
     message.success(t('agent_session_created'));
     setSessionDrawerOpen(false);
   };
@@ -161,8 +165,12 @@ const Agent = () => {
       cancelText: t('cancel'),
       okButtonProps: { danger: true },
       onOk: async () => {
-        await clearSession(currentSessionId);
-        message.success(t('agent_session_cleared'));
+        const cleared = await clearSession(currentSessionId);
+        if (cleared) {
+          message.success(t('agent_session_cleared'));
+        } else {
+          message.error(t('agent_clear_session_failed'));
+        }
       },
     });
   };

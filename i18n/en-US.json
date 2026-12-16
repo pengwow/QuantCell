@@ -3138,6 +3138,7 @@
   "agent_quick_diagnose_prompt": "Fetch the latest 200 one-hour klines for BTCUSDT, analyze the price trend and recent volatility, and point out key support and resistance levels.",
   "agent_session_created": "New session created",
   "agent_session_cleared": "Session cleared",
+  "agent_clear_session_failed": "Failed to clear session",
   "agent_session_deleted": "Session deleted",
   "agent_confirm_delete_session": "Delete Session",
   "agent_delete_warning_main": "You are about to delete this session. This action cannot be undone.",
