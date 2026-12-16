@@ -27,8 +27,8 @@ def test_matrix_is_complete_cartesian_product(feature):
 
 def test_ready_combo_counts():
     for feature, expected in (
-        ("backtest", 9),  # crypto 4 + stock 4 + CFFEX IF 1
-        ("worker", 2),
+        ("backtest", 14),  # crypto 4 + stock 4 + 六所期货 6
+        ("worker", 2),  # BINANCE 永续 + OKX 永续（仅 Demo）
         ("research", 4),
         ("ensemble", 4),
         ("collection", 14),  # crypto 4 + stock 4 + 六所期货 6
@@ -95,6 +95,8 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("worker", "crypto", "okx", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
     ensure_supported("backtest", "futures", "CFFEX", "futures")
+    for venue in ("SHFE", "DCE", "CZCE", "INE", "GFEX"):
+        ensure_supported("backtest", "futures", venue, "futures")
     ensure_supported("collection", "stock", "XSHG", "equity")
     ensure_supported("collection", "stock", "XNYS", "equity")
     ensure_supported("collection", "stock", "XNAS", "equity")
@@ -105,7 +107,6 @@ def test_ensure_supported_accepts_ready():
 @pytest.mark.parametrize(
     ("feature", "asset_class", "venue", "instrument_class", "code"),
     [
-        ("backtest", "futures", "SHFE", "futures", "futures_backtest_not_ready"),
         ("backtest", "stock", "BJSE", "equity", "stock_backtest_not_ready"),
         ("worker", "crypto", "BINANCE", "spot", "worker_spot_execution_not_ready"),
         ("worker", "crypto", "OKX", "spot", "worker_venue_not_supported"),

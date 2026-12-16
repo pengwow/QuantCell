@@ -10,13 +10,16 @@ from backtest.markets import (
 )
 
 
-def test_capabilities_only_exposes_cffex_if_for_futures():
+def test_capabilities_exposes_cffex_if_and_cn_futures():
     caps = {item["key"]: item for item in get_capabilities()["asset_classes"]}
     assert caps["crypto"]["status"] == "ready"
     assert caps["stock"]["status"] == "ready"
     assert caps["futures"]["status"] == "ready"
-    assert caps["futures"]["venues"] == ["CFFEX"]
-    assert caps["futures"]["instrument_classes"][0]["market"] == "cffex_if"
+    assert caps["futures"]["venues"] == ["CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"]
+    classes = {item["market"]: item for item in caps["futures"]["instrument_classes"]}
+    assert set(classes) == {"cffex_if", "cn_futures"}
+    assert classes["cffex_if"]["venues"] == ["CFFEX"]
+    assert classes["cn_futures"]["venues"] == ["SHFE", "DCE", "CZCE", "INE", "GFEX"]
 
 
 def test_crypto_single_venue_and_class_is_resolved():
@@ -59,16 +62,24 @@ def test_cffex_index_futures_resolve_with_futures_rules():
     assert selection.instrument_class == "futures"
 
 
-@pytest.mark.parametrize("instrument_id", ["T2512.CFFEX", "IF0.CFFEX", "IF888.CFFEX", "IF2512.SHFE"])
+@pytest.mark.parametrize("instrument_id", ["T2512.CFFEX", "IF0.CFFEX", "IF888.CFFEX"])
 def test_unsupported_futures_identities_rejected(instrument_id):
     venue = instrument_id.rsplit(".", 1)[1]
     with pytest.raises(MarketSelectionError):
         resolve_selection("futures", venue, [instrument_id])
 
 
-def test_other_futures_venues_stay_disabled():
-    with pytest.raises(MarketSelectionError, match="期货回测尚未接入"):
-        resolve_selection("futures", "SHFE", ["RB2605.SHFE"])
+def test_commodity_futures_resolve_with_cn_futures_profile():
+    selection = resolve_selection("futures", "SHFE", ["RB2705.SHFE"])
+    assert (selection.instrument_class, selection.currency) == ("futures", "CNY")
+    assert selection.market == "cn_futures"
+
+
+def test_main_series_id_is_explicitly_not_backtestable():
+    with pytest.raises(MarketSelectionError) as exc:
+        resolve_selection("futures", "SHFE", ["rb.SHFE"])
+    assert exc.value.code == "main_series_not_backtestable"
+    assert "主力连续" in str(exc.value)
 
 
 @pytest.mark.parametrize(

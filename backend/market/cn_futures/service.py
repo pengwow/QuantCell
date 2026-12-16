@@ -55,6 +55,9 @@ def persist_bars(db, spec, frame: pd.DataFrame, *, source: str, base_dir=None) -
     incoming = incoming.copy()
     incoming["source"] = source
     added = parquet_store.save_bars(spec.instrument_id, incoming, base_dir=base_dir)
+    no_trade_dates = frame.attrs.get("no_trade_dates") or []
+    if no_trade_dates:
+        parquet_store.save_no_trade_dates(spec.instrument_id, no_trade_dates, base_dir=base_dir)
     register_cn_futures_spec(db, spec)
     _bind_dataset(db, spec, source, int(incoming["timestamp"].min()), int(incoming["timestamp"].max()))
     db.flush()
@@ -62,6 +65,8 @@ def persist_bars(db, spec, frame: pd.DataFrame, *, source: str, base_dir=None) -
         "instrument_id": spec.instrument_id,
         "rows_fetched": len(incoming),
         "rows_added": added,
+        "dropped_rows": int(frame.attrs.get("dropped_rows") or 0),
+        "no_trade_dates": list(no_trade_dates),
     }
 
 
@@ -181,6 +186,13 @@ def fetch_symbol_frames(
 # =================== 回测数据准备 ===================
 
 
+def _today() -> str:
+    """本地交易日；当天未收盘 bar 不参与完整性判断（由调用方 monkeypatch 测试）。"""
+    from datetime import date
+
+    return date.today().isoformat()
+
+
 def prepare_cn_futures_data(
     db,
     spec,
@@ -193,9 +205,8 @@ def prepare_cn_futures_data(
     """校验单合约并返回有效区间 standard frame + 追溯 metadata。"""
     from market.cffex_if.gate import CffexCalendar, effective_window, validate_frame
 
-    directory = spec_from_directory(db, spec.instrument_id)
-    listed = directory.listed_at.isoformat() if directory.listed_at else None
-    expiry = directory.expiry.isoformat() if directory.expiry else None
+    listed = spec.listed_at or None
+    expiry = spec.last_trade_date or None
     if not expiry:
         raise CnFuturesIdentityError(f"{spec.instrument_id} 缺少最后交易日，不能回测；先同步/采集得到精确到期日")
     window = effective_window(start, end, listed or start, expiry)
@@ -210,6 +221,15 @@ def prepare_cn_futures_data(
     expected_days = calendar.between(effective_start, effective_end)
     if not expected_days:
         raise ValueError(f"{spec.instrument_id} 有效区间 {effective_start}~{effective_end} 没有交易日")
+
+    # 无成交日不是缺失交易日；当天尚未收盘的 bar 也不参与完整性判断。
+    no_trade_days = parquet_store.read_no_trade_dates(spec.instrument_id, base_dir=base_dir)
+    today = _today()
+    expected_days = [day for day in expected_days if day not in no_trade_days and day < today]
+    if not expected_days:
+        raise ValueError(
+            f"{spec.instrument_id} 有效区间 {effective_start}~{effective_end} 内没有已收盘的有效交易日"
+        )
 
     datasets = db.scalars(
         select(MarketDataDataset).where(
@@ -270,6 +290,13 @@ def prepare_cn_futures_data(
         "first_trade_date": expected_days[0],
         "last_trade_date_in_data": expected_days[-1],
         "turnover_unit": provider.TURNOVER_UNIT,
+        # DCE 新浪源无成交额，turnover/amount 恒 0；pre_settle 用 settle.shift(1) 合成
+        "turnover_source": "sina_unavailable" if dataset.source == "sina" else "exchange_official",
+        "pre_settle_source": "derived_previous_settle" if dataset.source == "sina" else "exchange_official",
+        "no_trade_days_skipped": sorted(
+            day for day in no_trade_days if effective_start <= day <= effective_end
+        ),
+        "unclosed_session_excluded": effective_end >= today,
         "daily_settlement": True,
         "cash_settlement": False,
     }

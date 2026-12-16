@@ -80,8 +80,12 @@ def _load_lifecycle(instrument_id: str, venue: str, session_factory) -> tuple[st
     return listed, expiry, Decimal(str(PRICE_TICK))
 
 
-def _check_settle_consistency(frame: pd.DataFrame, tolerance: float) -> dict[str, Any]:
-    """同合约内 ``pre_settle[t] ≈ settle[t-1]``；容差按最小跳动。"""
+def _check_settle_consistency(frame: pd.DataFrame, tolerance: float, skip_dates: set[str] | None = None) -> dict[str, Any]:
+    """同合约内 ``pre_settle[t] ≈ settle[t-1]``；容差按最小跳动。
+
+    无成交日被丢弃后，缺口后第一根 bar 的 ``pre_settle`` 指向的是被丢弃那天的
+    结算价，和「上一根 bar 的 settle」天然对不上；这些日期由 ``skip_dates`` 跳过。
+    """
     result: dict[str, Any] = {
         "status": "pass",
         "checked_records": 0,
@@ -89,6 +93,7 @@ def _check_settle_consistency(frame: pd.DataFrame, tolerance: float) -> dict[str
         "tolerance": tolerance,
         "max_deviation": 0.0,
         "violation_dates": [],
+        "skipped_after_no_trade": sorted(skip_dates or ()),
     }
     if len(frame) < 2:
         return result
@@ -101,7 +106,10 @@ def _check_settle_consistency(frame: pd.DataFrame, tolerance: float) -> dict[str
     if checked.empty:
         return result
     result["max_deviation"] = round(float(checked.max()), 4)
-    violations = ordered.loc[deviation > tolerance + 1e-9]
+    mask = deviation > tolerance + 1e-9
+    if skip_dates:
+        mask &= ~ordered["trading_date"].dt.date.astype(str).isin(skip_dates)
+    violations = ordered.loc[mask]
     if not violations.empty:
         result["status"] = "fail"
         result["violations"] = len(violations)
@@ -109,6 +117,19 @@ def _check_settle_consistency(frame: pd.DataFrame, tolerance: float) -> dict[str
             pd.Timestamp(value).date().isoformat() for value in violations["trading_date"].head(20)
         ]
     return result
+
+
+def _settle_skip_dates(frame: pd.DataFrame, no_trade_days: set[str]) -> set[str]:
+    """无成交日之后的第一根 bar：它的 pre_settle 来自被丢弃的无成交日。"""
+    if not no_trade_days or frame.empty:
+        return set()
+    bar_days = sorted({pd.Timestamp(value).date().isoformat() for value in frame["trading_date"]})
+    skip: set[str] = set()
+    for day in sorted(no_trade_days):
+        following = next((bar for bar in bar_days if bar > day), None)
+        if following is not None:
+            skip.add(following)
+    return skip
 
 
 def _check_expiry_completeness(frame: pd.DataFrame, expiry: str) -> dict[str, Any]:
@@ -131,6 +152,32 @@ def _check_expiry_completeness(frame: pd.DataFrame, expiry: str) -> dict[str, An
     return result
 
 
+def _check_turnover(frame: pd.DataFrame) -> dict[str, Any] | None:
+    """成交额覆盖：DCE 新浪源无 turnover，恒 0 是已知口径而不是数据损坏。
+
+    返回 ``None`` 表示成交额有正值、不需要单列维度；全 0 时给 ``warning``
+    （不计 fail），在下游按 0 记账并如实标注来源。
+    """
+    if frame.empty or "turnover" not in frame.columns:
+        return None
+    values = pd.to_numeric(frame["turnover"], errors="coerce")
+    if values.isna().any():
+        return {
+            "status": "warning",
+            "reason": "turnover 存在缺失值，成交额口径不可用",
+            "missing_rows": int(values.isna().sum()),
+        }
+    if (values > 0).any():
+        return None
+    sources = sorted(set(frame["source"].dropna().astype(str))) if "source" in frame.columns else []
+    return {
+        "status": "warning",
+        "reason": "上游未提供成交额（DCE 新浪源无 turnover），turnover/amount 恒为 0，不参与费用/滑点计算",
+        "sources": sources,
+        "zero_rows": len(values),
+    }
+
+
 def _summary(details: dict[str, Any]) -> dict[str, Any]:
     weighted = list(_WEIGHTED)
     skipped: list[str] = []
@@ -138,6 +185,9 @@ def _summary(details: dict[str, Any]) -> dict[str, Any]:
         skipped.append("expiry_completeness")
     else:
         weighted.append("expiry_completeness")
+    # 成交额维度只在「全 0」时出现（DCE 新浪源），以 warning 计入评分但不判失败
+    if "turnover" in details:
+        weighted.append("turnover")
     passed = sum(1 for name in weighted if details[name].get("status") == "pass")
     score = round(100 * passed / len(weighted), 1) if weighted else 0.0
     if score >= 90:
@@ -191,16 +241,30 @@ def check_futures_quality(
         }
 
     checker = KlineQualityService(None)  # 四个 check_* 都不依赖 provider
+    no_trade_days: set[str] = set()
+    if spec.venue != "CFFEX":
+        from market.cn_futures import parquet_store as cn_store
+
+        no_trade_days = cn_store.read_no_trade_dates(spec.instrument_id)
     details: dict[str, Any] = {
         "integrity": checker.check_integrity(frame),
         "validity": checker.check_validity(frame),
         "uniqueness": checker.check_uniqueness(frame),
-        "settle_consistency": _check_settle_consistency(frame, float(tick)),
+        "settle_consistency": _check_settle_consistency(
+            frame, float(tick), _settle_skip_dates(frame, no_trade_days)
+        ),
         "expiry_completeness": _check_expiry_completeness(frame, expiry),
     }
+    turnover = _check_turnover(frame)
+    if turnover is not None:
+        details["turnover"] = turnover
+    sources = set(frame["source"].dropna().astype(str)) if "source" in frame.columns else set()
     dates = pd.to_datetime(frame["trading_date"]).dt.date
     return {
         **base,
+        # DCE 新浪源 pre_settle 是 settle.shift(1) 合成值；官方源直接用交易所前结算
+        "pre_settle_source": "derived_previous_settle" if "sina" in sources else "exchange_official",
+        "turnover_source": "sina_unavailable" if turnover is not None else "exchange_official",
         "status": "ok",
         "total_records": len(frame),
         "time_range": {"start": dates.min().isoformat(), "end": dates.max().isoformat()},

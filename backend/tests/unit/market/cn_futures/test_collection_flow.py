@@ -202,3 +202,89 @@ def test_six_venue_collection_quality_and_archive(tmp_path, monkeypatch):
     # 采集后逐品种生成主力连续（单合约也生成），归档侧能列出
     main_items = futures_archive_service.list_main_series()
     assert {item["product"] for item in main_items} == {"rb", "sr", "sc", "lc", "m"}
+
+
+def test_prepare_excludes_no_trade_days_and_unclosed_session(tmp_path, monkeypatch):
+    """无成交日与当天未收盘 bar 都不参与完整性判断，其余数据正常通过门禁。"""
+    from market.cn_futures.service import prepare_cn_futures_data
+    from market.cn_futures.share import cn_futures_spec
+
+    monkeypatch.setattr(parquet_store, "get_source_data_dir", lambda: tmp_path)
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(
+            FuturesInstrument(
+                instrument_id="CU2705.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="cu2705",
+                underlying="cu",
+                status="active",
+                multiplier=5,
+                tick_size=1,
+                expiry=date(2027, 5, 17),
+                listed_at=date(2026, 11, 30),
+            )
+        )
+        session.commit()
+
+    rows = []
+    for day, settle in (("2026-12-02", 70000.0), ("2026-12-04", 70200.0)):
+        rows.append(
+            {
+                "timestamp": parquet_store.day_to_ns(day),
+                "open": settle - 100,
+                "high": settle + 100,
+                "low": settle - 200,
+                "close": settle,
+                "volume": 100,
+                "amount": 50000.0,
+                "open_interest": 1000,
+                "settle": settle,
+                "pre_settle": settle - 50,
+                "turnover": 5.0,
+                "source": "exchange_official",
+            }
+        )
+    parquet_store.save_bars("CU2705.SHFE", pd.DataFrame(rows))
+    parquet_store.save_no_trade_dates("CU2705.SHFE", {"2026-12-03"})
+    monkeypatch.setattr("market.cn_futures.service._today", lambda: "2026-12-05")
+
+    with Session(engine) as session:
+        session.add(
+            MarketDataDataset(
+                instrument_id="CU2705.SHFE",
+                venue="SHFE",
+                raw_symbol="CU2705",
+                source="exchange_official",
+                data_type="kline",
+                interval="1d",
+                adjust="raw",
+                start_ts=parquet_store.day_to_ns("2026-12-02"),
+                end_ts=parquet_store.day_to_ns("2026-12-04"),
+                provider_version="test",
+            )
+        )
+        session.commit()
+        spec = cn_futures_spec(
+            "CU2705.SHFE",
+            listed_at="2026-11-30",
+            last_trade_date="2027-05-17",
+            multiplier=5,
+            price_tick=1,
+            underlying="cu",
+        )
+        standard, metadata = prepare_cn_futures_data(
+            session,
+            spec,
+            "2026-12-02",
+            "2026-12-05",
+            calendar_dates=["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05"],
+        )
+
+    assert len(standard) == 2
+    assert metadata["no_trade_days_skipped"] == ["2026-12-03"]
+    assert metadata["unclosed_session_excluded"] is True
+    assert metadata["last_trade_date_in_data"] == "2026-12-04"

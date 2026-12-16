@@ -99,10 +99,63 @@ def test_fetch_expiries_covers_six_venues(monkeypatch):
     rows = [{"venue": "SHFE", "symbol": "cu2605"}, {"venue": "CZCE", "symbol": "SR605"}, {"venue": "DCE", "symbol": "m2605"}]
     expiries = futures_sync.fetch_expiries(rows)
     assert expiries == {
-        "CU2605": date(2026, 5, 15),
-        "SR605": date(2026, 5, 14),
-        "M2605": date(2026, 5, 13),
+        "CU2605": (date(2026, 5, 15), "official"),
+        "SR605": (date(2026, 5, 14), "official"),
+        "M2605": (date(2026, 5, 13), "sina_tail"),
     }
+
+
+def test_czce_official_failure_falls_back_to_rule(monkeypatch):
+    """官方参数 mismatched tag 时按交割月第 10 个交易日兜底，并标注 expiry_source。"""
+
+    def _boom(venue):
+        raise RuntimeError("mismatched tag")
+
+    monkeypatch.setattr(futures_sync, "_official_expiries", _boom)
+    monkeypatch.setattr(
+        futures_sync,
+        "_fetch_trade_calendar",
+        lambda: [f"2027-03-{day:02d}" for day in (1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 15)],
+    )
+    rows = [{"venue": "CZCE", "symbol": "TA703"}]
+    expiries = futures_sync.fetch_expiries(rows)
+
+    assert expiries["TA703"] == (date(2027, 3, 12), "rule_fallback_calendar")
+
+
+def test_czce_fallback_uses_weekday_estimate_when_calendar_not_covering(monkeypatch):
+    monkeypatch.setattr(futures_sync, "_official_expiries", lambda venue: {})
+    monkeypatch.setattr(futures_sync, "_fetch_trade_calendar", lambda: ["2026-12-31"])
+    rows = [{"venue": "CZCE", "symbol": "TA703"}]
+    expiries = futures_sync.fetch_expiries(rows)
+
+    expiry, source = expiries["TA703"]
+    assert source == "rule_fallback_weekday"
+    assert expiry.year == 2027 and expiry.month == 3
+
+
+def test_fetch_futures_rows_records_expiry_source(monkeypatch, tiny_floor):
+    monkeypatch.setattr(
+        futures_sync,
+        "_fetch_fee_ctp",
+        lambda: _frame(
+            [
+                {
+                    "交易所": "CZCE",
+                    "合约代码": "TA703",
+                    "品种代码": "TA",
+                    "品种名称": "PTA",
+                    "合约乘数": 5,
+                    "最小跳动": 2,
+                    "做多保证金率": 0.10,
+                    "持仓量": 20000,
+                }
+            ]
+        ),
+    )
+    rows = futures_sync.fetch_futures_rows(expiries={"TA703": (date(2027, 3, 12), "rule_fallback_calendar")})
+    assert rows[0]["expiry"] == date(2027, 3, 12)
+    assert rows[0]["expiry_source"] == "rule_fallback_calendar"
 
 
 def test_fetch_futures_rows_normalizes(monkeypatch, tiny_floor):

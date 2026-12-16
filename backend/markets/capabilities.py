@@ -37,8 +37,8 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
     "backtest": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
         *(("stock", venue, "equity") for venue in ("XSHG", "XSHE", "XNYS", "XNAS")),
-        # 仅 CFFEX IF；其他期货品种仍由下面的默认矩阵显式禁用。
-        ("futures", "CFFEX", "futures"),
+        # 期货日线回测：CFFEX 股指 + 六所商品期货（主力连续 ID 仍由 profile.parse 拒绝）
+        *(("futures", venue, "futures") for venue in ("CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX")),
     },
     # 当前只放行 USDT 永续；OKX 仅 Demo（testnet）可在应用层启动，
     # 主网 Okx live 由 ensure_worker_trading_mode 单独拒绝。

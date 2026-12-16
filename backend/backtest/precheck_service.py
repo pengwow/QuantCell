@@ -50,13 +50,14 @@ class PrecheckService:
         """
         if candle_type in ("stock", "futures"):
             if not instrument_ids:
-                raise ValueError("A 股预检必须提供完整 instrument_ids")
+                raise ValueError("证券/期货预检必须提供完整 instrument_ids")
             # 从完整 ID 的 venue 解析市场 profile（预检请求可能不带 venue）；
             # 所有标的必须属于同一市场，避免把不同市场拼进一次日历/数据集查询。
             from market.base import profile_for_instrument
-            from market.cffex_if.profile import CFFEX_IF_PROFILE  # 触发注册
-            from market.cn_a.profile import CN_A_PROFILE  # 触发注册
-            from market.us.profile import US_PROFILE  # 触发注册
+            from market.cffex_if.profile import CFFEX_IF_PROFILE
+            from market.cn_a.profile import CN_A_PROFILE
+            from market.cn_futures.profile import CN_FUTURES_PROFILE
+            from market.us.profile import US_PROFILE
 
             profile = profile_for_instrument(instrument_ids[0])
             for instrument_id in instrument_ids[1:]:

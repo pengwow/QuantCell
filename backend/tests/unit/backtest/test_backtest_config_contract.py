@@ -56,7 +56,7 @@ def test_cffex_if_requires_explicit_futures_account_and_creates_no_task():
     assert "futures_account" in str(response.json()["detail"])
 
 
-def test_non_if_futures_run_returns_400_and_creates_no_task():
+def test_main_series_futures_run_returns_explicit_not_backtestable():
     app = FastAPI()
     app.include_router(router)
     client = TestClient(app)
@@ -67,16 +67,15 @@ def test_non_if_futures_run_returns_400_and_creates_no_task():
             "backtest_config": {
                 "asset_class": "futures",
                 "venue": "SHFE",
-                "instrument_ids": ["RB2512.SHFE"],
+                "instrument_ids": ["rb.SHFE"],
                 "start_time": "2025-01-01",
                 "end_time": "2025-01-02",
                 "futures_account": {},
             },
         },
     )
-    assert response.status_code in (400, 422)
-    if response.status_code == 400:
-        assert "仅支持 CFFEX IF" in response.json()["detail"]
+    assert response.status_code == 422
+    assert "main_series_not_backtestable" in str(response.json()["detail"])
 
 
 def test_spot_pool_rejects_margin_specs_after_expansion(monkeypatch):

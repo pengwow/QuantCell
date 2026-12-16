@@ -31,10 +31,6 @@ def test_backtest_capabilities_stays_compatible_with_shared_catalog():
         new_asset = new[asset_key]
         assert old_asset["label"] == new_asset["label"]
         expected_venues = [item["key"] for item in new_asset["venues"]]
-        if asset_key == "futures":
-            # 共享目录保留全部期货交易所；回测描述符只暴露已实现的 CFFEX IF。
-            assert expected_venues == ["CFFEX", "SHFE", "DCE", "CZCE", "INE", "GFEX"]
-            expected_venues = ["CFFEX"]
         assert old_asset["venues"] == expected_venues
         # 回测描述符把 stock 展开成 cn_a/us 两个 per-market equity entry，
         # 共享 catalog 仍是单一 equity 事实；instrument class 种类（key 集合）须一致。

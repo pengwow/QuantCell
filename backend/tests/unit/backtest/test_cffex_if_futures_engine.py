@@ -241,3 +241,80 @@ def test_direct_service_if_invariants_do_not_depend_on_pydantic(overrides, messa
             data_type="kline",
             engine_config=config,
         )
+
+
+RB_INSTRUMENT_ID = "RB2705.SHFE"
+RB_SPEC = {
+    "symbol": "RB2705",
+    "currency": "CNY",
+    "multiplier": 10.0,
+    "lot_size": 1.0,
+    "price_tick": 1.0,
+    "last_trade_date": "2027-05-14",
+}
+
+
+def test_commodity_futures_full_orchestration_uses_directory_multiplier(monkeypatch):
+    """商品期货走同一条 kernel 主回路：乘数来自目录 metadata，费用来自 futures_account。"""
+    service = EventDrivenBacktestService(data_provider=None)
+    metadata = {
+        "instrument_id": RB_INSTRUMENT_ID,
+        "raw_symbol": "RB2705",
+        "currency": "CNY",
+        "multiplier": 10,
+        "lot_size": 1,
+        "price_tick": 1.0,
+        "last_trade_date": "2027-05-14",
+        "listed_at": "2026-05-15",
+        "requested_start": "2025-12-18",
+        "effective_start": "2025-12-18",
+        "effective_end": "2025-12-19",
+    }
+    loaded = {
+        RB_INSTRUMENT_ID: {
+            "data": _two_bars(),
+            "instrument_id": RB_INSTRUMENT_ID,
+            "raw_symbol": "RB2705",
+            "market_metadata": metadata,
+        }
+    }
+
+    @contextmanager
+    def fake_db():
+        yield object()
+
+    monkeypatch.setattr("utils.db_session.get_db_session", fake_db)
+    monkeypatch.setattr(
+        "market.cn_futures.service.load_cn_futures_backtest_batch",
+        lambda db, ids, start, end: (loaded, {RB_INSTRUMENT_ID: metadata}),
+    )
+    monkeypatch.setattr(
+        "backtest.strategy_loader_service.StrategyLoaderService.load_strategy",
+        staticmethod(lambda **kwargs: _BuyOnceHold(RB_INSTRUMENT_ID)),
+    )
+
+    results = service.run_backtest(
+        strategy_name="rb_probe",
+        strategy_params={},
+        instrument_ids=[RB_INSTRUMENT_ID],
+        timeframes=["1d"],
+        data_type="kline",
+        engine_config={
+            "asset_class": "futures",
+            "venue": "SHFE",
+            "interval": "1d",
+            "runner": "kernel",
+            "capital_mode": "per_symbol",
+            "initial_cash": 1_200_000.0,
+            "start_time": "2025-12-18",
+            "end_time": "2025-12-19",
+            "leverage": 1,
+            "futures_account": ACCOUNT,
+        },
+    )
+
+    entry = results[f"{RB_INSTRUMENT_ID}_1d"]
+    assert entry["market_metadata"]["last_trade_date"] == "2027-05-14"
+    assert results["account"]["currency"] == "CNY"
+    assert results["fee_model"]["multiplier"] == 10
+    assert entry["futures"]["accounts"][0]["multiplier"] == 10.0

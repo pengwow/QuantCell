@@ -81,6 +81,35 @@ def _stock_instrument_classes() -> list[dict[str, Any]]:
     return entries
 
 
+def _futures_instrument_classes() -> list[dict[str, Any]]:
+    """期货按市场拆成 cffex_if / cn_futures 两个 entry（与 stock 的 per-market 展开一致）。
+
+    CFFEX 在前：前端按 key 取第一个 ``futures`` entry 时仍看到股指期货，
+    商品期货由后端能力矩阵与 ``resolve_selection`` 放行。
+    """
+    from market.base import MARKET_PROFILES
+    from market.cffex_if.profile import CFFEX_IF_PROFILE
+    from market.cn_futures.profile import CN_FUTURES_PROFILE
+
+    entries: list[dict[str, Any]] = []
+    for market_key in ("cffex_if", "cn_futures"):
+        profile = MARKET_PROFILES[market_key]
+        entries.append(
+            {
+                "key": "futures",
+                "market": market_key,
+                "venues": [venue for venue in FUTURES_VENUES if venue in profile.venues],
+                "intervals": list(profile.allowed_intervals),
+                "capital_modes": ["per_symbol"],
+                "currency": profile.currency,
+                "supports_margin": False,
+                "requires_active_spec": True,
+                "requires_daily_settlement": True,
+            }
+        )
+    return entries
+
+
 def get_capabilities() -> dict[str, Any]:
     """回测专用旧描述符；由共享目录 + backtest 能力矩阵重建。"""
     feature_entries = get_feature_markets("backtest")
@@ -123,6 +152,8 @@ def get_capabilities() -> dict[str, Any]:
             instrument_classes.append(payload)
         if asset_key == "stock":
             instrument_classes = _stock_instrument_classes()
+        if asset_key == "futures" and ready:
+            instrument_classes = _futures_instrument_classes()
         entry: dict[str, Any] = {
             "key": asset_key,
             "label": catalog_asset["label"],
@@ -130,11 +161,6 @@ def get_capabilities() -> dict[str, Any]:
             "venues": [venue["key"] for venue in catalog_asset["venues"]],
             "instrument_classes": instrument_classes,
         }
-        if asset_key == "futures" and ready:
-            # 共享 catalog 保留全部交易所；当前回测只暴露已实现的 CFFEX IF。
-            futures_class = next(item for item in instrument_classes if item["key"] == "futures")
-            futures_class["market"] = "cffex_if"
-            entry["venues"] = ["CFFEX"]
         if disabled_reason and not (asset_key == "futures" and ready):
             entry["disabled_reason"] = disabled_reason
         asset_classes.append(entry)
@@ -182,19 +208,27 @@ def resolve_selection(
     if asset == "futures":
         ensure_supported("backtest", "futures", normalized_venue, "futures")
         # 期货规格按 venue 分派：CFFEX 股指走 cffex_if，商品期货走 cn_futures。
-        # 主力连续不是可回测合约，由各 profile.parse 拒绝（品种代码无年月）。
-        from market.base import profile_for_venue
+        from market.cn_futures.share import is_main_series
 
         if normalized_venue == "CFFEX":
             from market.cffex_if.profile import CFFEX_IF_PROFILE
+
+            profile = CFFEX_IF_PROFILE
         else:
             from market.cn_futures.profile import CN_FUTURES_PROFILE
 
-        profile = profile_for_venue(normalized_venue)
+            profile = CN_FUTURES_PROFILE
+
         for item in parsed:
             try:
                 profile.parse(str(item))
             except ValueError as exc:
+                # 主力连续（rb.SHFE）不是可回测合约：给专属 code，前端据此提示
+                if is_main_series(str(item)):
+                    raise MarketSelectionError(
+                        "main_series_not_backtestable",
+                        f"{item} 是主力连续序列，不是可回测的具体合约；请选择带年月的合约（如 RB2705.SHFE）",
+                    ) from exc
                 raise MarketSelectionError("invalid_futures_spec", str(exc)) from exc
         return ResolvedSelection(
             asset_class="futures",

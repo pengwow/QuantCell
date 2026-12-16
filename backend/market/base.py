@@ -14,8 +14,6 @@ from typing import Any
 
 from sqlalchemy import select
 
-from collector.db.models import InstrumentSpecRecord
-
 
 @dataclass(frozen=True, slots=True)
 class InstrumentSpec:
@@ -107,8 +105,12 @@ def profile_for_instrument(instrument_id: str) -> MarketProfile:
     return profile_for_venue(InstrumentId(instrument_id).venue)
 
 
-def register_spec(db, spec: InstrumentSpec) -> InstrumentSpecRecord:
+def register_spec(db, spec: InstrumentSpec):
     """幂等注册/更新；active 不被下载任务重新启用（沿用原 cn_a 语义）。"""
+    # 函数内 import：collector/__init__ 会反向 import market 模块，顶层 import
+    # 会让单独 import provider 时触发 share ↔ collector 循环导入。
+    from collector.db.models import InstrumentSpecRecord
+
     record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
     values = {
         "venue": spec.venue,
@@ -135,8 +137,10 @@ def register_spec(db, spec: InstrumentSpec) -> InstrumentSpecRecord:
     return record
 
 
-def require_active_spec(db, spec: InstrumentSpec, profile: MarketProfile) -> InstrumentSpecRecord:
+def require_active_spec(db, spec: InstrumentSpec, profile: MarketProfile):
     """回测准入：存在 + active + 身份/市场一致 + profile 期望的交易规则。"""
+    from collector.db.models import InstrumentSpecRecord
+
     record = db.scalar(select(InstrumentSpecRecord).where(InstrumentSpecRecord.instrument_id == spec.instrument_id))
     if record is None:
         if profile.spec_not_registered_message is not None:

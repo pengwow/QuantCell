@@ -29,7 +29,11 @@ class BaseSchema(BaseModel):
 
 
 class CffexIfAccountConfig(BaseSchema):
-    """CFFEX IF 固定保证金/费用假设；不是历史逐日真实费率。"""
+    """期货固定保证金/费用假设（CFFEX 股指与六所商品期货共用同一组字段）。
+
+    费率/保证金率是用户显式给出的固定假设，不是历史逐日真实规则；合约乘数与
+    最小跳动来自目录/合约规格，不在这里重复配置。
+    """
 
     model_config = {"extra": "forbid"}
 
@@ -214,7 +218,7 @@ class BacktestConfig(BaseSchema):
     )
     futures_account: CffexIfAccountConfig | None = Field(
         default=None,
-        description="CFFEX IF 固定保证金/费用假设；仅 asset_class=futures、venue=CFFEX 可用",
+        description="期货固定保证金/费用假设；仅 asset_class=futures（CFFEX 股指/商品期货）可用",
     )
 
     @model_validator(mode="after")
@@ -277,34 +281,46 @@ class BacktestConfig(BaseSchema):
                     raise ValueError(f"标的 venue {sorted(venues)} 与请求 venue={self.venue} 不一致")
             return self
 
-        if self.asset_class == "futures" and self.venue == "CFFEX":
+        if self.asset_class == "futures":
             if self.interval != "1d":
-                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 interval=1d")
+                raise ValueError("期货回测仅支持 interval=1d")
             if self.capital_mode != "per_symbol":
-                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 capital_mode=per_symbol（逐合约独立资金池）")
+                raise ValueError("期货回测仅支持 capital_mode=per_symbol（逐合约独立资金池）")
             if self.runner != "kernel":
-                raise ValueError("CFFEX IF/IH/IC/IM 回测仅支持 runner=kernel")
+                raise ValueError("期货回测仅支持 runner=kernel")
             if self.margin_specs:
-                raise ValueError("CFFEX 股指期货使用 futures_account 固定保证金率，不支持加密杠杆 margin_specs")
+                raise ValueError("期货使用 futures_account 固定保证金率，不支持加密杠杆 margin_specs")
             if self.leverage != 1.0:
-                raise ValueError("CFFEX 股指期货不支持 leverage，请使用 futures_account.margin_rate")
+                raise ValueError("期货回测不支持 leverage，请使用 futures_account.margin_rate")
             if self.futures_account is None:
                 # 固定假设必须由请求显式确认，避免把默认值伪装成历史真实费率。
-                raise ValueError("CFFEX 股指期货回测必须提供 futures_account 保证金与费用假设")
-            from market.cffex_if.share import cffex_if_instrument_id
+                raise ValueError("期货回测必须提供 futures_account 保证金与费用假设")
+            from market.base import profile_for_venue
+            from market.cffex_if.profile import CFFEX_IF_PROFILE
+            from market.cn_futures.profile import CN_FUTURES_PROFILE
+            from market.cn_futures.share import is_main_series
 
+            profile = profile_for_venue(self.venue)
             invalid = []
+            venues = set()
             for value in self.instrument_ids:
+                if is_main_series(value):
+                    raise ValueError(
+                        f"main_series_not_backtestable: {value} 是主力连续序列，"
+                        "不是可回测的具体合约；请选择带年月的合约（如 RB2705.SHFE）"
+                    )
                 try:
-                    cffex_if_instrument_id(value)
+                    venues.add(profile.parse(value).venue)
                 except ValueError:
                     invalid.append(value)
             if invalid:
-                raise ValueError(f"CFFEX 股指期货仅支持 IF/IH/IC/IM 到期合约，非法标的: {invalid}")
+                raise ValueError(f"期货回测仅支持带年月且已接入的合约，非法标的: {invalid}")
+            if len(venues) > 1:
+                raise ValueError("期货多标的首轮仅支持同 venue")
             return self
 
         if self.futures_account is not None:
-            raise ValueError("futures_account 仅适用于 asset_class=futures、venue=CFFEX 的股指期货回测")
+            raise ValueError("futures_account 仅适用于 asset_class=futures 的期货回测")
 
         if self.asset_class == "crypto" and self.instrument_ids:
             from .markets import resolve_selection
