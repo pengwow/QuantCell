@@ -253,9 +253,11 @@ describe('FuturesArchivePane', () => {
     fireEvent.click(screen.getByRole('button', { name: /查询/ }));
 
     await screen.findAllByText('settle');
-    for (const column of ['settle', 'pre_settle', 'open_interest', 'turnover']) {
+    for (const column of ['settle', 'pre_settle', 'open_interest']) {
       expect(screen.getAllByText(column).length).toBeGreaterThan(0);
     }
+    // archive/data 的 turnover 是万元，列头必须带单位（/data/klines 才是 CNY）
+    expect(screen.getAllByText('turnover（万元）').length).toBeGreaterThan(0);
   });
 
   it('disabled：supported=false 时提示归档未放行，不把空集当没数据', async () => {

@@ -40,7 +40,12 @@ export default function FuturesArchivePane() {
   // 能力未放行：接口返回 supported=false，空集不等于「没数据」
   const [unsupported, setUnsupported] = useState(false);
 
-  const columns = useArchiveColumns(rows);
+  // archive/data 的 turnover 单位是万元（/data/klines 的 turnover 是 CNY），列头必须带单位
+  const columns = useArchiveColumns(rows).map((column) =>
+    column.key === 'turnover'
+      ? { ...column, title: t('dm_futures_archive_turnover_unit') }
+      : column,
+  );
 
   const loadSymbols = useCallback(async () => {
     try {
