@@ -1,2 +1,2 @@
-# 离线 / 带上游增量的引擎 wheel 放这里（axon_quant-0.29.0-*.whl）。
+# 离线 / 带上游增量的引擎 wheel 放这里（axon_quant-0.30.0-*.whl）。
 # 存在 *.whl 时 docker/Dockerfile 优先用它，否则从 PyPI 安装。wheel 本身不入库。

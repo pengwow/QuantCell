@@ -3,7 +3,7 @@ name = "backend"
 version = "0.1.0-alpha.1"
 description = "Add your description here"
 readme = "README.md"
-# 3.15-only：与上游 axon-quant 0.27.0（requires-python=">=3.15,<3.16"）对齐，
+# 3.15-only：与上游 axon-quant 0.30.0（requires-python=">=3.15,<3.16"）对齐，
 # 避免 uv 在 3.14/3.15 跨界解析病态组合（见 docs/migration-reports/python-3.15-upgrade.md §3.4）
 requires-python = ">=3.15,<3.16"
 dependencies = [
@@ -207,14 +207,16 @@ override-dependencies = [
 # 消失，且 path 依赖存在 uv 不感知 .rs 源码变化、需 --reinstall-package 同步、
 # CI 需 checkout 上游仓库等一串坑，故回归 registry。
 # 0.28.0 起临时恢复 path 覆盖：signed-REST 迁移（ccxt 签名调用 → 引擎直连）
-# 需要引擎新增的 6 个签名端点方法。0.28.0 已于 2026-12-04 发到 PyPI，但 wheel
-# 不含 QuantCell 正在用的后续增量（InstrumentId 贯通、A 股 Equity/订单资金门禁，
-# 即 axon_quant v0.28.0..b4acae8 这 14 个提交），故 path 覆盖要等 0.29.0 上 PyPI
-# 后才撤销回归 registry。同步标准命令见项目规则：uv sync --frozen --reinstall-package axon-quant。
-# 连带影响：path 依赖存在期间，所有跑 `backend` 的 uv sync 的 CI job 都必须先备好
-# `../../axon_quant`——backend-tests.yml 已 checkout 到 `<workspace>/axon_quant`；
-# desktop-build.yml（仅 tag/手动触发）目前没备，故打 tag 前先完成 registry 回归，
-# 否则 sidecar 构建会挂在 Distribution not found。
+# 需要引擎新增的 6 个签名端点方法，之后又叠加 InstrumentId 贯通、A 股 Equity/
+# 订单资金门禁与 future_specs 期货内核参数。这些增量已随 0.30.0（2026-12-16
+# 发布，tag v0.30.0 = ba88907）上 PyPI，wheel 本身已不再是 path 覆盖的理由；
+# 当前覆盖属于待撤销的历史配置，回归 registry 需单独变更（删本节 + uv lock +
+# 删各 CI job 的 sibling checkout）。
+# 覆盖存在期间，所有跑 `backend` 的 uv sync 的 CI job 都必须先备好
+# `../../axon_quant`——backend-tests.yml、desktop-build.yml、release-bump.yml
+# 均已在 workspace 内 checkout 再 mv 到 `<workspace>/axon_quant`；漏备会挂在
+# Distribution not found。同步标准命令见项目规则：
+# uv sync --frozen --reinstall-package axon-quant。
 # conformance 门禁（tests/conformance/）是针对引擎契约的实跑断言，
 # 本地 cargo build 与 PyPI wheel 行为差异会最先在这里暴露。
 [tool.uv.sources]

@@ -129,10 +129,10 @@ config.toml           # 恢复到 /app/backend/config.toml
 
 ## 引擎来源
 
-- 默认：`uv pip install --no-deps --index-url https://pypi.org/simple axon-quant==0.29.0`。
+- 默认：`uv pip install --no-deps --index-url https://pypi.org/simple axon-quant==0.30.0`。
   显式 `--index-url` 是必要的——很多私有 PyPI 镜像没有这个包。
-- 离线 / 需要带上游增量（例如 `future_specs` 等尚未进 0.29.0 wheel 的提交）时，把
-  `axon_quant-0.29.0-*.whl` 放进 `docker/wheels/`，构建会自动优先用本地 wheel。
+- 离线 / 需要装 PyPI 上尚未发布的引擎提交时，把 `axon_quant-0.30.0-*.whl` 放进
+  `docker/wheels/`，构建会自动优先用本地 wheel。
 - wheel 平台标签是 `manylinux_2_38_x86_64`：要求基座 glibc ≥ 2.38（trixie 满足），
   且 **PyPI 没有 linux aarch64 wheel**——arm64 机器需 `platform: linux/amd64` 仿真。
 

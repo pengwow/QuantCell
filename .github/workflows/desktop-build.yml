@@ -9,7 +9,7 @@ on:
         options: [both, linux, windows]
         default: both
       axon_quant_ref:
-        description: "axon_quant 仓库 ref（默认 origin/0.29.0 头 338f56f，含 future_specs）"
+        description: "axon_quant 仓库 ref（默认 v0.30.0 发布提交 ba88907）"
         required: false
         default: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
   # 供 release-bump.yml 调用。GITHUB_TOKEN 触发的 push 不会再触发本 workflow，故 tag
@@ -33,9 +33,10 @@ on:
 
 env:
   AXON_QUANT_REPO: pengwow/axon_quant
-  # 与 backend-tests.yml 钉同一提交（origin/0.29.0 头）；必须写全 40 位 SHA，
+  # 与 backend-tests.yml 钉同一提交（v0.30.0 发布提交 ba88907）；必须写全 40 位 SHA，
   # 短 SHA 会被 actions/checkout 当分支名去 fetch 并重试三次后失败。
-  # 上游发 0.29.0 到 PyPI 后可同 backend-tests.yml 一起回归 registry 形态。
+  # backend/pyproject.toml 仍保留 path 覆盖，故这里保留 sibling checkout；回归
+  # registry 形态时与 backend-tests.yml 一起删掉这段。
   AXON_QUANT_REF_DEFAULT: "ba88907ba8905d44c2f16e68b97c49bba658f31f"
 
 jobs:

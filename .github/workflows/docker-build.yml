@@ -2,22 +2,36 @@ name: Docker Build Smoke
 
 # 只构建、不推送：验证 docker/Dockerfile 的 backend / web 两个 target 能构建，
 # 并做一次最小启动冒烟（后端 readiness + 前端首页 + 指标沙箱 bwrap）。
-# 触发：push 到 main，或 Actions -> Docker Build Smoke -> Run workflow。
+# 触发：push 到 main；影响镜像/冒烟的 PR（paths 过滤，PR 上只构建 + 冒烟，不登录
+# registry、不推送镜像）；或 Actions -> Docker Build Smoke -> Run workflow。
 
 on:
   push:
     branches: [main]
+  pull_request:
+    # 只跑会影响镜像或冒烟的路径，避免无关 PR 白烧 6GB 构建
+    paths:
+      - "docker/**"
+      - "compose.yaml"
+      - "scripts/docker-install.sh"
+      - "backend/pyproject.toml"
+      - "backend/uv.lock"
+      - "VERSION"
+      - ".github/workflows/docker-build.yml"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: docker-build-${{ github.ref }}
+  # group 带事件名：PR 与 main 各自独立，互不取消；同一 PR 的新提交仍会取消旧运行
+  group: docker-build-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
+    # 所有事件都只在本机 load 镜像（build-push-action 的 push: false），从不
+    # docker login / push；PR 上仅构建 + 冒烟。
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:

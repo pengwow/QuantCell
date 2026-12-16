@@ -142,10 +142,10 @@ for health.
 
 ## Engine source
 
-- Default: `uv pip install --no-deps --index-url https://pypi.org/simple axon-quant==0.29.0`.
+- Default: `uv pip install --no-deps --index-url https://pypi.org/simple axon-quant==0.30.0`.
   The explicit `--index-url` matters: many private PyPI mirrors do not carry this package.
-- For offline builds or when you need upstream commits (e.g. `future_specs` not yet in the 0.29.0
-  wheel), drop `axon_quant-0.29.0-*.whl` into `docker/wheels/`; the build prefers the local wheel.
+- For offline builds or engine commits not yet published to PyPI, drop
+  `axon_quant-0.30.0-*.whl` into `docker/wheels/`; the build prefers the local wheel.
 - The wheel platform tag is `manylinux_2_38_x86_64`: the base image needs glibc ≥ 2.38 (trixie
   satisfies this), and **there is no linux-aarch64 wheel on PyPI** — arm64 machines must use
   `platform: linux/amd64` emulation.
