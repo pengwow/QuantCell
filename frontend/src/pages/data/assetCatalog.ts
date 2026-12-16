@@ -102,7 +102,7 @@ const STOCK_KINDS: AssetKindSpec[] = [
 
 const FUTURES_KINDS: AssetKindSpec[] = [
   { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'ready' },
-  { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'plan' },
+  { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'ready' },
   { id: 'contractSpec', labelKey: 'dm_kind_contract_spec', status: 'plan' },
   { id: 'futuresOpenInterest', labelKey: 'dm_kind_futures_oi', status: 'plan' },
   { id: 'basis', labelKey: 'dm_kind_basis', status: 'plan' },
@@ -239,7 +239,7 @@ export const ASSET_CLASSES: AssetClassSpec[] = [
       { id: 'futuresKline', labelKey: 'dm_kind_futures_kline', status: 'ready', path: 'futures/{venue}/klines/{interval}/{contract}.parquet' },
       { id: 'futuresOpenInterest', labelKey: 'dm_kind_futures_oi', status: 'plan', path: 'futures/{venue}/oi/{contract}.parquet' },
       { id: 'contractSpec', labelKey: 'dm_kind_contract_spec', status: 'plan', path: 'futures/{venue}/contract_spec/{contract}.json' },
-      { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'plan', path: 'futures/{venue}/main/{product}.parquet' },
+      { id: 'mainContinuous', labelKey: 'dm_kind_main_continuous', status: 'ready', path: 'futures/{venue}/main/{product}.parquet' },
     ],
     tabLabelKeys: TAB_LABEL_KEYS,
     tabTitleKeys: {

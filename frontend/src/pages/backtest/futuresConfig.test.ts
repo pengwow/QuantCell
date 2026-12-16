@@ -103,6 +103,8 @@ describe('futures payload mapper', () => {
     expect(validateFuturesForm({ ...valid, instrumentIds: ['IC2512.CFFEX'] })).toBeNull();
     expect(validateFuturesForm({ ...valid, instrumentIds: ['T2512.CFFEX'] })).toBe('cffex_if_invalid_instrument');
     expect(validateFuturesForm({ ...valid, instrumentIds: ['IF888.CFFEX'] })).toBe('cffex_if_invalid_instrument');
+    // 主力连续是品种级 ID（rb.SHFE），不可作为回测标的
+    expect(validateFuturesForm({ ...valid, instrumentIds: ['rb.SHFE'] })).toBe('cffex_if_invalid_instrument');
     expect(validateFuturesForm({ ...valid, startTime: '2025-12-20', endTime: '2025-12-19' })).toBe('cffex_if_invalid_range');
     expect(validateFuturesForm({ ...valid, initialCash: 0 })).toBe('cffex_if_initial_cash_invalid');
     expect(validateFuturesForm({ ...valid, initialCash: Number.NaN })).toBe('cffex_if_initial_cash_invalid');

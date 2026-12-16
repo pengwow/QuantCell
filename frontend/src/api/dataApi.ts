@@ -149,6 +149,44 @@ export interface StockCoverageSummary {
   last_date: string | null;
 }
 
+// 商品期货主力连续（GET /data/futures/main）
+// 品种级 ID 形如 rb.SHFE，只是浏览/研究序列，不是可回测合约
+export interface FuturesMainSeriesItem {
+  venue: string;
+  product: string;
+  main_id: string;
+}
+
+export interface FuturesMainSeriesRow {
+  /** 毫秒时间戳（接口已由纳秒折算） */
+  timestamp: number;
+  trading_date?: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  amount?: number | null;
+  open_interest?: number | null;
+  settle?: number | null;
+  pre_settle?: number | null;
+  turnover?: number | null;
+  source?: string;
+  /** 当日实际选中的合约（如 RB2609.SHFE） */
+  contract?: string;
+  /** 1 = 换月日 */
+  roll_flag?: number;
+  [key: string]: unknown;
+}
+
+export interface FuturesMainSeriesData {
+  venue: string;
+  product: string;
+  rows: FuturesMainSeriesRow[];
+  total: number;
+  roll_count: number;
+}
+
 export interface ArchiveWatermarkResponse {
   success?: boolean;
   /** false = 该类别的归档根还没接（股票 / 期货），空集不代表「没数据」 */
@@ -340,6 +378,20 @@ export const dataApi = {
    */
   getStockCoverageSummary: (market: 'cn_a' | 'us'): Promise<StockCoverageSummary> => {
     return apiRequest.get('/data/stock/coverage/summary', { market });
+  },
+
+  /**
+   * 读取一个品种的主力连续（GET /data/futures/main?venue=&product=）
+   * 品种级 ID（rb.SHFE）不可作为回测标的；行内 contract / roll_flag 标明当日合约与换月
+   */
+  getFuturesMainSeries: (params: {
+    venue: string;
+    product: string;
+    start?: string;
+    end?: string;
+    refresh?: boolean;
+  }): Promise<FuturesMainSeriesData> => {
+    return apiRequest.get('/data/futures/main', params);
   },
 
   /**

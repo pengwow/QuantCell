@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Card, Col, DatePicker, Empty, Flex, Row, Select, Space, Typography } from 'antd';
 import { BarChartOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { KlineQualityReport } from '@/api/dataApi';
+import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -71,22 +72,46 @@ function ConsistencyDetails({ data }: { data: Record<string, unknown> | undefine
 export default function FuturesQualityPane() {
   const { t } = useTranslation();
   const [instruments, setInstruments] = useState<string[]>([]);
+  const [venue, setVenue] = useState<string>('all');
   const [symbol, setSymbol] = useState<string>('');
   const [range, setRange] = useState<[string, string] | null>(null);
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<KlineQualityReport | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const venues = ASSET_CLASS_BY_KEY.futures.venues;
+
+  // 六所过滤按完整 ID 后缀比对，合约大小写原样保留
+  const visibleInstruments = useMemo(
+    () => (venue === 'all'
+      ? instruments
+      : instruments.filter((id) => id.toUpperCase().endsWith(`.${venue}`))),
+    [instruments, venue],
+  );
+
+  const pickVenue = (next: string) => {
+    setVenue(next);
+    const pool = next === 'all'
+      ? instruments
+      : instruments.filter((id) => id.toUpperCase().endsWith(`.${next}`));
+    setSymbol(pool[0] ?? '');
+    setReport(null);
+    setError(null);
+  };
+
   const loadInstruments = useCallback(async () => {
     try {
       const data = await dataApi.getInstruments({ asset_class: 'futures', limit: 1000 });
       const list = (data?.items ?? []).map((item) => item.instrument_id);
+      const pool = venue === 'all'
+        ? list
+        : list.filter((id) => id.toUpperCase().endsWith(`.${venue}`));
       setInstruments(list);
-      setSymbol(list[0] ?? '');
+      setSymbol(pool[0] ?? '');
     } catch (error) {
       console.error('Load futures instruments failed:', error);
     }
-  }, []);
+  }, [venue]);
 
   useEffect(() => {
     void loadInstruments();
@@ -128,6 +153,24 @@ export default function FuturesQualityPane() {
       title={t('dm_futures_quality_title')}
       extra={
         <Space size={8} wrap>
+          <div
+            role="group"
+            aria-label={t('dm_col_venue')}
+            style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4 }}
+          >
+            {[{ value: 'all', label: t('dm_all') }, ...venues.map((value) => ({ value, label: t(`dm_venue_${value.toLowerCase()}`) }))]
+              .map((chip) => (
+                <button
+                  key={chip.value}
+                  type="button"
+                  className={`qc-ichip${venue === chip.value ? ' qc-ichip-on' : ''}`}
+                  aria-pressed={venue === chip.value}
+                  onClick={() => pickVenue(chip.value)}
+                >
+                  {chip.label}
+                </button>
+              ))}
+          </div>
           <Select
             size="small"
             showSearch
@@ -138,7 +181,7 @@ export default function FuturesQualityPane() {
               setSymbol(value);
               setReport(null);
             }}
-            options={instruments.map((item) => ({ value: item, label: item }))}
+            options={visibleInstruments.map((item) => ({ value: item, label: item }))}
             filterOption={(input, option) =>
               String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
             }

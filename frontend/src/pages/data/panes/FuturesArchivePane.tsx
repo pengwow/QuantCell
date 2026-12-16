@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Alert, App, Button, Card, DatePicker, Descriptions, Select, Space } from 'antd';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, App, Button, Card, DatePicker, Descriptions, Segmented, Select, Space } from 'antd';
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -7,7 +7,10 @@ import DataTable from '@/components/ui/DataTable';
 import { archiveApi } from '@/api/archiveApi';
 import { QcEmpty } from '@/components/ui/DataTable';
 import type { ArchiveMeta, ArchiveRow } from '@/types/data';
+import type { FuturesMainSeriesItem } from '@/api/dataApi';
 import { useArchiveColumns } from '../archiveColumns';
+import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
+import FuturesMainSeriesView from './FuturesMainSeriesView';
 
 const { RangePicker } = DatePicker;
 
@@ -27,6 +30,9 @@ export default function FuturesArchivePane() {
   const { t } = useTranslation();
   const { message } = App.useApp();
   const [symbols, setSymbols] = useState<string[]>([]);
+  const [mainSeries, setMainSeries] = useState<FuturesMainSeriesItem[]>([]);
+  const [mode, setMode] = useState<'contract' | 'main'>('contract');
+  const [venue, setVenue] = useState<string>('all');
   const [symbol, setSymbol] = useState<string>('');
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => [dayjs().subtract(90, 'day'), dayjs()]);
   const [meta, setMeta] = useState<ArchiveMeta | null>(null);
@@ -40,6 +46,32 @@ export default function FuturesArchivePane() {
   // 能力未放行：接口返回 supported=false，空集不等于「没数据」
   const [unsupported, setUnsupported] = useState(false);
 
+  const venues = ASSET_CLASS_BY_KEY.futures.venues;
+
+  // 六所过滤只按完整 ID 后缀比对；symbols 只含具体合约，主力单独走 main_series
+  const visibleSymbols = useMemo(
+    () => (venue === 'all' ? symbols : symbols.filter((id) => id.toUpperCase().endsWith(`.${venue}`))),
+    [symbols, venue],
+  );
+  const visibleMainSeries = useMemo(
+    () => (venue === 'all' ? mainSeries : mainSeries.filter((item) => item.venue === venue)),
+    [mainSeries, venue],
+  );
+
+  const pickVenue = (next: string) => {
+    setVenue(next);
+    const pool = next === 'all'
+      ? symbols
+      : symbols.filter((id) => id.toUpperCase().endsWith(`.${next}`));
+    setSymbol(pool[0] ?? '');
+    setPage(1);
+    setQueried(false);
+    setMeta(null);
+    setRows([]);
+    setTotal(0);
+    setTruncated(false);
+  };
+
   // archive/data 的 turnover 单位是万元（/data/klines 的 turnover 是 CNY），列头必须带单位
   const columns = useArchiveColumns(rows).map((column) =>
     column.key === 'turnover'
@@ -51,14 +83,18 @@ export default function FuturesArchivePane() {
     try {
       const resp = await archiveApi.listSymbols('kline', MARKET, INTERVAL, 'futures');
       const list = Array.isArray(resp?.symbols) ? resp.symbols : [];
+      const pool = venue === 'all'
+        ? list
+        : list.filter((id) => id.toUpperCase().endsWith(`.${venue}`));
       setSymbols(list);
-      setSymbol(list[0] ?? '');
+      setMainSeries(Array.isArray(resp?.main_series) ? resp.main_series : []);
+      setSymbol(pool[0] ?? '');
       setUnsupported(resp?.supported === false);
     } catch (error) {
       console.error('Load futures archive symbols failed:', error);
       message.error(t('dm_msg_fetch_symbols_list_failed'));
     }
-  }, [message, t]);
+  }, [message, t, venue]);
 
   useEffect(() => {
     void loadSymbols();
@@ -120,6 +156,40 @@ export default function FuturesArchivePane() {
 
   return (
     <>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center', marginBottom: 12 }}>
+        <Segmented
+          value={mode}
+          onChange={(value) => setMode(value as 'contract' | 'main')}
+          options={[
+            { value: 'contract', label: t('dm_futures_mode_contract') },
+            { value: 'main', label: t('dm_futures_mode_main') },
+          ]}
+        />
+        <div
+          role="group"
+          aria-label={t('dm_col_venue')}
+          style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' }}
+        >
+          <span className="qc-card-sub">{t('dm_col_venue')}</span>
+          {[{ value: 'all', label: t('dm_all') }, ...venues.map((value) => ({ value, label: t(`dm_venue_${value.toLowerCase()}`) }))]
+            .map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                className={`qc-ichip${venue === chip.value ? ' qc-ichip-on' : ''}`}
+                aria-pressed={venue === chip.value}
+                onClick={() => pickVenue(chip.value)}
+              >
+                {chip.label}
+              </button>
+            ))}
+        </div>
+      </div>
+
+      {mode === 'main' ? (
+        <FuturesMainSeriesView key={venue} items={visibleMainSeries} />
+      ) : (
+        <>
       <Card
         className="qc-card"
         title={t('dm_archive_search_title')}
@@ -134,7 +204,7 @@ export default function FuturesArchivePane() {
               value={symbol || undefined}
               placeholder={t('dm_pick_hint')}
               onChange={(value) => handleSelectSymbol(String(value))}
-              options={symbols.map((item) => ({ value: item, label: item }))}
+              options={visibleSymbols.map((item) => ({ value: item, label: item }))}
               filterOption={(input, option) =>
                 String(option?.label ?? '').toLowerCase().includes(input.toLowerCase())
               }
@@ -257,6 +327,8 @@ export default function FuturesArchivePane() {
           }
         />
       </Card>
+        </>
+      )}
     </>
   );
 }
