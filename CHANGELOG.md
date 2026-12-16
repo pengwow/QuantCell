@@ -36,10 +36,10 @@ Versions follow the release-channel state machine used by `scripts/next_version.
 
 ### Changed
 
-- **macOS left desktop CI**: without a paid Apple Developer account the app cannot be
-  signed/notarized, so no macOS package is produced by CI any more. macOS builds locally
-  (`bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build`) and is not covered by
-  the auto-updater; Windows and Linux remain CI-built.
+- **macOS builds locally**: official channels no longer ship a macOS package, so macOS is
+  built by users on their own machine (`bash desktop/scripts/build-backend.sh` +
+  `bunx @tauri-apps/cli build`); to distribute it, sign and notarize with your own Apple
+  Developer ID. macOS is not covered by the auto-updater; Windows and Linux remain CI-built.
 
 ### Documentation
 
