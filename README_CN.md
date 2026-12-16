@@ -249,14 +249,14 @@ print(result)  # dict：收益率 / 最大回撤 / 成交记录 / 权益曲线�
 | 回测 | 加密 `BINANCE` / `OKX` × 现货 / 永续，周期 `1m`–`1d` | 其余交易所与合约类别 disabled |
 | 回测 | 股票 `XSHG` / `XSHE` / `XNYS` / `XNAS`（equity），**仅日线** | 其他交易所：`stock_backtest_not_ready` |
 | 回测 | 期货 `CFFEX` IF，**仅日线** | 其他期货品种：`futures_backtest_not_ready` |
-| Worker / paper / live | 加密 `BINANCE` **仅永续** | 现货/杠杆：`worker_spot_execution_not_ready`；股票/期货：`worker_asset_class_not_supported`；OKX 不可实盘 |
+| Worker / paper / live | 加密 `BINANCE` / `OKX` **仅永续** | 现货/杠杆：`worker_spot_execution_not_ready`；股票/期货：`worker_asset_class_not_supported`；OKX 主网：`okx_live_not_ready`（仅 Demo/testnet） |
 | 研究 / 因子 / Ensemble / 指标提醒 | 仅加密 | `research_asset_class_not_ready`、`ensemble_asset_class_not_ready`、`alert_asset_class_not_supported` |
-| 数据采集 | 加密 + 股票 | 期货采集未接入 |
+| 数据采集 | 加密 + 股票 + 期货（`CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX`，**仅日线**） | 其余交易所与合约类别 disabled |
 
 需要明确的硬限制：
 
 - **股票与期货只有日线回测**：分钟级、tick 与逐档盘口撮合不在支持范围。
-- **paper / live 只支持加密永续**，且仅 Binance；paper 固定使用 Binance USDT-M 永续行情泵。
+- **paper / live 只支持加密永续**：Binance 与 OKX；OKX 仅 Demo（`trading_mode=testnet`），主网由 `ensure_worker_trading_mode` 以 `okx_live_not_ready` 拒绝。paper 行情泵按 venue 取 Binance `fapi` / OKX v5 永续。
 - **SQLite 单写者**：单 backend 副本，不要 `--scale`，`/data` 不要放网络文件系统。
 - **币本位账务是近似**：合约乘数尚未计入名义价值/盈亏（见 `backtest/engine_service.py` 的 `ponytail:` 注释）。
 - **插件无沙箱**：插件与 API 进程同权限，安装前请审阅代码。

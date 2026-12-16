@@ -6,6 +6,9 @@
         --input dist --output dist/manifest \
         --mirror-base https://mirror.example.com/quantcell
 
+--platform 与 release-bump / desktop-build 的 platform 输入保持一致：both 要求两平台产物，
+单平台只校验该平台，避免只打 Linux/Windows 时被另一平台的缺失卡住。
+
 manifest 结构（Tauri updater v2）：
     {"version": ..., "notes": ..., "pub_date": ..., "platforms": {"<target>": {"signature": ..., "url": ...}}}
 
@@ -28,6 +31,14 @@ REPO_SLUG = "pengwow/QuantCell"
 DEFAULT_PLATFORMS = {
     "windows-x86_64": "quantcell-desktop-windows-x86_64",
     "linux-x86_64": "quantcell-desktop-linux-x86_64",
+}
+
+# --platform 选项 -> 本次 workflow 期望产出的 target 列表。
+# both 保持历史行为（两平台都必须有产物）；单平台只校验自己。
+PLATFORM_TARGETS = {
+    "both": list(DEFAULT_PLATFORMS),
+    "windows": ["windows-x86_64"],
+    "linux": ["linux-x86_64"],
 }
 
 # target -> 候选产物后缀（按优先级）；签名文件固定为「产物同名 + .sig」
@@ -77,11 +88,20 @@ def main(
     output_dir: Path = typer.Option(..., "--output", help="manifest 输出目录"),
     notes: str = typer.Option("", help="更新说明，写入 manifest.notes"),
     mirror_base: str = typer.Option("", help="镜像基址；非空才生成 latest-mirror.json"),
+    platform: str = typer.Option(
+        "both", help="期望平台：both / linux / windows（与 workflow 的 platform 输入一致）"
+    ),
 ) -> None:
+    selected_targets = PLATFORM_TARGETS.get(str(platform or "both").strip().lower())
+    if selected_targets is None:
+        typer.echo(f"[error] 未知 platform: {platform}（可选 both / linux / windows）", err=True)
+        raise typer.Exit(code=2)
+
     platforms: dict[str, dict] = {}
     missing: list[str] = []
 
-    for target, dir_name in DEFAULT_PLATFORMS.items():
+    for target in selected_targets:
+        dir_name = DEFAULT_PLATFORMS[target]
         platform_dir = input_dir / dir_name
         found = (
             _find_signed_artifact(platform_dir, ARTIFACT_SUFFIXES[target])
@@ -110,7 +130,8 @@ def main(
 
     download_files: dict[str, list[dict]] = {}
     missing_bare: list[str] = []
-    for target, dir_name in DEFAULT_PLATFORMS.items():
+    for target in selected_targets:
+        dir_name = DEFAULT_PLATFORMS[target]
         platform_dir = input_dir / dir_name
         bare = (
             _find_bare_artifacts(platform_dir, BARE_FILE_PATTERNS[target])

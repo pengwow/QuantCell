@@ -63,7 +63,7 @@ description: QuantCell — AI 原生量化交易系统官方文档
 - **Ant Design 6**：企业级 UI 组件库
 - **KLineCharts / ECharts**：专业级 K 线与指标图表
 - **Monaco 编辑器**：内置代码编辑器
-- **Tauri 2 桌面端**：macOS / Windows / Linux 全平台桌面应用
+- **Tauri 2 桌面端**：Windows / Linux 提供 Release 安装包与自动更新；macOS 需本机自构建（不进 Release、不在自动更新范围）
 
 ---
 
