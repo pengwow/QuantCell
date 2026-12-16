@@ -33,7 +33,6 @@ export interface MarketSelectionFieldsProps {
   showInstrumentClass?: 'auto' | boolean;
   /** 字段排布：stack = 逐行占满（默认）；row = 挤成一行，给 inline 表单用。 */
   layout?: 'stack' | 'row';
-  venueFilter?: (venue: string) => boolean;
   disabled?: boolean;
   /** 关掉目录到达后的资产类别兜底（Worker unresolved 迁移要求用户显式重选）。 */
   autoFill?: boolean;
@@ -92,7 +91,6 @@ export default function MarketSelectionFields({
   assetClassVariant = 'select',
   showInstrumentClass = 'auto',
   layout = 'stack',
-  venueFilter,
   disabled,
   autoFill = true,
   onSelectionChange,
@@ -181,7 +179,7 @@ export default function MarketSelectionFields({
     }
 
     if (nextAsset && nextVenue === undefined) {
-      nextVenue = getSoleReadyVenue(catalog, feature, nextAsset, venueFilter);
+      nextVenue = getSoleReadyVenue(catalog, feature, nextAsset);
       if (nextVenue) nextClass = undefined;
     }
     if (nextAsset && nextVenue && nextClass === undefined) {
@@ -201,11 +199,11 @@ export default function MarketSelectionFields({
       emit({ assetClass: nextAsset, venue: nextVenue, instrumentClass: nextClass }, 'catalog');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, feature, assetField, venueField, classField, venueFilter, autoFill, assetClass]);
+  }, [catalog, feature, assetField, venueField, classField, autoFill, assetClass]);
 
   const handleAssetClassChange = (next: AssetClass) => {
     if (!catalog) return;
-    const nextVenue = getSoleReadyVenue(catalog, feature, next, venueFilter);
+    const nextVenue = getSoleReadyVenue(catalog, feature, next);
     const nextClass = nextVenue ? getSoleReadyInstrumentClass(catalog, feature, next, nextVenue) : undefined;
     form.setFieldsValue({
       [assetField]: next,
@@ -238,15 +236,12 @@ export default function MarketSelectionFields({
   );
   const assetChoice = choices.find((choice) => choice.key === assetClass);
 
-  const readyVenues = useMemo(
-    () => (catalog ? getVenueOptions(catalog, feature, assetClass, venueFilter).filter((item) => !item.disabled) : []),
-    [catalog, feature, assetClass, venueFilter],
+  // 交易所列出目录中的全部 venue：ready 可选，disabled 置灰并带 reason 文案
+  // （不再按部署配置预先过滤，后端能力矩阵放行后自动出现）。
+  const venueOptions: MarketOption[] = useMemo(
+    () => (catalog ? getVenueOptions(catalog, feature, assetClass) : []),
+    [catalog, feature, assetClass],
   );
-  const venueLabel =
-    readyVenues.find((item) => item.key === venue)?.label ??
-    findAssetClass(catalog ?? undefined, assetClass)?.venues.find((item) => item.key === venue)?.label ??
-    venue ??
-    '';
 
   const readyClasses = useMemo(
     () =>
@@ -278,11 +273,6 @@ export default function MarketSelectionFields({
         : undefined;
 
   const fieldsDisabled = Boolean(disabled) || !catalog;
-
-  const venueOptions: MarketOption[] = useMemo(() => {
-    if (!venue || readyVenues.some((item) => item.key === venue)) return readyVenues;
-    return [...readyVenues, { key: venue, label: venueLabel, disabled: true, reason: t('market_venue_disabled') }];
-  }, [readyVenues, venue, venueLabel, t]);
 
   const classOptions: MarketOption[] = useMemo(() => {
     if (!instrumentClass || readyClasses.some((item) => item.key === instrumentClass)) return readyClasses;
@@ -361,9 +351,10 @@ export default function MarketSelectionFields({
           disabled={fieldsDisabled || Boolean(assetChoice?.disabled)}
           options={venueOptions.map((option) => ({
             value: option.key,
-            label: option.label,
+            // disabled 项置灰并把 reason 文案直接写在选项里；tooltip 保留 reason code 便于排查
+            label: option.disabled ? `${option.label} · ${labelFor.reason(option.reason)}` : option.label,
             disabled: option.disabled,
-            title: option.reason,
+            title: option.disabled ? option.reason : undefined,
           }))}
           onChange={handleVenueChange}
           allowClear

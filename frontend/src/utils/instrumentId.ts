@@ -40,6 +40,10 @@ export function isInstrumentId(value: unknown): value is InstrumentId {
   }
 }
 
+// OKX 永续原生 instId 形如 BTC-USDT-SWAP；旧衍生标签还有 :SWAP / -PERP。
+// 这些都是市场后缀，不属于币种代码（与后端 instrument_migration 同口径）。
+const CRYPTO_DERIVATIVE_SUFFIXES = ['-PERP', '-SWAP', ':SWAP'] as const;
+
 /**
  * 当前加密市场的显式边界映射。instrument_class=swap 表示加密永续，canonical
  * symbol 追加 -PERP；spot 保持 raw symbol。
@@ -58,10 +62,11 @@ export function buildCryptoInstrumentId(
   if (!venue) throw new InstrumentIdError('VENUE_REQUIRED', raw);
   if (!raw || /\s/.test(raw)) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
 
-  const alreadyPerp = raw.endsWith('-PERP');
-  const compact = alreadyPerp ? raw.slice(0, -'-PERP'.length) : raw.replace(/[/_-]/g, '');
+  const derivativeSuffix = CRYPTO_DERIVATIVE_SUFFIXES.find((suffix) => raw.endsWith(suffix));
+  const code = derivativeSuffix ? raw.slice(0, -derivativeSuffix.length) : raw;
+  const compact = code.replace(/[/_-]/g, '');
   if (!compact) throw new InstrumentIdError('INVALID_INSTRUMENT_ID', raw);
-  const suffix = alreadyPerp || instrumentClass === 'swap' ? '-PERP' : '';
+  const suffix = derivativeSuffix || instrumentClass === 'swap' ? '-PERP' : '';
   return `${compact}${suffix}.${venue}`;
 }
 

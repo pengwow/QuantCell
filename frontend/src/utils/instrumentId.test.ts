@@ -21,6 +21,15 @@ describe('instrumentId', () => {
     expect(buildCryptoInstrumentId('BTCUSDT-PERP', 'binance', 'swap')).toBe('BTCUSDT-PERP.BINANCE');
   });
 
+  it('OKX USDT 永续 instId（BTC-USDT-SWAP）归一到 canonical 身份，不把 SWAP 当币种', () => {
+    expect(buildCryptoInstrumentId('BTC-USDT-SWAP', 'OKX', 'swap')).toBe('BTCUSDT-PERP.OKX');
+    expect(buildInstrumentIdForMarket('BTC-USDT-SWAP', 'crypto', 'OKX', 'swap')).toBe('BTCUSDT-PERP.OKX');
+    expect(buildCryptoInstrumentId('BTC-USDT', 'OKX', 'spot')).toBe('BTCUSDT.OKX');
+    // 旧衍生标签同样只当市场后缀；Binance 既有紧缩/分隔写法行为不变
+    expect(buildCryptoInstrumentId('BTC/USDT:SWAP', 'OKX', 'swap')).toBe('BTCUSDT-PERP.OKX');
+    expect(buildCryptoInstrumentId('BTC/USDT-SWAP', 'BINANCE', 'swap')).toBe('BTCUSDT-PERP.BINANCE');
+  });
+
   it('交易所为空时拒绝映射，不硬编码 venue', () => {
     expect(() => buildCryptoInstrumentId('BTCUSDT', undefined, 'spot')).toThrowError(
       new InstrumentIdError('VENUE_REQUIRED', 'BTCUSDT'),

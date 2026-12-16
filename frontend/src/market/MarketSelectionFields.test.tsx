@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { Form } from 'antd';
 import type { FormInstance } from 'antd';
 import '@/i18n/config';
@@ -213,6 +213,49 @@ describe('MarketSelectionFields', () => {
     await screen.findByText('该交易所暂不支持实盘');
     expect(form().getFieldValue('venue')).toBe('OKX');
     expect(form().getFieldValue('instrument_class')).toBe('swap');
+  });
+
+  it('能力矩阵放行 OKX 后编辑回显 OKX，不误报不可用', async () => {
+    const okxReady: MarketCatalog = {
+      ...catalog,
+      features: {
+        ...catalog.features,
+        worker: {
+          label: 'worker',
+          markets: catalog.features.worker.markets.map((item) =>
+            item.venue === 'OKX' && item.instrument_class === 'swap'
+              ? { ...item, status: 'ready' as const, disabled_reason: undefined }
+              : item,
+          ),
+        },
+      },
+    };
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(okxReady);
+
+    const { form } = renderFields({
+      feature: 'worker',
+      initialValues: { asset_class: 'crypto', venue: 'OKX', instrument_class: 'swap' },
+    });
+
+    await waitFor(() => expect(form().getFieldValue('venue')).toBe('OKX'));
+    expect(form().getFieldValue('instrument_class')).toBe('swap');
+    expect(screen.queryByText('该交易所暂不支持实盘')).toBeNull();
+  });
+
+  it('disabled 交易所仍列在下拉里，置灰并显示 reason 文案', async () => {
+    renderFields({ feature: 'worker' });
+
+    await waitFor(() => expect(screen.getAllByRole('combobox').length).toBeGreaterThan(1));
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[1]);
+
+    await waitFor(() => {
+      const option = [...document.querySelectorAll('.ant-select-item-option')].find((node) =>
+        node.textContent?.includes('OKX'),
+      );
+      expect(option).toBeTruthy();
+      expect(option?.className).toContain('ant-select-item-option-disabled');
+      expect(option?.textContent).toContain('该交易所暂不支持实盘');
+    });
   });
 
   it('目录失败禁用字段并给出重试', async () => {

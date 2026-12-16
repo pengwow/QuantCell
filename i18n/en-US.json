@@ -4430,6 +4430,7 @@
   "market_reason_alert_market_not_ready": "Alerts do not support this venue yet",
   "instrument_select_placeholder": "Select instrument",
   "worker_market_migration_unresolved": "This worker’s market configuration must be reselected",
+  "worker_okx_demo_notice": "OKX runs in its Demo (testnet) environment: orders go to OKX demo trading, no real funds are used",
   "market_reason_futures_collection_not_ready": "Futures collection is not available yet",
   "dm_msg_stock_use_stock_pane": "Switch to the Stock asset class to collect stocks"
 }
