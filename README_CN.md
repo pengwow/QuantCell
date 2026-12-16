@@ -168,9 +168,9 @@ cd frontend && bun run dev                                       # http://localh
 | Linux x86_64 | `quantcell_<ver>_amd64.deb` / `.AppImage` | CI（`desktop-build`），随 GitHub Release 发布 |
 | macOS arm64 / x86_64 | `.app` / `.dmg` | **仅本机自构建**，无 CI 安装包 |
 
-- macOS 已退出 CI：没有 Apple 开发者付费账号，无法签名/公证，Gatekeeper 会拦截。改在本机构建：`bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`；macOS 不在自动更新范围内（`latest.json` 只含 Windows/Linux）。
+- macOS 版本由用户在本机构建：官方渠道不提供签名/公证的 macOS 安装包；如需对外分发，请使用自己的 Apple Developer ID 完成签名与公证。构建：`bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`；macOS 不在自动更新范围内（`latest.json` 只含 Windows/Linux）。
 - CI 打包：`.github/workflows/desktop-build.yml`，入口为 `workflow_dispatch`、`v*` tag 或 `release-bump` 的 `workflow_call`。
-- 产物未签名：macOS 首次打开右键 →「打开」（或 `xattr -dr com.apple.quarantine`）；Windows 提示未知发布者时点「更多信息 → 仍要运行」。
+- Gatekeeper / SmartScreen：macOS 首次打开右键 →「打开」（或 `xattr -dr com.apple.quarantine`）；Windows 提示未知发布者时点「更多信息 → 仍要运行」。
 
 细节见 [desktop/README.md](desktop/README.md)。
 
