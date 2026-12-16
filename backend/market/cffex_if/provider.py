@@ -6,11 +6,15 @@
 
 from __future__ import annotations
 
+import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from importlib.metadata import version
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -22,6 +26,9 @@ except Exception:  # pragma: no cover - 运行环境必定声明依赖，仅防�
     PROVIDER_VERSION = "unknown"
 TURNOVER_UNIT = "CNY_10k"  # CFFEX 日行情成交额：万元
 CN_TZ = ZoneInfo("Asia/Shanghai")
+#: CFFEX 交易参数 XML（akshare 同名接口的原始上游；换用本模块解析以校验 HTTP 状态）
+_CONTRACT_INFO_URL = "http://www.cffex.com.cn/sj/jycs/{month}/{day}/index.xml"
+_INDEX_RAW_RE = re.compile(r"(IF|IH|IC|IM)(\d{4})")
 
 
 class CffexDataError(RuntimeError):
@@ -186,17 +193,96 @@ def normalize_contract_dates(frame: pd.DataFrame, raw_symbol: str) -> tuple[str,
     return listed, expiry
 
 
+def _read_url(url: str) -> bytes:
+    """抓取上游 XML；HTTP/网络/格式失败都转成 ``CffexDataError``。
+
+    akshare 的 ``futures_contract_info_cffex`` 直接 ``ET.fromstring(r.text)``，上游
+    返回 502/HTML/空串时只抛 ``syntax error: line 1, column 0``，看不出是网络还是
+    页面结构问题。这里先校验状态码与 XML 首字符，再交给解析层。
+    """
+    request = Request(
+        url,
+        headers={
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/108.0.0.0 Safari/537.36",
+            "Referer": "http://www.cffex.com.cn/jycs/",
+        },
+    )
+    try:
+        with urlopen(request, timeout=20) as response:
+            return response.read()
+    except HTTPError as exc:
+        detail = exc.read(120)
+        raise CffexDataError(f"CFFEX 交易参数 HTTP {exc.code} {url}: {detail!r}") from exc
+    except (URLError, TimeoutError, OSError) as exc:
+        raise CffexDataError(f"CFFEX 交易参数获取失败 {url}: {exc}") from exc
+
+
+def fetch_contract_info_frame(query_date: str) -> pd.DataFrame:
+    """CFFEX 交易参数（上市日 / 最后交易日），替代 akshare 未校验状态码的解析。
+
+    上游 XML 的标签层级/大小写随页面改版会变，按 ``tag.upper() == "INDEX"`` 在
+    整棵树里找记录，不依赖固定 xpath；找不到记录按失败处理，绝不返回空表。
+    """
+    compact = str(query_date).replace("-", "").strip()
+    if not re.fullmatch(r"\d{8}", compact):
+        raise CffexDataError(f"交易参数查询日必须为 YYYYMMDD: {query_date!r}")
+    url = _CONTRACT_INFO_URL.format(month=compact[:6], day=compact[6:])
+    body = _read_url(url)
+    if not body.lstrip().startswith(b"<"):
+        raise CffexDataError(f"CFFEX 交易参数返回非 XML（{url}）: {body[:120]!r}")
+    try:
+        root = ET.fromstring(body)
+    except ET.ParseError as exc:
+        raise CffexDataError(f"CFFEX 交易参数 XML 解析失败（{url}）: {exc}") from exc
+    rows = []
+    for record in (node for node in root.iter() if str(node.tag).upper() == "INDEX"):
+        values = {str(child.tag).upper(): (child.text or "").strip() for child in record}
+        rows.append(
+            {
+                "合约代码": values.get("INSTRUMENT_ID"),
+                "上市日": values.get("OPEN_DATE"),
+                "最后交易日": values.get("END_TRADING_DAY"),
+            }
+        )
+    if not rows:
+        raise CffexDataError(f"CFFEX 交易参数没有 INDEX 记录（{url}）")
+    return pd.DataFrame(rows)
+
+
+def index_future_last_trade_date(raw_symbol: str, trade_calendar: list[str] | None = None) -> tuple[date, str] | None:
+    """股指期货规则兜底：交割月第三个周五，遇非交易日顺延。
+
+    只接受 IF/IH/IC/IM 四位年月；国债期货（T/TF/TS/TL）最后交易日规则不同，返回
+    ``None`` 交给调用方明确告警。``trade_calendar`` 覆盖交割月时用真实交易日确认
+    并返回 ``rule_fallback``；未覆盖（如次年合约）退化为工作日顺延
+    ``rule_fallback_weekday``。
+    """
+    text = str(raw_symbol or "").strip().upper()
+    match = _INDEX_RAW_RE.fullmatch(text)
+    if match is None:
+        return None
+    year, month = 2000 + int(match.group(2)[:2]), int(match.group(2)[2:])
+    if not 1 <= month <= 12:
+        return None
+    first = date(year, month, 1)
+    third_friday = first + timedelta(days=(4 - first.weekday()) % 7 + 14)
+    prefix = f"{year:04d}-{month:02d}"
+    month_days = sorted(day for day in (trade_calendar or []) if str(day).startswith(prefix))
+    if month_days:
+        if third_friday.isoformat() in month_days:
+            return third_friday, "rule_fallback"
+        later = next((day for day in month_days if day > third_friday.isoformat()), None)
+        return (date.fromisoformat(later), "rule_fallback") if later is not None else None
+    weekday = third_friday
+    while weekday.weekday() >= 5:
+        weekday += timedelta(days=1)
+    return weekday, "rule_fallback_weekday"
+
+
 def fetch_contract_dates(raw_symbol: str, query_date: str) -> tuple[str, str]:
     """查询某日交易参数以取得完整生命周期；query_date 应落在合约上市后。"""
-    # 函数内 import：与日线 provider 相同，避免启动时加载 AKShare。
-    import akshare as ak
-
-    try:
-        frame = ak.futures_contract_info_cffex(date=query_date.replace("-", ""))
-    except Exception as exc:
-        raise CffexDataError(f"CFFEX 交易参数获取失败 {raw_symbol} {query_date}: {exc}") from exc
-    if frame is None or frame.empty:
-        raise CffexDataError(f"CFFEX 交易参数返回空数据 {query_date}")
+    frame = fetch_contract_info_frame(query_date)
     return normalize_contract_dates(frame, raw_symbol)
 
 

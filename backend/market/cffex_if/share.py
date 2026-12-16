@@ -106,9 +106,14 @@ def cffex_if_spec(
     *,
     listed_at: str | date | None = None,
     last_trade_date: str | date | None = None,
+    expiry_source: str | None = None,
     venue: str | None = None,
 ) -> FuturesSpec:
-    """构造 CFFEX 股指期货静态规格；生命周期缺失时由注册/准入另行拒绝。"""
+    """构造 CFFEX 股指期货静态规格；生命周期缺失时由注册/准入另行拒绝。
+
+    ``expiry_source`` 记入 spec_json（``official`` / ``rule_fallback``），让回测端
+    能区分“交易所参数”和“交割月第三个周五规则”，不再只有日期没有来源。
+    """
     instrument_id = cffex_if_instrument_id(value, venue=venue)
     raw = instrument_id.rsplit(".", 1)[0]
     rules = index_future_rules(raw)
@@ -116,6 +121,9 @@ def cffex_if_spec(
     expiry = _iso_date(last_trade_date, "last_trade_date", instrument_id)
     if listed and expiry and listed > expiry:
         raise ValueError(f"{instrument_id} 的上市日 {listed} 晚于最后交易日 {expiry}")
+    extra: dict[str, Any] = {"underlying": rules.underlying, "spec_version": SPEC_VERSION}
+    if expiry_source:
+        extra["expiry_source"] = expiry_source
     return FuturesSpec(
         instrument_id=instrument_id,
         venue=CFFEX,
@@ -132,7 +140,7 @@ def cffex_if_spec(
         listed_at=listed,
         last_trade_date=expiry,
         cash_settlement=True,
-        extra={"underlying": rules.underlying, "spec_version": SPEC_VERSION},
+        extra=extra,
     )
 
 

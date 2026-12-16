@@ -134,6 +134,108 @@ def test_czce_fallback_uses_weekday_estimate_when_calendar_not_covering(monkeypa
     assert expiry.year == 2027 and expiry.month == 3
 
 
+def _month_calendar(year: int, month: int) -> list[str]:
+    from calendar import monthrange
+
+    return [
+        f"{year:04d}-{month:02d}-{day:02d}"
+        for day in range(1, monthrange(year, month)[1] + 1)
+        if date(year, month, day).weekday() < 5
+    ]
+
+
+def test_cffex_index_products_fill_by_third_friday(monkeypatch):
+    """官方参数不可用时 IF/IH/IC/IM 各按交割月第三个周五兜底，并标注来源。"""
+    monkeypatch.setattr(futures_sync, "_official_expiries", lambda venue: {})
+    calendar = _month_calendar(2027, 3) + _month_calendar(2027, 6) + _month_calendar(
+        2027, 9
+    ) + _month_calendar(2027, 12)
+    monkeypatch.setattr(futures_sync, "_fetch_trade_calendar", lambda: calendar)
+    rows = [
+        {"venue": "CFFEX", "symbol": "IF2703"},
+        {"venue": "CFFEX", "symbol": "IH2706"},
+        {"venue": "CFFEX", "symbol": "IC2709"},
+        {"venue": "CFFEX", "symbol": "IM2712"},
+    ]
+    expiries = futures_sync.fetch_expiries(rows)
+
+    assert expiries == {
+        "IF2703": (date(2027, 3, 19), "rule_fallback"),
+        "IH2706": (date(2027, 6, 18), "rule_fallback"),
+        "IC2709": (date(2027, 9, 17), "rule_fallback"),
+        "IM2712": (date(2027, 12, 17), "rule_fallback"),
+    }
+
+
+def test_cffex_official_expiry_wins_over_rule(monkeypatch):
+    monkeypatch.setattr(
+        futures_sync, "_official_expiries", lambda venue: {"IF2703": date(2027, 3, 18)}
+    )
+    rows = [{"venue": "CFFEX", "symbol": "IF2703"}]
+    assert futures_sync.fetch_expiries(rows)["IF2703"] == (date(2027, 3, 18), "official")
+
+
+def test_cffex_treasury_futures_do_not_use_index_rule(monkeypatch):
+    """国债期货（T/TF/TS/TL）最后交易日规则不同，不能套用股指第三个周五。"""
+    monkeypatch.setattr(futures_sync, "_official_expiries", lambda venue: {})
+    monkeypatch.setattr(futures_sync, "_fetch_trade_calendar", lambda: _month_calendar(2027, 3))
+    rows = [{"venue": "CFFEX", "symbol": "T2703"}, {"venue": "CFFEX", "symbol": "IF2703"}]
+    expiries = futures_sync.fetch_expiries(rows)
+
+    assert "T2703" not in expiries
+    assert expiries["IF2703"] == (date(2027, 3, 19), "rule_fallback")
+
+
+def test_sync_backfills_stale_cffex_expiry(db, monkeypatch, tiny_floor):
+    """库里遗留的空到期日（已到期/摘牌）下次同步按规则回填，不只修当前挂牌合约。"""
+    db.add(
+        FuturesInstrument(
+            instrument_id="IF2512.CFFEX",
+            asset_class="futures",
+            instrument_class="futures",
+            venue="CFFEX",
+            raw_symbol="IF2512",
+            name="沪深300 IF2512",
+            status="active",
+            underlying="IF",
+            multiplier=300,
+            tick_size=0.2,
+            margin_rate=0.12,
+            expiry=None,
+            is_main=False,
+        )
+    )
+    db.commit()
+    monkeypatch.setattr(futures_sync, "fetch_expiries", lambda rows: {})
+    monkeypatch.setattr(
+        futures_sync,
+        "_fetch_fee_ctp",
+        lambda: _frame(
+            [
+                {
+                    "交易所": "CFFEX",
+                    "合约代码": "IF2612",
+                    "品种代码": "IF",
+                    "品种名称": "沪深300",
+                    "合约乘数": 300,
+                    "最小跳动": 0.2,
+                    "做多保证金率": 0.12,
+                    "持仓量": 100000,
+                }
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        futures_sync, "_fetch_trade_calendar", lambda: _month_calendar(2025, 12)
+    )
+
+    futures_sync.sync_futures(db)
+
+    stale = db.get(FuturesInstrument, "IF2512.CFFEX")
+    assert stale.status == "delisted"
+    assert stale.expiry == date(2025, 12, 19)
+
+
 def test_fetch_futures_rows_records_expiry_source(monkeypatch, tiny_floor):
     monkeypatch.setattr(
         futures_sync,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date
 
 import pandas as pd
 import pytest
@@ -13,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 import strategy.models  # noqa: F401  create_all 前必须注册 ORM 模型
 import worker.models  # noqa: F401
 from collector.db.database import Base
-from collector.db.models import MarketDataDataset
+from collector.db.models import FuturesInstrument, MarketDataDataset
 from collector.services import futures_collection
 from market.cffex_if import parquet_store, provider
 
@@ -205,6 +206,89 @@ def test_lifecycle_failure_is_isolated(monkeypatch):
 
     assert summary["succeeded"] == 1 and summary["failed"] == 1
     assert "IC2512.CFFEX" in summary["errors"][0]
+
+
+def test_lifecycle_falls_back_to_directory_when_official_params_down(monkeypatch, db_engine):
+    """官方交易参数不可用时，用目录已确认的生命周期继续采集并标注 rule_fallback。"""
+    manager = _FakeManager()
+    monkeypatch.setattr(futures_collection, "task_manager", manager)
+    monkeypatch.setattr(
+        futures_collection.provider,
+        "fetch_contract_dates",
+        lambda raw, day: (_ for _ in ()).throw(provider.CffexDataError("syntax error")),
+    )
+    monkeypatch.setattr(
+        futures_collection.provider, "fetch_daily_market_frame", lambda day: _market_frame(("IF2512",))
+    )
+
+    @contextmanager
+    def _session():
+        with Session(db_engine) as session:
+            yield session
+
+    monkeypatch.setattr(futures_collection, "SessionLocal", _session)
+    with Session(db_engine) as session:
+        session.add(
+            FuturesInstrument(
+                instrument_id="IF2512.CFFEX",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="CFFEX",
+                raw_symbol="IF2512",
+                name="沪深300 IF2512",
+                status="active",
+                underlying="IF",
+                multiplier=300,
+                tick_size=0.2,
+                margin_rate=0.12,
+                listed_at=date(2025, 4, 21),
+                expiry=date(2025, 12, 19),
+                is_main=False,
+            )
+        )
+        session.commit()
+
+    captured: dict = {}
+
+    def _persist(db, spec, bars, **_kwargs):
+        captured["spec"] = spec
+        return {"rows_added": len(bars), "rows_fetched": len(bars)}
+
+    monkeypatch.setattr(futures_collection, "persist_cffex_bars", _persist)
+
+    summary = futures_collection.run_futures_daily_collection(
+        "task-1", ["IF2512.CFFEX"], "2025-12-01", "2025-12-01"
+    )
+
+    assert summary["succeeded"] == 1 and summary["failed"] == 0
+    spec = captured["spec"]
+    assert (spec.listed_at, spec.last_trade_date) == ("2025-04-21", "2025-12-19")
+    assert spec.extra["expiry_source"] == "rule_fallback"
+
+
+def test_lifecycle_rejects_without_official_or_directory(monkeypatch, db_engine):
+    """官方不可用且目录没有生命周期时仍然拒绝，不能凭空猜上市日。"""
+    manager = _FakeManager()
+    monkeypatch.setattr(futures_collection, "task_manager", manager)
+    monkeypatch.setattr(
+        futures_collection.provider,
+        "fetch_contract_dates",
+        lambda raw, day: (_ for _ in ()).throw(provider.CffexDataError("syntax error")),
+    )
+
+    @contextmanager
+    def _session():
+        with Session(db_engine) as session:
+            yield session
+
+    monkeypatch.setattr(futures_collection, "SessionLocal", _session)
+
+    summary = futures_collection.run_futures_daily_collection(
+        "task-1", ["IF2512.CFFEX"], "2025-12-01", "2025-12-01"
+    )
+
+    assert summary["succeeded"] == 0 and summary["failed"] == 1
+    assert "目录缺少上市日/最后交易日" in summary["errors"][0]
 
 
 @pytest.fixture()

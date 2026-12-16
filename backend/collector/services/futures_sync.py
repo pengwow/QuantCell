@@ -7,7 +7,9 @@ CZCE/CFFEX/DCE/SHFE/INE/GFEX 六所全部挂牌合约（约 880 行），且自�
 
 最后交易日改为「精确到期日」：SHFE/INE 用官方「到期日」，CZCE/CFFEX/GFEX 用
 「最后交易日」；DCE 官方接口 412，按已验证规则用新浪日线尾 bar 日期兜底（仅当
-该合约已停止交易，尾 bar 才等于官方最后交易日）。不再用「交付月月末」近似。
+该合约已停止交易，尾 bar 才等于官方最后交易日）。CFFEX 官方交易参数不可用时，
+股指期货（IF/IH/IC/IM）按「交割月第三个周五、遇非交易日顺延」兜底并标注
+``expiry_source=rule_fallback``；国债期货不套用该规则。不再用「交付月月末」近似。
 同步只 insert/update，摘牌合约置 status='delisted' 保留，不物理删除。
 """
 
@@ -59,7 +61,11 @@ def _official_expiry_frame(venue: str) -> tuple[Any, str] | None:
     if venue == "CZCE":
         return ak.futures_contract_info_czce(date=day), "最后交易日"
     if venue == "CFFEX":
-        return ak.futures_contract_info_cffex(date=day), "最后交易日"
+        # 换用 provider 自带解析：akshare 版本不校验 HTTP 状态，上游 502/HTML 会被
+        # 直接喂给 ElementTree 并报无上下文的 "syntax error: line 1, column 0"。
+        from market.cffex_if import provider as cffex_provider
+
+        return cffex_provider.fetch_contract_info_frame(day), "最后交易日"
     if venue == "GFEX":
         return ak.futures_contract_info_gfex(), "最后交易日"
     return None
@@ -187,6 +193,18 @@ def _czce_expiry_from_rule(raw_symbol: str, trade_calendar: list[str] | None) ->
     return estimate, "rule_fallback_weekday"
 
 
+def _cffex_index_expiry(raw_symbol: str, trade_calendar: list[str] | None) -> tuple[date, str] | None:
+    """CFFEX 股指期货规则兜底：交割月第三个周五，遇非交易日顺延。
+
+    规则只覆盖 IF/IH/IC/IM；国债期货（T/TF/TS/TL）返回 None，由调用方告警而不是
+    套用股指规则。交易日历覆盖交割月时标 ``rule_fallback``，否则按工作日顺延标
+    ``rule_fallback_weekday``。
+    """
+    from market.cffex_if import provider as cffex_provider
+
+    return cffex_provider.index_future_last_trade_date(raw_symbol, trade_calendar)
+
+
 def _fetch_trade_calendar() -> list[str] | None:
     """国内期货交易日历；失败只降级到工作日估算，不让整批同步失败。"""
     from market.cffex_if import provider as cffex_provider
@@ -194,7 +212,7 @@ def _fetch_trade_calendar() -> list[str] | None:
     try:
         return cffex_provider.fetch_trade_calendar()
     except Exception as exc:
-        logger.warning(f"交易日历获取失败，郑商所到期日改用工作日估算: {exc}")
+        logger.warning(f"交易日历获取失败，规则兜底到期日改用工作日估算: {exc}")
         return None
 
 
@@ -202,8 +220,9 @@ def fetch_expiries(rows: list[dict]) -> dict[str, tuple[date, str]]:
     """按交易所批量取精确最后交易日；返回 ``{raw: (date, source)}``。
 
     ``source`` 取值：``official``（交易所参数）、``sina_tail``（DCE 已停牌新浪
-    尾 bar）、``rule_fallback_calendar`` / ``rule_fallback_weekday``（郑商所规则
-    兜底）。单所/单合约失败只影响自身，但不会把失败伪装成“该合约没有到期日”。
+    尾 bar）、``rule_fallback`` / ``rule_fallback_weekday``（CZCE 交割月第 N 个
+    交易日、CFFEX 股指交割月第三个周五）。单所/单合约失败只影响自身，但不会把
+    失败伪装成“该合约没有到期日”：仍无值会逐条打 warning。
     """
     by_venue: dict[str, list[str]] = {}
     for row in rows:
@@ -227,15 +246,18 @@ def fetch_expiries(rows: list[dict]) -> dict[str, tuple[date, str]]:
             if expiry is not None:
                 expiries[symbol.upper()] = (expiry, "official")
                 continue
-            if venue != "CZCE":
+            if venue not in ("CZCE", "CFFEX"):
                 continue
             if trade_calendar is None:
                 trade_calendar = _fetch_trade_calendar() or []
-            fallback = _czce_expiry_from_rule(symbol, trade_calendar)
+            if venue == "CFFEX":
+                fallback = _cffex_index_expiry(symbol, trade_calendar)
+            else:
+                fallback = _czce_expiry_from_rule(symbol, trade_calendar)
             if fallback is not None:
                 expiries[symbol.upper()] = fallback
             else:
-                logger.warning(f"CZCE {symbol} 到期日无官方值且规则兜底失败，保留空值")
+                logger.warning(f"{venue} {symbol} 到期日无官方值且规则兜底失败，保留空值")
     return expiries
 
 
@@ -368,12 +390,22 @@ def sync_futures(db: Session) -> dict:
 
     # 库里 active 但已不在当前挂牌列表 → 摘牌；只置状态不删行（stale 从预载 map 派生，省一次全表查询）
     stale = [item for item in existing.values() if item.status == "active" and item.instrument_id not in seen]
+    stale_calendar: list[str] | None = None
     for item in stale:
-        # 摘牌 DCE 合约：此时新浪尾 bar 已停止更新，可安全回填精确最后交易日
-        if item.venue == "DCE" and item.expiry is None:
-            expiry = _dce_expiry_from_sina(item.raw_symbol)
-            if expiry is not None:
-                item.expiry = expiry
+        if item.expiry is None:
+            if item.venue == "DCE":
+                # 摘牌 DCE 合约：此时新浪尾 bar 已停止更新，可安全回填精确最后交易日
+                expiry = _dce_expiry_from_sina(item.raw_symbol)
+                if expiry is not None:
+                    item.expiry = expiry
+            elif item.venue == "CFFEX":
+                # 历史遗留的空到期日（含已到期合约）同样按股指规则回填，避免一次同步
+                # 只修当前挂牌合约、库里旧合约仍永远为空。
+                if stale_calendar is None:
+                    stale_calendar = _fetch_trade_calendar() or []
+                fallback = _cffex_index_expiry(item.raw_symbol, stale_calendar)
+                if fallback is not None:
+                    item.expiry = fallback[0]
         item.status = "delisted"  # futures 表无 delisted_at 列，到期日已在 expiry 字段
     db.commit()
 

@@ -101,7 +101,7 @@ def download_cffex_if_daily(
     # 查询日必须在合约生命周期内；优先用请求起点，避免到期后查询参数为空。
     query_day = start
     listed, expiry = fetch_contract(raw, query_day)
-    spec = cffex_if_spec(instrument_id, listed_at=listed, last_trade_date=expiry)
+    spec = cffex_if_spec(instrument_id, listed_at=listed, last_trade_date=expiry, expiry_source="official")
     if end > expiry:
         raise provider.CffexDataError(
             f"{instrument_id} 请求结束日 {end} 晚于官方最后交易日 {expiry}；下载区间不能包含到期后的不存在行情"
