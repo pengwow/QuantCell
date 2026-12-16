@@ -33,7 +33,9 @@ import {
 import { useTranslation } from 'react-i18next';
 
 import { useWorkerStore } from '../../store/workerStore';
-import { strategyApi, configApi } from '../../api';
+import { strategyApi } from '../../api';
+import { buildWorkerTradingConfig } from './tradingConfigPayload';
+import OkxDemoNotice from './OkxDemoNotice';
 import { getRiskControl, getStrategyParameters, getWorkerParamOverrides, updateStrategyParameters, updateWorkerParamOverrides, upsertRiskControl } from '../../api/workerApi';
 import RiskControlForm, {
   EMPTY_RISK_VALUES,
@@ -152,9 +154,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
   const [strategies, setStrategies] = useState<StrategyInfo[]>([]);
   const [loadingStrategies, setLoadingStrategies] = useState(false);
 
-  // 交易所相关
-  const [exchanges, setExchanges] = useState<{ value: string; label: string }[]>([]);
-
   // 交易相关
 
   // 策略参数
@@ -219,7 +218,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
       setMarketUnresolved(tc?.migration_status === 'unresolved');
       setMarketMigrationError(tc?.migration_error);
       fetchStrategies();
-      fetchExchanges();
       fetchRiskControl();
 
       const workerId = worker.id;
@@ -484,47 +482,6 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
     }
   };
 
-  // 获取已启用的交易所列表
-  const fetchExchanges = async () => {
-    try {
-      // GET /config/ 返回按 name 分组的配置：
-      // { exchange: { 'exchange.binance.is_enabled': 'true', 'exchange.binance.name': 'Binance', ... } }
-      const response = await configApi.getConfig();
-      const exchangeGroup =
-        response && typeof response.exchange === 'object' && response.exchange !== null
-          ? (response.exchange as Record<string, string>)
-          : {};
-
-      // 解析启用状态的交易所：key 形如 exchange.<scope>.is_enabled
-      const enabledExchanges: { value: string; label: string }[] = [];
-      for (const [key, value] of Object.entries(exchangeGroup)) {
-        const parts = key.split('.');
-        if (parts[0] === 'exchange' && parts[2] === 'is_enabled' && value === 'true') {
-          const scope = parts[1];
-          const name = exchangeGroup[`exchange.${scope}.name`] || scope;
-          enabledExchanges.push({ value: scope.toUpperCase(), label: name });
-        }
-      }
-
-      if (enabledExchanges.length === 0) {
-        setExchanges([
-          { value: 'BINANCE', label: 'Binance' },
-          { value: 'OKX', label: 'OKX' },
-          { value: 'BYBIT', label: 'Bybit' },
-        ]);
-      } else {
-        setExchanges(enabledExchanges);
-      }
-    } catch (error) {
-      console.error('获取交易所列表失败:', error);
-      setExchanges([
-        { value: 'BINANCE', label: 'Binance' },
-        { value: 'OKX', label: 'OKX' },
-        { value: 'BYBIT', label: 'Bybit' },
-      ]);
-    }
-  };
-
   // 处理表单提交
   const handleSubmit = async () => {
     if (!worker) return;
@@ -611,14 +568,7 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         strategy_file_name: strategyFileName,
         strategy_name: strategyName,
         // 交易参数统一走 trading_config（旧扁平字段已被后端 extra="forbid" 拒绝）
-        trading_config: {
-          asset_class: values.asset_class,
-          venue: values.venue,
-          instrument_class: values.instrument_class,
-          instruments_config: { type: 'instruments', instrument_ids: instrumentIds },
-          interval: values.interval,
-          trading_mode: values.trading_mode,
-        },
+        trading_config: buildWorkerTradingConfig(values, instrumentIds),
         config: {
           initial_capital: values.initial_capital || 10000,
           max_position_size: values.max_position_size || 0.1,
@@ -836,10 +786,12 @@ const WorkerEditModal: React.FC<WorkerEditModalProps> = ({
         )}
         <MarketSelectionFields
           feature="worker"
-          venueFilter={(venue) => exchanges.some((item) => item.value === venue)}
           autoFill={!marketUnresolved}
           onSelectionChange={handleMarketSelectionChange}
         />
+
+        {/* OKX 仅接 Demo（testnet）执行环境，选中即显式标注 */}
+        <OkxDemoNotice venue={watchedVenue} />
 
         <Row gutter={16}>
           <Col span={12}>
