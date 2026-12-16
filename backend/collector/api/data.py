@@ -657,6 +657,7 @@ def get_futures_main(
             message="获取主力连续列表成功",
             data={"items": items, "total": len(items)},
         )
+    refresh = refresh is True
     if not venue or not is_cn_futures_venue(venue):
         raise HTTPException(status_code=400, detail="读取主力连续必须提供商品期货 venue（SHFE/DCE/CZCE/INE/GFEX）")
     if refresh:
