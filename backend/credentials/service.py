@@ -29,15 +29,23 @@ class CredentialsService:
         self.fingerprint = fingerprint or get_machine_fingerprint()
         self.store = CredentialsStore(self.db_path)
 
-    def add_account(self, name: str, exchange: str, api_key: str, api_secret: str) -> Account:
+    def add_account(
+        self,
+        name: str,
+        exchange: str,
+        api_key: str,
+        api_secret: str,
+        passphrase: str | None = None,
+    ) -> Account:
         """新增账号（加密入库）。
 
-        ponytail: 此方法是唯一接受明文 api_secret 的入口
+        ponytail: 此方法是唯一接受明文 api_secret 的入口；passphrase 仅 OKX 使用。
         """
         cred_id = self.store.create_credential(
             encrypt_secret(api_key),
             encrypt_secret(api_secret),
             self.fingerprint,
+            encrypt_secret(passphrase) if passphrase else None,
         )
         acct_id = self.store.create_account(name, exchange, cred_id)
         return Account(
@@ -49,10 +57,20 @@ class CredentialsService:
 
     def get_credential(self, name: str) -> tuple[str, str]:
         """按账号名取凭证（自动解密），返回 (api_key, api_secret)。"""
+        api_key, api_secret, _ = self.get_credential_bundle(name)
+        return api_key, api_secret
+
+    def get_credential_bundle(self, name: str) -> tuple[str, str, str | None]:
+        """按账号名取全套凭证，返回 (api_key, api_secret, passphrase)。
+
+        passphrase 仅 OKX 账号有值；旧账号/其他交易所为 None。
+        """
         cred = self.store.get_credential_by_account(name)
+        passphrase_enc = cred.get("passphrase_enc")
         return (
             decrypt_secret(cred["api_key_enc"]),
             decrypt_secret(cred["api_secret_enc"]),
+            decrypt_secret(passphrase_enc) if passphrase_enc else None,
         )
 
     def list_accounts(self) -> list[Account]:

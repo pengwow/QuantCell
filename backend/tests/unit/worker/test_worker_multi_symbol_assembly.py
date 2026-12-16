@@ -87,12 +87,33 @@ def test_paper_rejects_spot_ids_before_driver_construction(monkeypatch, ids):
 
 @pytest.mark.parametrize(
     ("exchange", "instrument_id"),
-    [("okx", "BTCUSDT-PERP.OKX"), (None, "BTCUSDT-PERP.OKX"), ("binance", "BTCUSDT-PERP.OKX")],
+    [(None, "BTCUSDT-PERP.OKX"), ("binance", "BTCUSDT-PERP.OKX")],
 )
-def test_paper_rejects_non_binance_feed_and_venue(exchange, instrument_id):
+def test_paper_rejects_cross_venue_feed(monkeypatch, exchange, instrument_id):
+    from axon_quant import worker as axon_worker
+
+    monkeypatch.setattr(axon_worker, "PaperDriver", _FakeDriver)
     instances = {instrument_id: _FakeStrategy(instrument_id)}
-    with pytest.raises(ValueError, match="venue=BINANCE"):
+    with pytest.raises(ValueError, match="仅支持 binance / okx"):
         StrategyManager()._assemble_rule_paper_driver(1, instances, {}, "1m", [instrument_id], exchange=exchange)
+
+
+def test_paper_okx_swap_uses_venue_symbol(monkeypatch):
+    """OKX paper 复用同一 PaperDriver，只需把统一 ID 映射成原生 instId。"""
+    from axon_quant import worker as axon_worker
+
+    monkeypatch.setattr(axon_worker, "PaperDriver", _FakeDriver)
+    monkeypatch.setattr("worker.strategy_manager.apply_risk_config", lambda *a, **k: False)
+    instrument_id = "BTCUSDT-PERP.OKX"
+    driver, _ = StrategyManager()._assemble_rule_paper_driver(
+        1,
+        {instrument_id: _FakeStrategy(instrument_id)},
+        {},
+        "1m",
+        [instrument_id],
+        exchange="okx",
+    )
+    assert driver.kwargs["raw_symbols"] == ["BTC-USDT-SWAP"]
 
 
 def test_paper_replay_options_require_explicit_events_and_safe_path(monkeypatch, tmp_path):

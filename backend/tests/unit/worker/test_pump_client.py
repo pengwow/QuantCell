@@ -64,6 +64,38 @@ def _patch_opener(monkeypatch, rows) -> _FakeOpener:
     return fake
 
 
+class TestFetchOkxKlines:
+    """OKX 公共 K 线：降序响应 → 升序、confirm=1 才收市。"""
+
+    def test_okx_rows_sorted_and_unconfirmed_dropped(self, monkeypatch):
+        payload = {
+            "code": "0",
+            "msg": "",
+            "data": [
+                # 最新一根未收市（confirm=0），必须丢弃
+                ["1700007200000", "50200", "50300", "50100", "50250", "11", "0", "0", "0"],
+                ["1700003600000", "50050", "50300", "50000", "50200", "12", "0", "0", "1"],
+                ["1700000000000", "50000", "50100", "49900", "50050", "10", "0", "0", "1"],
+            ],
+        }
+        fake = _FakeOpener(json.dumps(payload).encode("utf-8"))
+        monkeypatch.setattr(pump_client, "PAPER_NO_PROXY_OPENER", fake)
+
+        rows = fetch_paper_klines("BTC-USDT-SWAP", "1h", 3, venue="OKX")
+
+        assert fake.last_url is not None
+        assert "instId=BTC-USDT-SWAP" in fake.last_url
+        assert "bar=1H" in fake.last_url
+        assert [row["open_time"] for row in rows] == [1700000000000, 1700003600000]
+        assert rows[-1]["close"] == pytest.approx(50200.0)
+
+    def test_okx_error_code_raises(self, monkeypatch):
+        fake = _FakeOpener(json.dumps({"code": "51000", "msg": "Parameter instId error"}).encode("utf-8"))
+        monkeypatch.setattr(pump_client, "PAPER_NO_PROXY_OPENER", fake)
+        with pytest.raises(ValueError, match="OKX klines 响应异常"):
+            fetch_paper_klines("BTC-USDT-SWAP", "1h", 2, venue="OKX")
+
+
 class TestFetchPaperKlines:
     def test_fetch_returns_typed_rows(self, monkeypatch):
         fake = _patch_opener(monkeypatch, _RAW_ROWS)

@@ -41,6 +41,7 @@ from datetime import datetime
 from hashlib import sha1
 
 from exchange.axon_exchange_adapter import build_signed_binance_adapter
+from exchange.okx.rest import build_signed_okx_adapter
 from utils.config_manager import get_flag, load_system_configs
 from utils.db_session import get_db_session
 from utils.logger import LogType, get_logger
@@ -162,44 +163,64 @@ class LiveTradeSync:
         api_secret: str,
         instrument_ids: list[str],
         testnet: bool = True,
+        venue: str = "BINANCE",
+        passphrase: str | None = None,
     ):
         """构造轮询器。
 
         Args:
             worker_id: 落库归属的 worker
-            api_key/api_secret: 已由 StrategyManager 从 CredentialsService 取得的凭证
-            instrument_ids: 完整统一标的 ID；交易所请求由 to_raw_symbol 转换
-            testnet: 与 LiveDriver v1 边界一致，默认 Binance 合约测试网
+            api_key/api_secret: 已由 StrategyManager 从凭证体系取得的凭证
+            instrument_ids: 完整统一标的 ID；交易所请求由 venue 映射转换
+            testnet: 与 LiveDriver 边界一致，默认 Binance 合约测试网；OKX 为 Demo
+            venue: BINANCE / OKX（决定签名通道与符号形态）
+            passphrase: OKX 必需；BINANCE 忽略
         """
-        from instrument_ids import InstrumentId, raw_instrument_map, to_raw_symbol
+        from instrument_ids import InstrumentId, raw_instrument_map, to_venue_symbol
 
         if not instrument_ids:
             raise ValueError("LiveTradeSync 至少需要一个 instrument_id")
+        normalized_venue = str(venue or "BINANCE").strip().upper()
+        if normalized_venue not in ("BINANCE", "OKX"):
+            raise ValueError(f"LiveTradeSync 不支持 venue={venue}，可选 BINANCE/OKX")
         parsed_ids = [str(InstrumentId(value)) for value in instrument_ids]
-        if any(InstrumentId(value).venue != "BINANCE" for value in parsed_ids):
-            raise ValueError("LiveTradeSync 当前仅支持 BINANCE venue")
+        if any(InstrumentId(value).venue != normalized_venue for value in parsed_ids):
+            raise ValueError(f"LiveTradeSync 仅支持 {normalized_venue} venue 的标的")
         self.worker_id = worker_id
+        self.venue = normalized_venue
         self.instrument_ids = parsed_ids
         self.instrument_id = parsed_ids[0]
-        self.raw_symbols = [to_raw_symbol(value) for value in parsed_ids]
+        # venue 原生代码：OKX 永续是 BASE-QUOTE-SWAP，BINANCE 是连写代码
+        self.raw_symbols = [to_venue_symbol(value) for value in parsed_ids]
         self.raw_symbol = self.raw_symbols[0]
         self._instrument_id_set = frozenset(parsed_ids)
         # 同 raw 多身份必须在启动时拒绝：交易所回报只有 raw symbol，静默 dict 覆盖会记错账。
-        self._instrument_by_raw = raw_instrument_map(parsed_ids)
+        raw_instrument_map(parsed_ids)
+        self._instrument_by_raw = {
+            raw.upper(): instrument_id for raw, instrument_id in zip(self.raw_symbols, parsed_ids, strict=True)
+        }
 
         # 成交广播信封的 strategy_id：worker↔strategy 绑定运行期不变，
         # 惰性解析一次并缓存（构造期不查库，纯逻辑测试无需 DB 也能构造）
         self._strategy_id_cache: str | None = None
 
-        # v1 边界仅 Binance USDT-M 永续。签名 REST 直连走 axon_quant Rust 引擎
-        # （ccxt 迁移）：签名/时钟偏移自愈在 Rust 侧完成。
-        # 代理透传：与系统交易所设置共用同一代理（不透传时国内直连会被重置）
-        self.adapter = build_signed_binance_adapter(
-            api_key,
-            api_secret,
-            testnet=testnet,
-            proxy_url=resolve_exchange_proxy_url("binance"),
-        )
+        # 签名只读通道：Binance 走引擎 Rust 直连；OKX 走应用层 v5 签名 REST
+        # （引擎 OkxSession 的 my_trades/open_orders 仍是第二批缺口）。
+        if normalized_venue == "OKX":
+            self.adapter = build_signed_okx_adapter(
+                api_key,
+                api_secret,
+                passphrase or "",
+                testnet=testnet,
+                proxy_url=resolve_exchange_proxy_url("okx"),
+            )
+        else:
+            self.adapter = build_signed_binance_adapter(
+                api_key,
+                api_secret,
+                testnet=testnet,
+                proxy_url=resolve_exchange_proxy_url("binance"),
+            )
 
         # 同步游标（P0-02）：开关开启且有持久化游标 → 从上次提交位置续拉；
         # 开关关闭（回退旧行为）或首启无游标 → 起点=构造时刻
@@ -409,7 +430,7 @@ class LiveTradeSync:
             try:
                 f = float(v)
                 return f or None
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 return None
 
         for position in raw_positions:
@@ -440,7 +461,7 @@ class LiveTradeSync:
         for key, qty_raw in (local_positions or {}).items():
             try:
                 qty = float(qty_raw)
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 continue
             if abs(qty) <= 1e-12:
                 continue
@@ -552,7 +573,7 @@ class LiveTradeSync:
                 # ponytail: 恰好 0 盈亏的平仓 fill 会被误判为开仓（少一行 0 盈亏
                 # 展示）；区分需 venue 端逐笔方向元数据，不做。
                 realized = value or None
-            except (TypeError, ValueError):
+            except TypeError, ValueError:
                 realized = None
 
         entry_time = None

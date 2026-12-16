@@ -390,9 +390,9 @@ def test_start_rl_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_path
             calls["shutdown"] = True
 
     class FakeCredentials:
-        def get_credential(self, name):
+        def get_credential_bundle(self, name):
             calls["credential"] = name
-            return "key-1", "secret-1"
+            return "key-1", "secret-1", None
 
     monkeypatch.setattr(axon_quant.worker, "LiveDriver", FakeLiveDriver)
     monkeypatch.setattr("credentials.service.CredentialsService", FakeCredentials)
@@ -427,8 +427,8 @@ def test_start_rl_live_assembles_driver_and_stop_shutdowns(monkeypatch, tmp_path
     good = {"model_path": str(model_path), "credentials_account": "acct-1"}
     with pytest.raises(ValueError, match="仅支持永续合约"):
         mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "spot")
-    with pytest.raises(ValueError, match="暂只支持 binance"):
-        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT-PERP.BINANCE"], "okx", "swap")
+    with pytest.raises(ValueError, match="永续统一 ID"):
+        mgr.start_rl_live(7, dict(good), "1h", ["BTCUSDT.OKX"], "okx", "swap")
     with pytest.raises(ValueError, match="credentials_account"):
         mgr.start_rl_live(7, {"model_path": str(model_path)}, "1h", ["BTCUSDT-PERP.BINANCE"], "binance", "swap")
 

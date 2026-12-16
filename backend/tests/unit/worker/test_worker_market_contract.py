@@ -25,11 +25,15 @@ def test_worker_accepts_binance_swap():
     _validate_worker_market(_config())
 
 
+def test_worker_accepts_okx_swap():
+    _validate_worker_market(_config(venue="OKX"))
+
+
 @pytest.mark.parametrize(
     ("overrides", "reason"),
     [
         ({"instrument_class": "spot"}, "仅支持永续"),
-        ({"venue": "OKX"}, "仅支持 BINANCE"),
+        ({"venue": "OKX", "instrument_class": "spot"}, "BINANCE / OKX"),
         ({"asset_class": "stock", "venue": "XSHG", "instrument_class": "equity"}, "仅支持加密"),
         ({"asset_class": "futures", "venue": "CFFEX", "instrument_class": "futures"}, "仅支持加密"),
     ],

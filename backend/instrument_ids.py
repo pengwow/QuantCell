@@ -79,6 +79,25 @@ def to_raw_symbol(instrument_id: str | InstrumentId) -> str:
     return parsed.symbol
 
 
+def to_venue_symbol(instrument_id: str | InstrumentId) -> str:
+    """统一 ID → 交易所原生代码（REST/WS 请求用）。
+
+    OKX 永续原生 instId 是 ``BASE-QUOTE-SWAP``（如 ``BTC-USDT-SWAP``），
+    与统一 ID 的 ``BTCUSDT-PERP.OKX`` 不同形；这里做唯一映射，
+    避免调用方各自拼 ``-SWAP`` 后缀。其他 venue 沿用 ``to_raw_symbol``。
+    """
+    parsed = InstrumentId(instrument_id)
+    raw = to_raw_symbol(parsed)
+    if parsed.venue != "OKX":
+        return raw
+    if not parsed.symbol.endswith(("-PERP", "-SWAP")):
+        return raw  # OKX 现货/非永续：worker 未放行，按原代码透传
+    if raw.endswith("-SWAP"):
+        return raw
+    base, quote = split_legacy_crypto_symbol(raw)
+    return f"{base}-{quote}-SWAP"
+
+
 def crypto_identity(instrument_id: str | InstrumentId) -> tuple[str, str, Literal["spot", "swap"]]:
     """加密 instrument_id → (compact raw, venue, spot|swap)。
 

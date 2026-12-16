@@ -40,7 +40,12 @@ _READY: dict[Feature, set[tuple[str, str, str]]] = {
         # 仅 CFFEX IF；其他期货品种仍由下面的默认矩阵显式禁用。
         ("futures", "CFFEX", "futures"),
     },
-    "worker": {("crypto", "BINANCE", "swap")},
+    # 当前只放行 USDT 永续；OKX 仅 Demo（testnet）可在应用层启动，
+    # 主网 Okx live 由 ensure_worker_trading_mode 单独拒绝。
+    "worker": {
+        ("crypto", "BINANCE", "swap"),
+        ("crypto", "OKX", "swap"),
+    },
     "research": {
         *(("crypto", venue, instrument_class) for venue in ("BINANCE", "OKX") for instrument_class in ("spot", "swap")),
     },
@@ -120,7 +125,14 @@ def _build_matrix() -> dict[Feature, dict[tuple[str, str, str], dict[str, Any]]]
                     if ready:
                         entry.update(_feature_fields(feature, asset.key, item.key))
                     else:
-                        if feature == "worker" and asset.key == "crypto" and item.key == "spot":
+                        # OKX spot 的禁用原因是 venue 级（OKX 执行只放行永续），
+                        # 不能挂到"合约类别 spot 未就绪"上；BINANCE spot 仍用类别级文案。
+                        if (
+                            feature == "worker"
+                            and asset.key == "crypto"
+                            and item.key == "spot"
+                            and venue.key == "BINANCE"
+                        ):
                             reason = "worker_spot_execution_not_ready"
                         else:
                             reason = _default_reason(feature, asset.key)
@@ -190,7 +202,7 @@ def _reason_message(
         "stock_backtest_not_ready": "股票回测尚未接入：该证券交易所未接入回测 profile，暂不能发起回测",
         "crypto_backtest_not_ready": "加密回测尚未接入：该交易所暂未放行回测",
         "worker_spot_execution_not_ready": "Worker 当前仅支持永续合约，现货/杠杆暂不可用",
-        "worker_venue_not_supported": "Worker 当前仅支持 BINANCE 执行",
+        "worker_venue_not_supported": "Worker 当前仅支持 BINANCE / OKX 的 USDT 永续",
         "worker_asset_class_not_supported": "Worker 当前仅支持加密市场",
         "research_asset_class_not_ready": "研究工作台当前仅支持加密市场",
         "ensemble_asset_class_not_ready": "Ensemble 回测当前仅支持加密市场",
@@ -200,6 +212,19 @@ def _reason_message(
     }
     base = labels.get(reason, f"市场组合不可用: {feature}/{asset_class}/{venue}/{instrument_class}")
     return f"{base}（{asset_class}/{venue}/{instrument_class}）"
+
+
+def ensure_worker_trading_mode(venue: str, trading_mode: str) -> None:
+    """Worker 执行档位闸门：矩阵只描述市场三元组，档位在这里单独收口。
+
+    OKX 当前只开放 Demo（trading_mode=testnet）；主网 live 必须显式拒绝，
+    不能因为 worker 矩阵放行了 OKX swap 就顺带打开 OKX live。
+    """
+    if str(venue or "").strip().upper() == "OKX" and str(trading_mode or "").strip().lower() == "live":
+        raise MarketSelectionError(
+            "okx_live_not_ready",
+            "OKX 主网实盘尚未开放：当前仅支持 OKX Demo（trading_mode=testnet）的 USDT 永续",
+        )
 
 
 def infer_feature_asset_class(feature: Feature, venue: str) -> AssetClass:

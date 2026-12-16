@@ -7,6 +7,7 @@ from markets.capabilities import (
     FEATURES,
     _default_reason,
     ensure_supported,
+    ensure_worker_trading_mode,
     get_feature_markets,
 )
 from markets.catalog import ASSET_CLASSES, MarketSelectionError
@@ -27,7 +28,7 @@ def test_matrix_is_complete_cartesian_product(feature):
 def test_ready_combo_counts():
     for feature, expected in (
         ("backtest", 9),  # crypto 4 + stock 4 + CFFEX IF 1
-        ("worker", 1),
+        ("worker", 2),
         ("research", 4),
         ("ensemble", 4),
         ("collection", 14),  # crypto 4 + stock 4 + 六所期货 6
@@ -67,13 +68,13 @@ def test_intervals_exposed_for_non_backtest_features():
     assert "intervals" in next(iter(get_feature_markets("alert")))
 
 
-def test_worker_only_binance_swap_is_ready():
+def test_worker_ready_is_binance_and_okx_swap():
     ready = {
         (item["asset_class"], item["venue"], item["instrument_class"])
         for item in get_feature_markets("worker")
         if item["status"] == "ready"
     }
-    assert ready == {("crypto", "BINANCE", "swap")}
+    assert ready == {("crypto", "BINANCE", "swap"), ("crypto", "OKX", "swap")}
 
 
 def test_worker_spot_reason_is_specific():
@@ -81,7 +82,8 @@ def test_worker_spot_reason_is_specific():
         (item["asset_class"], item["venue"], item["instrument_class"]): item for item in get_feature_markets("worker")
     }
     assert entries[("crypto", "BINANCE", "spot")]["disabled_reason"] == "worker_spot_execution_not_ready"
-    assert entries[("crypto", "OKX", "swap")]["disabled_reason"] == "worker_venue_not_supported"
+    # OKX spot 的禁用原因是 venue 级（OKX 执行只放行永续），不挂到 spot 类别上
+    assert entries[("crypto", "OKX", "spot")]["disabled_reason"] == "worker_venue_not_supported"
     assert entries[("stock", "XSHG", "equity")]["disabled_reason"] == "worker_asset_class_not_supported"
 
 
@@ -90,6 +92,7 @@ def test_ensure_supported_accepts_ready():
     ensure_supported("research", "crypto", "okx", "spot")
     ensure_supported("ensemble", "crypto", "BINANCE", "swap")
     ensure_supported("worker", "crypto", "binance", "swap")
+    ensure_supported("worker", "crypto", "okx", "swap")
     ensure_supported("collection", "crypto", "okx", "swap")
     ensure_supported("backtest", "futures", "CFFEX", "futures")
     ensure_supported("collection", "stock", "XSHG", "equity")
@@ -104,8 +107,8 @@ def test_ensure_supported_accepts_ready():
     [
         ("backtest", "futures", "SHFE", "futures", "futures_backtest_not_ready"),
         ("backtest", "stock", "BJSE", "equity", "stock_backtest_not_ready"),
-        ("worker", "crypto", "OKX", "swap", "worker_venue_not_supported"),
         ("worker", "crypto", "BINANCE", "spot", "worker_spot_execution_not_ready"),
+        ("worker", "crypto", "OKX", "spot", "worker_venue_not_supported"),
         ("worker", "stock", "XSHG", "equity", "worker_asset_class_not_supported"),
         ("research", "stock", "XSHG", "equity", "research_asset_class_not_ready"),
         ("ensemble", "futures", "CFFEX", "futures", "ensemble_asset_class_not_ready"),
@@ -150,6 +153,15 @@ def test_ensure_supported_rejects_unknown_venue():
     with pytest.raises(MarketSelectionError) as exc:
         ensure_supported("backtest", "crypto", "SIM", "spot")
     assert exc.value.code == "unknown_venue"
+
+
+def test_okx_live_is_rejected_but_demo_passes():
+    """矩阵放行 OKX swap 不等于放行主网：live 必须给 okx_live_not_ready。"""
+    ensure_worker_trading_mode("OKX", "testnet")
+    ensure_worker_trading_mode("BINANCE", "live")
+    with pytest.raises(MarketSelectionError) as exc:
+        ensure_worker_trading_mode("okx", "live")
+    assert exc.value.code == "okx_live_not_ready"
 
 
 def test_all_features_cover_the_same_market_keys():
