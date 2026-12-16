@@ -3,7 +3,7 @@ import { create } from 'zustand';
 import i18n from '../../../i18n/config';
 import { useAgentWorkerStore } from './agentWorkerStore';
 import { getAccessToken } from '../../../utils/tokenManager';
-import { ApiError } from '../../../api/index';
+import { ApiError, handleUnauthorized } from '../../../api/index';
 import { resolveApproval as resolveApprovalApi } from '../../../api/agentApi';
 import type { ApprovalStatus } from '../../../api/agentApi';
 
@@ -175,8 +175,10 @@ interface AgentState {
   stopGeneration: () => void;
   fetchSessions: () => Promise<void>;
   switchSession: (sessionId: string) => void;
-  createSession: () => Promise<void>;
-  clearSession: (sessionId: string) => Promise<void>;
+  /** 成功返回 true；失败不写任何本地假会话，由调用方提示 */
+  createSession: () => Promise<boolean>;
+  /** 成功返回 true；失败不改消息与列表 */
+  clearSession: (sessionId: string) => Promise<boolean>;
   deleteSession: (sessionId: string) => Promise<boolean>;
   fetchTools: () => Promise<void>;
   fetchHistory: (sessionId: string) => Promise<void>;
@@ -190,6 +192,34 @@ let activeController: AbortController | null = null;
 let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
 // 区分「主动停止」与「超时 abort」：前者对用户呈现为状态提示而非错误
 let stoppedManually = false;
+
+/**
+ * Agent 会话 / 工具类端点的统一请求封装。
+ *
+ * 这些端点直接返回裸数组（/agent/tools）或 {success, ...} body，axios 拦截器只认
+ * code / success 两种形态、会把裸数组判成业务错误，故仍走 fetch；但必须与 axios 实例
+ * 同口径补 Bearer：Docker / Web 部署默认开启认证，`/api/v1/agent/*` 不在白名单内，
+ * 漏头即 401（会话抽屉空白、createSession 静默失败成假会话、tools 把 {detail} 当数组）。
+ * 401 交回统一的 handleUnauthorized（桌面本地豁免由其内部自行忽略），并抛出以中断调用方，
+ * 保证失败时不留任何本地降级状态。
+ */
+const AGENT_API_BASE = '/api/v1';
+
+async function agentFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const token = getAccessToken();
+  const response = await fetch(`${AGENT_API_BASE}${path}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (response.status === 401) {
+    handleUnauthorized();
+    throw new ApiError(401, `HTTP ${response.status}`);
+  }
+  return response;
+}
 
 export const useAgentStore = create<AgentState>((set, get) => ({
   messages: [],
@@ -635,9 +665,9 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   
   fetchSessions: async () => {
     try {
-      const response = await fetch('/api/v1/agent/sessions');
+      const response = await agentFetch('/agent/sessions');
       const data = await response.json();
-      if (data.success && data.sessions) {
+      if (data.success && Array.isArray(data.sessions)) {
         // 后端列表返回 {key, name, messages_count, created_at, updated_at}，
         // 前端 Session 需要 {id, name, createdAt, updatedAt}——不做映射会导致
         // 会话抽屉渲染空行（name/id 均 undefined）。
@@ -662,19 +692,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
       }
     } catch (error) {
       console.error(`${i18n.t('agent_fetch_sessions_failed')}:`, error);
-      // 降级使用本地存储
-      const sessions: Session[] = JSON.parse(localStorage.getItem('ai-agent-sessions') || '[]');
-      if (sessions.length === 0) {
-        const defaultSession: Session = {
-          id: 'default',
-          name: i18n.t('agent_default_session'),
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        sessions.push(defaultSession);
-        localStorage.setItem('ai-agent-sessions', JSON.stringify(sessions));
-      }
-      set({ sessions });
+      // 失败不写 localStorage 假会话：抽屉展示真实空态，避免刷新后仍在假数据上操作
     }
     // 挂载时顺带恢复当前会话的聊天记录（否则刷新后聊天区恒为空态）
     if (get().messages.length === 0) {
@@ -689,47 +707,48 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   
   createSession: async () => {
     try {
-      const response = await fetch('/api/v1/agent/sessions', {
+      const response = await agentFetch('/agent/sessions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: i18n.t('agent_session_name', { time: new Date().toLocaleString() }) }),
       });
       const data = await response.json();
-      if (data.success && data.session) {
-        const newSession: Session = {
-          id: data.session.id,
-          name: data.session.name,
-          createdAt: data.session.created_at ?? '',
-          updatedAt: data.session.updated_at ?? data.session.created_at ?? '',
-        };
-        const sessions = [...get().sessions, newSession];
-        set({ sessions, currentSessionId: newSession.id, messages: [] });
-      }
+      if (!data.success || !data.session?.id) return false;
+      const newSession: Session = {
+        id: data.session.id,
+        name: data.session.name,
+        createdAt: data.session.created_at ?? '',
+        updatedAt: data.session.updated_at ?? data.session.created_at ?? '',
+      };
+      set({
+        sessions: [...get().sessions, newSession],
+        currentSessionId: newSession.id,
+        messages: [],
+      });
+      return true;
     } catch (error) {
       console.error(`${i18n.t('agent_create_session_failed')}:`, error);
-      // 降级使用本地存储
-      const newSession: Session = {
-        id: `session-${Date.now()}`,
-        name: i18n.t('agent_session_name', { time: new Date().toLocaleString() }),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      const sessions = [...get().sessions, newSession];
-      localStorage.setItem('ai-agent-sessions', JSON.stringify(sessions));
-      set({ sessions, currentSessionId: newSession.id, messages: [] });
+      // 不落本地假会话：调用方按 false 提示创建失败，页面不会出现未持久化的会话
+      return false;
     }
   },
   
   clearSession: async (sessionId: string) => {
-    await fetch(`/api/v1/agent/sessions/${sessionId}/clear`, { method: 'POST' });
-    if (get().currentSessionId === sessionId) {
-      set({ messages: [] });
+    try {
+      const response = await agentFetch(`/agent/sessions/${sessionId}/clear`, { method: 'POST' });
+      if (!response.ok) return false;
+      if (get().currentSessionId === sessionId) {
+        set({ messages: [] });
+      }
+      return true;
+    } catch (error) {
+      console.error(`${i18n.t('agent_clear_session_failed')}:`, error);
+      return false;
     }
   },
 
   deleteSession: async (sessionId: string) => {
     try {
-      const response = await fetch(`/api/v1/agent/sessions/${sessionId}`, {
+      const response = await agentFetch(`/agent/sessions/${sessionId}`, {
         method: 'DELETE',
       });
 
@@ -773,9 +792,10 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
   fetchTools: async () => {
     try {
-      const response = await fetch('/api/v1/agent/tools');
+      const response = await agentFetch('/agent/tools');
       const tools = await response.json();
-      set({ tools });
+      // 正常返回裸数组；错误体是 {detail}，直接塞进 tools 会让工具抽屉按数组遍历时 TypeError
+      set({ tools: Array.isArray(tools) ? tools : [] });
     } catch (error) {
       console.error(`${i18n.t('agent_fetch_tools_failed')}:`, error);
     }
@@ -783,12 +803,13 @@ export const useAgentStore = create<AgentState>((set, get) => ({
   
   fetchHistory: async (sessionId: string) => {
     try {
-      const response = await fetch(`/api/v1/agent/sessions/${sessionId}/history`);
+      const response = await agentFetch(`/agent/sessions/${sessionId}/history`);
       const data = await response.json();
-      if (data.success) {
+      // 非数组（如 401 抛错前的 {detail}、降级 body）不渲染，避免 .filter 抛 TypeError
+      if (data.success && Array.isArray(data.history)) {
         // 后端 history 是 OpenAI 风格原始消息（role/content，无 id/时间戳），
         // 前端渲染需要统一结构；system 提示词与空助手消息不展示。
-        const history: Message[] = (data.history || [])
+        const history: Message[] = data.history
           .filter((m: Record<string, unknown>) => m.role !== 'system')
           // tool 消息是智能体内部往返，恢复会话时展示会刷屏（且与工具卡片重复）
           .filter((m: Record<string, unknown>) => m.role !== 'tool')

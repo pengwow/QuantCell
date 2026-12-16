@@ -3138,6 +3138,7 @@
   "agent_quick_diagnose_prompt": "获取 BTCUSDT 的 1 小时 K 线最近 200 根，分析价格走势与近期波动，并指出关键支撑位和阻力位。",
   "agent_session_created": "新会话已创建",
   "agent_session_cleared": "会话已清空",
+  "agent_clear_session_failed": "清空会话失败",
   "agent_session_deleted": "会话已删除",
   "agent_confirm_delete_session": "确认删除会话",
   "agent_delete_warning_main": "您即将删除此会话，该操作不可恢复。",
