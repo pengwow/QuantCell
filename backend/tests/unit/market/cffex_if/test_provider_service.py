@@ -1,6 +1,7 @@
 """官方样本解析、失败传播、Parquet 幂等和 dataset 绑定测试。"""
 
 import json
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -100,6 +101,77 @@ def test_contract_dates_frozen_sample_and_missing_row():
     assert _contract() == ("2025-04-21", "2025-12-19")
     with pytest.raises(provider.CffexDataError, match="找不到"):
         provider.normalize_contract_dates(_frame("if2512_contract_info.json"), "IF2601")
+
+
+def test_contract_info_frame_parses_index_records(monkeypatch):
+    """交易参数 XML 按标签名（大小写不敏感）解析，合约代码/上市日/最后交易日可用。"""
+    xml = b"""<?xml version="1.0" encoding="utf-8"?>
+    <root><INDEX>
+      <INSTRUMENT_ID>IF2512</INSTRUMENT_ID>
+      <OPEN_DATE>20250421</OPEN_DATE>
+      <END_TRADING_DAY>20251219</END_TRADING_DAY>
+    </INDEX></root>"""
+    monkeypatch.setattr(provider, "_read_url", lambda _url: xml)
+    frame = provider.fetch_contract_info_frame("20251201")
+    assert provider.normalize_contract_dates(frame, "IF2512") == ("2025-04-21", "2025-12-19")
+
+
+def test_contract_info_non_xml_is_explicit_error(monkeypatch):
+    """上游 502/HTML 不能再冒成 ElementTree 的 syntax error，必须带上下文失败。"""
+    monkeypatch.setattr(provider, "_read_url", lambda _url: b"Forwarding error: connection closed")
+    with pytest.raises(provider.CffexDataError, match="非 XML"):
+        provider.fetch_contract_info_frame("20251201")
+
+    monkeypatch.setattr(provider, "_read_url", lambda _url: b"<root></root>")
+    with pytest.raises(provider.CffexDataError, match="没有 INDEX 记录"):
+        provider.fetch_contract_info_frame("20251201")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("IF2512", date(2025, 12, 19)),  # 与冻结官方样本一致
+        ("IH2703", date(2027, 3, 19)),
+        ("IC2706", date(2027, 6, 18)),
+        ("IM2709", date(2027, 9, 17)),
+    ],
+)
+def test_index_future_rule_third_friday(raw, expected):
+    from calendar import monthrange
+
+    calendar = [
+        f"{expected.year:04d}-{expected.month:02d}-{day:02d}"
+        for day in range(1, monthrange(expected.year, expected.month)[1] + 1)
+        if date(expected.year, expected.month, day).weekday() < 5
+    ]
+    assert provider.index_future_last_trade_date(raw, calendar) == (expected, "rule_fallback")
+
+
+def test_index_future_rule_shifts_after_holiday():
+    """第三个周五休市 → 顺延到交割月下一个交易日，而不是直接留空。"""
+    from calendar import monthrange
+
+    calendar = [
+        f"2027-03-{day:02d}"
+        for day in range(1, monthrange(2027, 3)[1] + 1)
+        if date(2027, 3, day).weekday() < 5
+    ]
+    calendar.remove("2027-03-19")  # 模拟第三个周五休市
+    assert provider.index_future_last_trade_date("IF2703", calendar) == (
+        date(2027, 3, 22),
+        "rule_fallback",
+    )
+
+
+def test_index_future_rule_weekday_estimate_when_calendar_missing():
+    expiry, source = provider.index_future_last_trade_date("IF2703", [])
+    assert (expiry, source) == (date(2027, 3, 19), "rule_fallback_weekday")
+
+
+def test_index_future_rule_rejects_non_index_products():
+    """国债期货最后交易日规则不同，不能套用股指第三个周五。"""
+    for raw in ("T2703", "TF2703", "TS2703", "TL2703", "IF25120", "RB2705"):
+        assert provider.index_future_last_trade_date(raw, []) is None
 
 
 def _download(db, tmp_path, days=("2025-12-01", "2025-12-19"), **kwargs):

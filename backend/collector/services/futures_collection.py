@@ -66,17 +66,35 @@ def create_futures_collection_task(
     )
 
 
-def _contract_spec(instrument_id: str, start: str, end: str):
-    """逐合约确认官方生命周期；返回带 listed/expiry 的规格。"""
+def _contract_spec(instrument_id: str, start: str, end: str, *, db=None):
+    """逐合约确认官方生命周期；官方参数不可用时退回目录已确认的生命周期。
+
+    CFFEX 官方交易参数偶发不可用（页面改版/代理返回非 XML）。若目录里已有该合约
+    的上市日与最后交易日（同步按交割月第三个周五兜底），沿用目录并标注
+    ``expiry_source=rule_fallback``，避免整批采集因上游参数页失败而拒绝；目录
+    缺生命周期时仍拒绝，不能凭空猜上市日。
+    """
     initial = cffex_if_spec(instrument_id)
-    listed, expiry = provider.fetch_contract_dates(initial.raw_symbol, start)
+    try:
+        listed, expiry = provider.fetch_contract_dates(initial.raw_symbol, start)
+        expiry_source = "official"
+    except provider.CffexDataError as exc:
+        from collector.db.models import FuturesInstrument
+
+        row = db.get(FuturesInstrument, initial.instrument_id) if db is not None else None
+        if row is None or row.listed_at is None or row.expiry is None:
+            raise provider.CffexDataError(
+                f"{initial.instrument_id} 官方交易参数不可用，且目录缺少上市日/最后交易日，无法确认生命周期: {exc}"
+            ) from exc
+        listed, expiry = row.listed_at.isoformat(), row.expiry.isoformat()
+        expiry_source = "rule_fallback"
     if end > expiry:
         raise provider.CffexDataError(
             f"{instrument_id} 请求结束日 {end} 晚于官方最后交易日 {expiry}；下载区间不能包含到期后的不存在行情"
         )
     if start < listed:
         raise provider.CffexDataError(f"{instrument_id} 请求开始日 {start} 早于官方上市日 {listed}")
-    return cffex_if_spec(instrument_id, listed_at=listed, last_trade_date=expiry)
+    return cffex_if_spec(instrument_id, listed_at=listed, last_trade_date=expiry, expiry_source=expiry_source)
 
 
 class _Progress:
@@ -159,15 +177,17 @@ def _run_cffex(task_id, symbols, start, end, progress: _Progress) -> dict[str, A
     done = failed = 0
 
     # 1) 生命周期校验：单个合约失败只记失败，其他合约照常采集
-    for instrument_id in symbols:
-        try:
-            specs[instrument_id] = _contract_spec(instrument_id, start, end)
-            missing_days[instrument_id] = []
-        except Exception as exc:
-            failed += 1
-            progress.failed += 1
-            errors.append(f"{instrument_id}: {exc}")
-            progress.update(task_id, instrument_id, f"{instrument_id}: 失败（{exc}）")
+    # 目录回退需要读 futures_instruments；会话只覆盖校验阶段，不跨网络请求持有。
+    with SessionLocal() as db:
+        for instrument_id in symbols:
+            try:
+                specs[instrument_id] = _contract_spec(instrument_id, start, end, db=db)
+                missing_days[instrument_id] = []
+            except Exception as exc:
+                failed += 1
+                progress.failed += 1
+                errors.append(f"{instrument_id}: {exc}")
+                progress.update(task_id, instrument_id, f"{instrument_id}: 失败（{exc}）")
 
     # 2) 天 × 全市场：每个交易日只抓一次官方全市场 frame，再分发给每个合约
     bars: dict[str, list] = {instrument_id: [] for instrument_id in specs}
