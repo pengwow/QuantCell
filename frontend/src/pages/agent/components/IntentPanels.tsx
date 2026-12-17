@@ -10,7 +10,6 @@ import {
   Space,
   Typography,
   Progress,
-  Table,
   Collapse,
   theme,
 } from 'antd';
@@ -18,11 +17,10 @@ import {
   CodeOutlined,
   BarChartOutlined,
   SafetyOutlined,
-  ShoppingCartOutlined,
-  DatabaseOutlined,
   PlayCircleOutlined,
 } from '@ant-design/icons';
 import type { IntentAction } from '../store/agentStore';
+import { SD, intentPanelHasData } from './intentActions';
 import { useQuantColors } from '@/utils/colors';
 import { useTranslation } from 'react-i18next';
 
@@ -38,19 +36,6 @@ interface IntentPanelProps {
   onAction: (actionType: string) => void;
 }
 
-/**
- * structuredData 中文字段名常量。
- * 值是后端数据契约（backend/agent/api/routes.py 的指标正则按中文名抽取），**不可改**；
- * 此处集中定义只是为了让展示层不再散落中文字符串字面量。
- */
-export const SD = {
-  annualizedReturn: '年化收益率',
-  sharpeRatio: '夏普比率',
-  maxDrawdown: '最大回撤',
-  totalReturn: '总收益',
-  winRate: '胜率',
-} as const;
-
 // 将结构化数据中的值安全转换为数字，非数字返回 0
 const toNumber = (value: unknown): number => {
   const num = typeof value === 'number' ? value : Number(value);
@@ -64,8 +49,6 @@ const ROLE_ICONS: Record<string, React.ReactNode> = {
   '策略工程师': <CodeOutlined />,
   '回测分析师': <BarChartOutlined />,
   '风控顾问': <SafetyOutlined />,
-  '交易助手': <ShoppingCartOutlined />,
-  '数据分析师': <DatabaseOutlined />,
   'AI 训练师': <PlayCircleOutlined />,
   'AI 助手': <CodeOutlined />,
 };
@@ -221,33 +204,27 @@ export const BacktestResultPanel: React.FC<IntentPanelProps> = ({
       style={{ marginTop: 12, backgroundColor: theme.bgColor, borderColor: theme.color }}
       className="qc-card"
     >
-      {metrics.length > 0 ? (
-        <div>
-          {metrics.map((metric) => {
-            const metricValue = toNumber(metric.value);
-            return (
-              <div key={metric.key} style={{ marginBottom: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
-                  <Text>{metric.label}</Text>
-                  <Text strong style={{ color: metric.color }}>
-                    {String(metric.value)}{metric.suffix}
-                  </Text>
-                </div>
-                {metric.key === SD.maxDrawdown && (
-                  <Progress
-                    percent={Math.abs(metricValue)}
-                    status={metricValue > 20 ? 'exception' : metricValue > 10 ? 'active' : 'success'}
-                    strokeColor={metric.color}
-                    style={{ marginTop: 4 }}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <Text type="secondary">{t('agent_no_backtest_metrics')}</Text>
-      )}
+      {metrics.map((metric) => {
+        const metricValue = toNumber(metric.value);
+        return (
+          <div key={metric.key} style={{ marginBottom: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+              <Text>{metric.label}</Text>
+              <Text strong style={{ color: metric.color }}>
+                {String(metric.value)}{metric.suffix}
+              </Text>
+            </div>
+            {metric.key === SD.maxDrawdown && (
+              <Progress
+                percent={Math.abs(metricValue)}
+                status={metricValue > 20 ? 'exception' : metricValue > 10 ? 'active' : 'success'}
+                strokeColor={metric.color}
+                style={{ marginTop: 4 }}
+              />
+            )}
+          </div>
+        );
+      })}
 
       {actions.length > 0 && (
         <div style={{ marginTop: 16 }}>
@@ -283,16 +260,17 @@ export const RiskAssessmentPanel: React.FC<IntentPanelProps> = ({
   const { t } = useTranslation();
 
   // 后端 risk_level 的值是中文（低风险/中风险/高风险），作为数据值参与映射，不可 i18n
-  const riskLevel = typeof structuredData.risk_level === 'string' ? structuredData.risk_level : t('agent_unknown');
+  const riskLevel = typeof structuredData.risk_level === 'string' ? structuredData.risk_level : '';
   const riskColors: Record<string, string> = {
     '低风险': quant.positive,
     '中风险': quant.warning,
     '高风险': quant.negative,
   };
 
+  // 只有后端抽出的风险等级是真实数据；渲染层已挡住无数据场景，
+  // 不再显示「评估时间 = 当前时间」这类编造字段
   const riskInfo = [
     { label: t('agent_risk_level'), value: riskLevel, color: riskColors[riskLevel] || quant.neutral },
-    { label: t('agent_assess_time'), value: new Date().toLocaleString(), color: quant.info },
   ];
 
   return (
@@ -348,136 +326,7 @@ export const RiskAssessmentPanel: React.FC<IntentPanelProps> = ({
   );
 };
 
-// 交易决策面板
-export const TradingDecisionPanel: React.FC<IntentPanelProps> = ({
-  roleName,
-  structuredData,
-  actions,
-  onAction,
-}) => {
-  const theme = useRoleTheme(roleName);
-  const quant = useQuantColors();
-  const { t } = useTranslation();
-
-  // 后端 direction/position 的值是中文数据值，作为数据显示，fallback 文案走 i18n
-  const direction = typeof structuredData.direction === 'string' ? structuredData.direction : t('agent_awaiting_signal');
-  const position = typeof structuredData.position === 'string' ? structuredData.position : '0%';
-  const confidence = toNumber(structuredData.confidence);
-
-  const tradeInfo = [
-    { label: t('agent_suggested_direction'), value: direction, color: quant.info },
-    { label: t('agent_suggested_position'), value: position, color: quant.positive },
-    { label: t('backtest_confidence'), value: confidence ? `${confidence * 100}%` : t('agent_unknown'), color: '#722ed1' }, // O2: 特殊装饰色，保留
-  ];
-
-  return (
-    <Card
-      title={
-        <Space>
-          <TintChip color={theme.color}>{roleName}</TintChip>
-          <span>{t('agent_panel_trading_decision')}</span>
-        </Space>
-      }
-      style={{ marginTop: 12, backgroundColor: theme.bgColor, borderColor: theme.color }}
-      className="qc-card"
-    >
-      <div style={{ marginBottom: 16 }}>
-        <Space orientation="vertical" size="middle">
-          {tradeInfo.map((item) => (
-            <Space key={item.label}>
-              <Text>{item.label}：</Text>
-              <TintChip color={item.color}>{item.value}</TintChip>
-            </Space>
-          ))}
-        </Space>
-      </div>
-
-      {actions.length > 0 && (
-        <div>
-          <Title level={5}>{t('agent_trade_actions')}</Title>
-          <Space wrap>
-            {actions.map((action) => (
-              <Button
-                key={action.type}
-                type="primary"
-                size="small"
-                onClick={() => onAction(action.type)}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </Space>
-        </div>
-      )}
-    </Card>
-  );
-};
-
-// 数据查询面板
-export const DataQueryPanel: React.FC<IntentPanelProps> = ({
-  roleName,
-  structuredData,
-  actions,
-  onAction,
-}) => {
-  const theme = useRoleTheme(roleName);
-  const { t } = useTranslation();
-
-  const dataColumns = [
-    { title: t('agent_metric'), dataIndex: 'key', key: 'key' },
-    { title: t('agent_value'), dataIndex: 'value', key: 'value' },
-  ];
-
-  const dataSource = Object.entries(structuredData).map(([key, value]) => ({
-    key,
-    value: String(value),
-  }));
-
-  return (
-    <Card
-      title={
-        <Space>
-          <TintChip color={theme.color}>{roleName}</TintChip>
-          <span>{t('agent_panel_data_query')}</span>
-        </Space>
-      }
-      style={{ marginTop: 12, backgroundColor: theme.bgColor, borderColor: theme.color }}
-      className="qc-card"
-    >
-      {dataSource.length > 0 ? (
-        <Table
-          dataSource={dataSource}
-          columns={dataColumns}
-          pagination={false}
-          size="small"
-        />
-      ) : (
-        <Text type="secondary">{t('agent_no_structured_data')}</Text>
-      )}
-
-      {actions.length > 0 && (
-        <div style={{ marginTop: 16 }}>
-          <Title level={5}>{t('agent_data_actions')}</Title>
-          <Space wrap>
-            {actions.map((action) => (
-              <Button
-                key={action.type}
-                type="primary"
-                ghost
-                size="small"
-                onClick={() => onAction(action.type)}
-              >
-                {action.label}
-              </Button>
-            ))}
-          </Space>
-        </div>
-      )}
-    </Card>
-  );
-};
-
-// 通用面板（默认）。general/rl_training/未知意图在后端 build_actions 无映射恒空 actions，
+// 通用面板（默认）。general/rl_training 在后端 build_actions 无映射恒空 actions，
 // 空壳卡片只剩标题纯属噪音——整卡不渲染（2026-11-26，此前对话流下出现一张只有「AI 助手 对话」标题的蓝卡）
 export const GeneralPanel: React.FC<IntentPanelProps> = ({
   roleName,
@@ -523,7 +372,9 @@ export const GeneralPanel: React.FC<IntentPanelProps> = ({
 
 };
 
-// 根据意图类型选择面板组件
+// 根据意图类型选择面板组件。
+// trading_decision / data_query 后端没有抽取分支（structuredData 恒 {}），面板只会显示占位文案，
+// 已移除映射；未知意图同样不渲染，避免空壳卡。
 export const IntentPanelRenderer: React.FC<IntentPanelProps> = ({
   intent,
   ...props
@@ -532,12 +383,15 @@ export const IntentPanelRenderer: React.FC<IntentPanelProps> = ({
     strategy_generation: StrategyCodePanel,
     backtest: BacktestResultPanel,
     risk_assessment: RiskAssessmentPanel,
-    trading_decision: TradingDecisionPanel,
-    data_query: DataQueryPanel,
     rl_training: GeneralPanel,
     general: GeneralPanel,
   };
 
-  const PanelComponent = panelMap[intent] || GeneralPanel;
+  const PanelComponent = panelMap[intent];
+  if (!PanelComponent) return null;
+  // 业务面板必须有真实数据支撑才渲染（general/rl_training 走 actions，actions 空时自身返回 null）
+  if (intent !== 'general' && intent !== 'rl_training' && !intentPanelHasData(intent, props.structuredData)) {
+    return null;
+  }
   return <PanelComponent intent={intent} {...props} />;
 };
