@@ -73,13 +73,35 @@ export type LoopRunState = 'updated' | 'noop' | 'failed' | 'never';
 export type LoopJobState = 'ok' | 'failed' | 'idle' | 'off';
 
 /**
- * detail 是后端自由结构：优先取 updated 布尔；
- * 字符数兼容 chars / updated_chars 两档（字段未在契约中定死，缺省不显示）。
+ * 后端 detail 两种形态：
+ * - 对象（历史/其他 job）：原样使用；
+ * - 调度器字符串（core/scheduler.py:107）：`updated=True elapsed=7.8s` 或 `noop: 无未处理历史`。
+ * 统一解析成 {updated?, elapsed}（elapsed 单位为秒）；解析不出就返回 null，不猜。
  */
+const parseRunDetail = (raw: unknown): Record<string, unknown> | null => {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
+  }
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+
+  const detail: Record<string, unknown> = {};
+  const updated = /updated\s*=\s*(true|false|1|0)/i.exec(raw);
+  if (updated) detail.updated = /^(true|1)$/i.test(updated[1]);
+  else if (/^\s*noop\b/i.test(raw)) detail.updated = false;
+
+  const elapsed = /elapsed\s*=\s*([\d.]+)\s*(ms|s|m)?/i.exec(raw);
+  if (elapsed) {
+    const value = Number(elapsed[1]);
+    if (Number.isFinite(value)) {
+      const unit = (elapsed[2] ?? 's').toLowerCase();
+      detail.elapsed = unit === 'ms' ? value / 1000 : unit === 'm' ? value * 60 : value;
+    }
+  }
+  return Object.keys(detail).length > 0 ? detail : null;
+};
+
 const runDetailOf = (run: AgentRunRecord | null): Record<string, unknown> | null =>
-  run && typeof run.detail === 'object' && run.detail !== null
-    ? (run.detail as Record<string, unknown>)
-    : null;
+  run ? parseRunDetail(run.detail) : null;
 
 /** 本次运行是否改写 MEMORY.md（ok=true 且 detail.updated 为真） */
 export const memoryRunState = (run: AgentRunRecord | null | undefined): LoopRunState => {
@@ -92,6 +114,12 @@ export const memoryRunState = (run: AgentRunRecord | null | undefined): LoopRunS
 export const memoryRunChars = (run: AgentRunRecord | null | undefined): number | null => {
   const detail = runDetailOf(run ?? null);
   const raw = detail?.chars ?? detail?.updated_chars;
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+};
+
+/** 本次运行耗时（秒）：兼容字符串 detail 的 elapsed=7.8s，未上报为 null */
+export const memoryRunElapsed = (run: AgentRunRecord | null | undefined): number | null => {
+  const raw = runDetailOf(run ?? null)?.elapsed;
   return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
 };
 

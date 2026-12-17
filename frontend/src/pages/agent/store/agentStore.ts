@@ -6,14 +6,10 @@ import { getAccessToken } from '../../../utils/tokenManager';
 import { ApiError, handleUnauthorized } from '../../../api/index';
 import { resolveApproval as resolveApprovalApi } from '../../../api/agentApi';
 import type { ApprovalStatus } from '../../../api/agentApi';
+import { appendToolCalls, finishToolCall, startToolCall } from './toolChain';
+import type { ToolCall } from './toolChain';
 
-export interface ToolCall {
-  id: string;
-  name: string;
-  arguments: Record<string, unknown>;
-  /** 该次工具执行耗时（秒），来源 SSE tool_result.data.elapsed；未上报则 undefined */
-  elapsed?: number;
-}
+export type { ToolCall, ToolCallStatus } from './toolChain';
 
 export interface Tool {
   name: string;
@@ -142,7 +138,6 @@ export interface Message {
   content: string;
   timestamp: string;
   toolCalls?: ToolCall[];
-  toolResult?: string;
   isError?: boolean;
   errorDetail?: string;
   // 新增：意图分类和角色信息
@@ -346,6 +341,26 @@ export const useAgentStore = create<AgentState>((set, get) => ({
         );
       };
 
+      // 事件早于 start（或 start 丢失）时补骨架：工具链/审批卡不能因骨架缺失静默丢失
+      const ensureAssistant = (): Message => {
+        if (assistantMessage) return assistantMessage;
+        assistantMessage = {
+          id: messageId,
+          role: 'assistant',
+          content: '',
+          timestamp: new Date().toISOString(),
+          intent: currentIntent,
+          roleName: currentRole || i18n.t('agent_ai_assistant'),
+        };
+        if (iterationCurrent > 0) {
+          assistantMessage.iteration = {
+            current: iterationCurrent,
+            max: iterationMax || iterationCurrent,
+          };
+        }
+        return assistantMessage;
+      };
+
       while (true) {
         const { done, value } = await reader.read();
         
@@ -394,23 +409,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                 currentRole = data.data.role;
               }
               // 创建 AI 消息骨架（不落库，等首个 content 再插入）
-              if (!assistantMessage) {
-                assistantMessage = {
-                  id: messageId,
-                  role: 'assistant',
-                  content: '',
-                  timestamp: new Date().toISOString(),
-                  intent: currentIntent,
-                  roleName: currentRole || i18n.t('agent_ai_assistant'),
-                };
-                // iteration_start 可能先于 start 到达：骨架补上已知进度
-                if (iterationCurrent > 0) {
-                  assistantMessage.iteration = {
-                    current: iterationCurrent,
-                    max: iterationMax || iterationCurrent,
-                  };
-                }
-              }
+              ensureAssistant();
               break;
 
             case 'iteration_start':
@@ -424,7 +423,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               applyIteration();
               break;
 
-            case 'reasoning':
+            case 'reasoning': {
               // 推理增量（GLM 等模型的思考过程）
               receivedAny = true;
               if (typeof data.data === 'string') {
@@ -432,11 +431,11 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               } else if (data.data?.content) {
                 accumulatedReasoning += data.data.content;
               }
-              if (assistantMessage) {
-                assistantMessage.reasoning = accumulatedReasoning;
-                set(state => ({ messages: state.messages.map(m => (m.id === messageId ? assistantMessage! : m)) }));
-              }
+              const reasonMsg = ensureAssistant();
+              reasonMsg.reasoning = accumulatedReasoning;
+              set(state => ({ messages: state.messages.map(m => (m.id === messageId ? reasonMsg : m)) }));
               break;
+            }
 
             case 'content':
               // 增量内容更新（后端 content 事件 data 为 {content, full_content}，兼容旧版纯字符串）
@@ -445,44 +444,40 @@ export const useAgentStore = create<AgentState>((set, get) => ({
                 const delta =
                   typeof data.data === 'string' ? data.data : (data.data.content ?? '');
                 accumulatedContent += delta;
-                if (assistantMessage) {
-                  assistantMessage.content = accumulatedContent;
-                  upsertAssistant();
-                }
+                ensureAssistant().content = accumulatedContent;
+                upsertAssistant();
               }
               break;
 
             case 'tool_calls':
-              // 工具调用信息（后端 data 形状为 {tools: [...]}）
-              if (data.data && assistantMessage) {
-                assistantMessage.toolCalls = Array.isArray(data.data)
-                  ? data.data
-                  : (data.data.tools ?? []);
+              // 工具调用信息（后端 data 形状为 {tools: [...]}）；
+              // 追加到链路而非覆盖：多轮 ReAct 的节点都保留，各自 pending 等 tool_start
+              if (data.data) {
+                const msg = ensureAssistant();
+                msg.toolCalls = appendToolCalls(
+                  msg.toolCalls ?? [],
+                  Array.isArray(data.data) ? data.data : (data.data.tools ?? []),
+                );
+                upsertAssistant();
+              }
+              break;
+
+            case 'tool_start':
+              // 工具开始执行（loop.py:405 data = {name, args}）：节点转 running，
+              // 同轮后续未执行的工具仍是 pending，不再共享「成功」状态
+              if (data.data?.name) {
+                const msg = ensureAssistant();
+                msg.toolCalls = startToolCall(msg.toolCalls ?? [], String(data.data.name), data.data.args);
                 upsertAssistant();
               }
               break;
 
             case 'tool_result':
-              // 工具执行结果（后端 data 形状为 {name, result, elapsed}，elapsed 单位为秒：loop.py:426-435）
-              if (data.data && assistantMessage) {
-                assistantMessage.toolResult =
-                  typeof data.data === 'string'
-                    ? data.data
-                    : (data.data.result ?? JSON.stringify(data.data));
-                // 逐节点回填耗时：tool_start 与 tool_result 的 name 同源于同一个
-                // tool_call["name"]（loop.py:407 / :430），可直接按名匹配。
-                // 同轮多个同名工具：回填第一个还没有 elapsed 的节点，不覆盖已有值；
-                // 旧后端/历史消息没有 elapsed 时保持 undefined，不补假耗时。
-                if (
-                  typeof data.data.elapsed === 'number' &&
-                  Number.isFinite(data.data.elapsed) &&
-                  Array.isArray(assistantMessage.toolCalls)
-                ) {
-                  const node = assistantMessage.toolCalls.find(
-                    tc => tc.name === data.data.name && tc.elapsed === undefined,
-                  );
-                  if (node) node.elapsed = data.data.elapsed;
-                }
+              // 工具执行结果（loop.py:428 data = {name, result, elapsed}，elapsed 单位为秒）：
+              // 落在同名 running 节点上，结果/耗时/状态逐节点保留（同轮多工具互不覆盖）
+              if (data.data) {
+                const msg = ensureAssistant();
+                msg.toolCalls = finishToolCall(msg.toolCalls ?? [], data.data);
                 upsertAssistant();
               }
               break;
@@ -493,17 +488,7 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               // 卡片挂在当前 AI 消息上；骨架缺失时先补骨架，保证审批卡不静默丢失。
               const d = data.data;
               if (!d?.approval_id) break;
-              if (!assistantMessage) {
-                assistantMessage = {
-                  id: messageId,
-                  role: 'assistant',
-                  content: '',
-                  timestamp: new Date().toISOString(),
-                  intent: currentIntent,
-                  roleName: currentRole || i18n.t('agent_ai_assistant'),
-                };
-              }
-              assistantMessage.pendingApproval = {
+              ensureAssistant().pendingApproval = {
                 approvalId: String(d.approval_id),
                 toolName: String(d.tool_name ?? ''),
                 paramsSummary: String(d.params_summary ?? ''),
@@ -522,11 +507,13 @@ export const useAgentStore = create<AgentState>((set, get) => ({
               const approvalId = typeof d?.approval_id === 'string' ? d.approval_id : '';
               const resolved = d?.status;
               if (!approvalId || !['approved', 'rejected', 'timeout'].includes(resolved)) break;
-              if (assistantMessage?.pendingApproval && assistantMessage.pendingApproval.approvalId === approvalId) {
+              // peek：审批终态不主动补骨架（没有消息就没有卡可更新）
+              const current = assistantMessage as Message | null;
+              if (current?.pendingApproval && current.pendingApproval.approvalId === approvalId) {
                 // 原地更新引用对象（与 content/tool_result 事件同模式），
                 // upsertAssistant 产生新数组触发重渲染
-                assistantMessage.pendingApproval.status = resolved;
-                assistantMessage.pendingApproval.submitAction = undefined;
+                current.pendingApproval.status = resolved;
+                current.pendingApproval.submitAction = undefined;
                 upsertAssistant();
               } else {
                 // 兜底：卡片不在当前流引用上（理论不该发生），扫全列表按 approval_id 命中
@@ -545,24 +532,25 @@ export const useAgentStore = create<AgentState>((set, get) => ({
             case 'complete': {
               // 后端有两条 complete：loop 的（content/iteration）与 routes 的（structured_data/actions）。
               // 两条都要消费，且只更新同一条消息。
-              if (!assistantMessage) break;
+              const msg = assistantMessage as Message | null;
+              if (!msg) break;
               if (typeof data.data?.content === 'string' && !accumulatedContent) {
                 accumulatedContent = data.data.content;
-                assistantMessage.content = accumulatedContent;
+                msg.content = accumulatedContent;
               }
               // loop 的 complete 带最终轮次；routes 的没有，不该把已有进度清掉
               if (typeof data.data?.iteration === 'number') {
                 iterationCurrent = data.data.iteration;
-                assistantMessage.iteration = {
+                msg.iteration = {
                   current: iterationCurrent,
                   max: iterationMax || iterationCurrent,
                 };
               }
               if (data.data?.structured_data) {
-                assistantMessage.structuredData = data.data.structured_data;
+                msg.structuredData = data.data.structured_data;
               }
               if (Array.isArray(data.data?.actions) && data.data.actions.length > 0) {
-                assistantMessage.actions = data.data.actions;
+                msg.actions = data.data.actions;
               }
               upsertAssistant();
               break;
@@ -577,7 +565,8 @@ export const useAgentStore = create<AgentState>((set, get) => ({
 
       clearTimeout(timeoutId);
 
-      if (!assistantMessage) {
+      const finalMessage = assistantMessage as Message | null;
+      if (!finalMessage) {
         // 如果没有收到任何消息，创建一个默认消息
         const defaultMessage: Message = {
           id: messageId,
