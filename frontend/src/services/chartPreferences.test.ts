@@ -130,6 +130,19 @@ describe('saveUiPrefs', () => {
     expect(JSON.parse(configApiMock.updateConfigValues.mock.calls[0][0].uiPrefs))
       .toEqual({ interval: '4h', symbol: 'ETHUSDT' });
   });
+
+  it('byAsset 分资产标的/周期随 uiPrefs 整对象写回', async () => {
+    const mod = await importFresh();
+    await mod.loadChartPrefs();
+    const byAsset = {
+      crypto: { symbol: 'ETH/USDT', interval: '1h', exchange: 'binance', symbolsByExchange: { binance: 'ETH/USDT', okx: 'BTC/USDT' } },
+      stock: { symbol: '600519.XSHG', interval: '1d', exchange: 'cn_a' },
+      futures: { symbol: 'IH2512.CFFEX', interval: '1d', exchange: 'CFFEX' },
+    };
+    mod.saveUiPrefs({ byAsset });
+    await vi.advanceTimersByTimeAsync(800);
+    expect(JSON.parse(configApiMock.updateConfigValues.mock.calls[0][0].uiPrefs)).toEqual({ byAsset });
+  });
 });
 
 describe('loadIndicatorParams / saveIndicatorParams', () => {

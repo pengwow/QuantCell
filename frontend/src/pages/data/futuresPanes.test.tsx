@@ -8,10 +8,16 @@ import i18n from '@/i18n/config';
 import FuturesCollectionPane from './panes/FuturesCollectionPane';
 import FuturesQualityPane from './panes/FuturesQualityPane';
 import FuturesArchivePane from './panes/FuturesArchivePane';
+import FuturesSymbolsPane from './panes/FuturesSymbolsPane';
 import { ASSET_CLASS_BY_KEY } from './assetCatalog';
 
 const dataMocks = vi.hoisted(() => ({
   getInstruments: vi.fn(),
+  getFuturesProducts: vi.fn(),
+  getFuturesQuotes: vi.fn(),
+  getStockQuotes: vi.fn(),
+  getDataPools: vi.fn(),
+  getDataPoolAssets: vi.fn(),
   getTasks: vi.fn(),
   getTaskStatus: vi.fn(),
   downloadData: vi.fn(),
@@ -78,6 +84,17 @@ beforeAll(() => {
 beforeEach(() => {
   vi.clearAllMocks();
   dataMocks.getTasks.mockResolvedValue({ tasks: [], pagination: { page: 1, page_size: 10, total: 0, pages: 0 } });
+  dataMocks.getDataPools.mockResolvedValue([]);
+  dataMocks.getDataPoolAssets.mockResolvedValue([]);
+  dataMocks.getFuturesQuotes.mockResolvedValue({ items: [], as_of: null });
+  dataMocks.getStockQuotes.mockResolvedValue({ items: [], as_of: null });
+  dataMocks.getFuturesProducts.mockResolvedValue({
+    items: [
+      { venue: 'SHFE', underlying: 'rb', name: '螺纹钢', count: 2 },
+      { venue: 'DCE', underlying: 'm', name: '豆粕', count: 2 },
+      { venue: 'DCE', underlying: 'l_f', name: '聚乙烯月均价期货', count: 1 },
+    ],
+  });
   dataMocks.getInstruments.mockResolvedValue({
     items: [
       { instrument_id: 'rb2605.SHFE', asset_class: 'futures', instrument_class: 'futures', venue: 'SHFE', raw_symbol: 'rb2605', status: 'active' },
@@ -98,6 +115,84 @@ describe('futures asset descriptor', () => {
     expect(futures.status).toBe('ready');
     expect(futures.statusKey).toBe('dm_asset_ready');
     expect(futures.kinds.find((kind) => kind.id === 'futuresKline')?.status).toBe('ready');
+  });
+});
+
+describe('FuturesSymbolsPane', () => {
+  it('品种筛选读目录 facets：下拉显示中文名，按品种代码筛选并显示中文品种名', async () => {
+    dataMocks.getInstruments.mockImplementation((params?: { limit?: number; product?: string }) => {
+      if (params?.limit === 1000) {
+        return Promise.resolve({ items: [], total: 0 });
+      }
+      return Promise.resolve({
+        items: [{
+          instrument_id: 'rb2605.SHFE',
+          asset_class: 'futures',
+          instrument_class: 'futures',
+          venue: 'SHFE',
+          raw_symbol: 'rb2605',
+          name: '螺纹钢',
+          status: 'active',
+          attributes: { underlying: 'rb', multiplier: 10, tick_size: 1, margin_rate: 0.1, is_main: true },
+        }],
+        total: 1,
+      });
+    });
+
+    renderWithProviders(<FuturesSymbolsPane />);
+
+    await waitFor(() => expect(dataMocks.getFuturesProducts).toHaveBeenCalled());
+    // 不再是一排排原始代码按钮；品种列同时给出中文名与代码
+    // 合约名称列与「品种」列都会出现中文品种名
+    expect((await screen.findAllByText('螺纹钢')).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'l_f' })).toBeNull();
+
+    const productSelect = screen.getByRole('combobox', { name: '品种' });
+    fireEvent.mouseDown(productSelect);
+    expect(await screen.findByText('聚乙烯月均价期货（l_f）')).toBeTruthy();
+    fireEvent.click(screen.getByText('豆粕（m）'));
+
+    await waitFor(() => expect(dataMocks.getInstruments).toHaveBeenCalledWith(
+      expect.objectContaining({ asset_class: 'futures', product: 'm' }),
+    ));
+  });
+
+  it('行情列：当前页期货报价显示最新价 / 涨跌幅 / 成交量 / 持仓量 + 行情时间', async () => {
+    dataMocks.getInstruments.mockImplementation((params?: { limit?: number }) => {
+      if (params?.limit === 1000) return Promise.resolve({ items: [], total: 0 });
+      return Promise.resolve({
+        items: [{
+          instrument_id: 'RB2701.SHFE',
+          asset_class: 'futures',
+          instrument_class: 'futures',
+          venue: 'SHFE',
+          raw_symbol: 'RB2701',
+          name: '螺纹钢2701',
+          status: 'active',
+          attributes: { underlying: 'rb', multiplier: 10, tick_size: 1 },
+        }],
+        total: 1,
+      });
+    });
+    dataMocks.getFuturesQuotes.mockResolvedValue({
+      as_of: '2026-12-17 15:00:00',
+      items: [{
+        instrument_id: 'RB2701.SHFE',
+        price: 3039,
+        change_percent: -0.13,
+        volume: 57640,
+        open_interest: 272658,
+      }],
+    });
+
+    renderWithProviders(<FuturesSymbolsPane />);
+
+    expect(await screen.findAllByText('3,039.00')).toBeTruthy();
+    expect(screen.getAllByText('-0.13%').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('5.76万').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('272,658').length).toBeGreaterThan(0);
+    expect(await screen.findByText(/行情时间 2026-12-17 15:00:00/)).toBeTruthy();
+    await waitFor(() => expect(dataMocks.getFuturesQuotes).toHaveBeenCalledWith(['RB2701.SHFE']));
   });
 });
 

@@ -9,6 +9,7 @@ import { DiffEditor } from '@monaco-editor/react';
 
 import { indicatorApi, type Indicator, type IndicatorVersion } from '@/api';
 import { useGuestRestriction } from '@/hooks/useGuestRestriction';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const SOURCE_COLOR: Record<string, string> = {
   create: 'green',
@@ -114,15 +115,20 @@ const IndicatorVersionHistory = ({ indicatorId, onRolledBack }: IndicatorVersion
                 }
               }}
             />
-            <Popconfirm
-              title={t('indicatorVersion.rollback_confirm', { version: `v${record.version_no}` })}
-              onConfirm={() => void handleRollback(record.version_no)}
-              okButtonProps={{ loading: rollbackLoading }}
-            >
-              <Button size="small" disabled={getButtonDisabled()} title={getButtonTooltip()}>
-                {t('indicatorVersion.rollback')}
-              </Button>
-            </Popconfirm>
+            <QcTooltip title={getButtonTooltip()}>
+              {/* 禁用按钮不派发鼠标事件，外层 span 才能接收悬停并展示访客限制说明 */}
+              <span style={{ display: 'inline-block' }}>
+                <Popconfirm
+                  title={t('indicatorVersion.rollback_confirm', { version: `v${record.version_no}` })}
+                  onConfirm={() => void handleRollback(record.version_no)}
+                  okButtonProps={{ loading: rollbackLoading }}
+                >
+                  <Button size="small" disabled={getButtonDisabled()}>
+                    {t('indicatorVersion.rollback')}
+                  </Button>
+                </Popconfirm>
+              </span>
+            </QcTooltip>
           </Space>
         );
       },

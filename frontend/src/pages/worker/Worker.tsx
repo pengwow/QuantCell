@@ -55,6 +55,7 @@ import { workerStatusChip } from '../../components/worker/statusChip';
 import { formatLeverage, formatTimestamp } from '../../utils/format';
 import { formatWorkerRuntime } from './workerRuntime';
 import { PlanSummaryChips } from './WorkerPricePlanTab';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const Worker = () => {
   const { t } = useTranslation();
@@ -857,8 +858,7 @@ const Worker = () => {
                   }
                 }}
                 title={
-                  <span
-                    title={worker.name}
+                  <QcTooltip title={worker.name}><span
                     className="qc-mono"
                     style={{
                       display: 'inline-block',
@@ -870,7 +870,7 @@ const Worker = () => {
                     }}
                   >
                     {worker.name}
-                  </span>
+                  </span></QcTooltip>
                 }
                 extra={renderCardExtra(worker)}
               >
@@ -1280,25 +1280,23 @@ const Worker = () => {
                 </svg>
                 <div style={{ minWidth: 0 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                    <span
+                    <QcTooltip title={text}><span
                       className="qc-mono qc-cell-strat"
-                      title={text}
                       style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                     >
                       {text}
-                    </span>
+                    </span></QcTooltip>
                     {/* demo 名称后紧跟弱化 #id：同名 worker 的唯一区分手段 */}
                     <span className="qc-mono" style={{ flexShrink: 0, fontSize: 10.5, color: 'var(--qc-text-quaternary)' }}>#{worker.id}</span>
                     <span style={{ flexShrink: 0 }}>{renderStatusChip(worker.status)}</span>
                     <span style={{ flexShrink: 0 }}>{renderTypeChip(worker, true)}</span>
                   </div>
-                  <div
+                  <QcTooltip title={secondary || undefined}><div
                     className="qc-cell-id"
-                    title={secondary || undefined}
                     style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                   >
                     {secondary || '—'}
-                  </div>
+                  </div></QcTooltip>
                 </div>
               </div>
             );

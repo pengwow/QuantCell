@@ -5,6 +5,7 @@ import { dataApi } from '@/api/dataApi';
 import { ASSET_CLASS_BY_KEY, type AssetClass } from './assetCatalog';
 import type { ArchiveWatermarkResponse } from '@/api/dataApi';
 import { STORAGE_KIND_LABEL_KEY, formatBytes } from './storageFormat';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const { Text } = Typography;
 
@@ -111,9 +112,9 @@ export default function StorageReportModal({ open, onClose }: { open: boolean; o
                             : row.kind;
                       return (
                         <div className="qc-cmp-row" key={row.kind}>
-                          <span className="cl" title={`${label} · parquet`}>
+                          <QcTooltip title={`${label} · parquet`}><span className="cl">
                             {label} · parquet
-                          </span>
+                          </span></QcTooltip>
                           <span className="bar" aria-hidden>
                             <i style={{ width: `${Math.max(pct, 1)}%` }} />
                           </span>

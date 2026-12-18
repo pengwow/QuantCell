@@ -8,13 +8,11 @@ import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import InstrumentSelect from '@/components/InstrumentSelect';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
+import { fetchAllInstruments } from '../dataConfig';
 
 const { RangePicker } = DatePicker;
 
 const TASK_POLL_MS = 2000;
-/** 后端 limit 上限 1000；期货目录按页拼到 1000 条，超出再让目录接口出分页（本页只做下拉） */
-const CATALOG_PAGE = 1000;
-const CATALOG_MAX = 5000;
 
 function statusChipClass(status: string) {
   if (status === 'completed') return 'ok';
@@ -75,19 +73,8 @@ export default function FuturesCollectionPane() {
   useEffect(() => {
     let alive = true;
     (async () => {
-      const collected: string[] = [];
-      for (let offset = 0; offset < CATALOG_MAX; offset += CATALOG_PAGE) {
-        const data = await dataApi.getInstruments({
-          asset_class: 'futures',
-          status: 'active',
-          limit: CATALOG_PAGE,
-          offset,
-        });
-        const items = data?.items ?? [];
-        collected.push(...items.map((item) => item.instrument_id));
-        if (items.length < CATALOG_PAGE) break;
-      }
-      if (alive) setInstruments(collected);
+      const data = await fetchAllInstruments({ asset_class: 'futures', status: 'active' });
+      if (alive) setInstruments(data.items.map((item) => item.instrument_id));
     })().catch((error) => console.error('Load futures catalog failed:', error));
     return () => {
       alive = false;
@@ -127,7 +114,7 @@ export default function FuturesCollectionPane() {
         const task = ((res as { data?: Task }).data ?? (res as unknown as Task)) as Task;
         if (cancelled) return;
         setCurrentTask(task);
-        if (task?.status === 'completed' || task?.status === 'failed') {
+        if (task?.status === 'completed' || task?.status === 'failed' || task?.status === 'canceled') {
           if (pollTimer.current) {
             window.clearInterval(pollTimer.current);
             pollTimer.current = null;
@@ -257,7 +244,7 @@ export default function FuturesCollectionPane() {
       ),
     },
     {
-      title: t('actions'),
+      title: t('action'),
       key: 'actions',
       width: 160,
       render: (_, record) => (

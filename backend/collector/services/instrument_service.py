@@ -37,7 +37,7 @@ def _json_or_empty(value: str | None) -> dict:
     try:
         parsed = json.loads(value)
         return parsed if isinstance(parsed, dict) else {}
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return {}
 
 
@@ -192,6 +192,41 @@ def list_instruments(
         }
         for row in rows
     ], total
+
+
+def list_futures_products(db: Any) -> list[dict[str, Any]]:
+    """期货品种选项（目录 facets）：按 (venue, underlying) 聚合在挂合约。
+
+    ``name`` 取目录里的品种名称（如「聚乙烯月均价期货」）；大商所月均价期货的
+    品种代码是上游给的 ``l_f`` / ``pp_f`` / ``v_f``，不是交易所标准代码，原样
+    保留（主力连续/筛选都按它分组），展示名以 ``name`` 为准。这里直接 GROUP BY
+    出品种，不靠前端拉一页合约去重，目录超过一页也不会漏品种。
+    """
+    rows = (
+        db.query(
+            FuturesInstrument.venue,
+            FuturesInstrument.underlying,
+            sa.func.max(FuturesInstrument.name),
+            sa.func.count(FuturesInstrument.instrument_id),
+        )
+        .filter(
+            FuturesInstrument.status == "active",
+            FuturesInstrument.underlying.isnot(None),
+            FuturesInstrument.underlying != "",
+        )
+        .group_by(FuturesInstrument.venue, FuturesInstrument.underlying)
+        .order_by(FuturesInstrument.venue, FuturesInstrument.underlying)
+        .all()
+    )
+    return [
+        {
+            "venue": venue,
+            "underlying": underlying,
+            "name": name or underlying,
+            "count": count,
+        }
+        for venue, underlying, name, count in rows
+    ]
 
 
 def get_instrument(db: Any, instrument_id: str) -> dict[str, Any] | None:

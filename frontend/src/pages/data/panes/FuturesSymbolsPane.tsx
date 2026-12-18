@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { App, Button, Card, Dropdown, Pagination, Select, Space } from 'antd';
-import type { MenuProps } from 'antd';
+import type { MenuProps, SelectProps } from 'antd';
 import { CheckCircleOutlined, ReloadOutlined, StarFilled, StarOutlined, SyncOutlined } from '@ant-design/icons';
 import type { TableProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
-import type { InstrumentItem } from '@/api/dataApi';
+import type { FuturesProductOption, InstrumentItem, InstrumentQuote } from '@/api/dataApi';
 import DataTable from '@/components/ui/DataTable';
 import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
 import { useViewType } from '@/hooks/useViewType';
@@ -13,6 +13,8 @@ import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
 import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import PageToolbar from '@/components/ui/PageToolbar';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
+import { fetchAllInstruments } from '../dataConfig';
+import { formatQuoteChangePercent, formatQuoteOpenInterest, formatQuotePrice, formatQuoteVolume, quoteChangeClass } from '../quoteFormat';
 
 const VENUES = ['CFFEX', 'SHFE', 'DCE', 'CZCE', 'INE', 'GFEX'];
 
@@ -26,8 +28,8 @@ const num = (value?: number | null) => (value == null ? '—' : String(value));
 /**
  * 期货标的目录：真实读 `/data/instruments?asset_class=futures`。
  *
- * 只展示目录里已有的字段（合约 / 品种 / 交易所 / 乘数 / 最小变动 / 状态），
- * 不编造行情价、持仓量、成交量 —— 这些要等期货 K 线采集接入。
+ * 目录字段（合约 / 品种 / 交易所 / 乘数 / 最小变动 / 状态）之外，当前页追加期货行情快照的
+ * 最新价 / 涨跌幅（较上日结算价）/ 成交量 / 持仓量；后端缓存约 60 秒，取不到显示 —，不编造。
  */
 export default function FuturesSymbolsPane() {
   const { t } = useTranslation();
@@ -39,12 +41,16 @@ export default function FuturesSymbolsPane() {
   const [query, setQuery] = useState('');
   const [venue, setVenue] = useState<string>('all');
   const [product, setProduct] = useState<string>('all');
-  const [products, setProducts] = useState<string[]>([]);
+  const [products, setProducts] = useState<FuturesProductOption[]>([]);
   const [status, setStatus] = useState<InstrumentItem['status'] | 'all'>('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useGlobalPageSize();
   const [candidates, setCandidates] = useState<string[]>([]);
+  const [candidatesTotal, setCandidatesTotal] = useState(0);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  // 当前页期货报价：instrument_id → 最新价 / 涨跌幅 / 成交量 / 持仓量
+  const [quotes, setQuotes] = useState<Record<string, InstrumentQuote>>({});
+  const [quotesAsOf, setQuotesAsOf] = useState<string | null>(null);
   const viewType = useViewType();
   const requestId = useRef(0);
 
@@ -54,8 +60,9 @@ export default function FuturesSymbolsPane() {
 
   const loadCandidates = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'futures', limit: 1000 });
-      setCandidates((data?.items ?? []).map((item) => item.instrument_id));
+      const data = await fetchAllInstruments({ asset_class: 'futures' });
+      setCandidates(data.items.map((item) => item.instrument_id));
+      setCandidatesTotal(data.total);
     } catch (error) {
       console.warn('Load futures candidates failed:', error);
     }
@@ -71,23 +78,79 @@ export default function FuturesSymbolsPane() {
     return () => window.clearTimeout(timer);
   }, [search]);
 
-  // 品种下拉的选项取自目录本身（underlying 去重），不维护第二份品种表。
-  // ponytail: 一次拉 1000 条去重，ceiling = 合约数 > 1000 时品种列表可能缺项；
-  // 真到那天再让 /data/instruments 返 distinct underlying（本页换一行即可）。
+  // 品种选项走后端目录聚合（带品种中文名），不再拉一页合约自己按 underlying 去重：
+  // 目录超过 limit=1000 会静默缺品种，且上游品种代码（a/c/i/l_f…）单独看不可读。
   const loadProducts = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'futures', limit: 1000 });
-      const seen = new Set<string>();
-      (data?.items ?? []).forEach((item) => {
-        const value = item.attributes?.underlying;
-        if (typeof value === 'string' && value) seen.add(value);
-      });
-      setProducts([...seen].sort());
+      const data = await dataApi.getFuturesProducts();
+      setProducts(data?.items ?? []);
     } catch (error) {
       // 品种选项只是筛选辅助：拉不到就只留「全部品种」，不影响主表
       console.warn('Load futures products failed:', error);
     }
   }, []);
+
+  const productNames = useMemo(() => {
+    const map = new Map<string, string>();
+    products.forEach((item) => map.set(`${item.venue}:${item.underlying}`, item.name || item.underlying));
+    return map;
+  }, [products]);
+
+  const productLabel = useCallback(
+    (venue: string, code?: string | null) => {
+      if (!code) return '';
+      return productNames.get(`${venue}:${code}`) ?? code;
+    },
+    [productNames],
+  );
+
+  // 品种下拉按交易所分组，选项显示「中文名（代码）」；showSearch 同时可搜中文名和代码。
+  const productOptions: NonNullable<SelectProps['options']> = useMemo(() => {
+    const byVenue = new Map<string, FuturesProductOption[]>();
+    products.forEach((item) => {
+      const list = byVenue.get(item.venue) ?? [];
+      list.push(item);
+      byVenue.set(item.venue, list);
+    });
+    const venueOrder = [...VENUES, ...[...byVenue.keys()].filter((value) => !VENUES.includes(value))];
+    return [
+      { value: 'all', label: t('dm_futures_product_all') },
+      ...venueOrder
+        .filter((value) => byVenue.has(value))
+        .map((value) => ({
+          label: t(`dm_venue_${value.toLowerCase()}`),
+          options: (byVenue.get(value) ?? []).map((item) => ({
+            value: item.underlying,
+            label: item.name && item.name !== item.underlying
+              ? `${item.name}（${item.underlying}）`
+              : item.underlying,
+          })),
+        })),
+    ];
+  }, [products, t]);
+
+  // 报价只查当前页，独立于目录：失败只清空报价（列显示 —），不阻塞目录展示
+  const loadQuotes = useCallback(
+    async (pageItems: InstrumentItem[], requestKey: number) => {
+      if (pageItems.length === 0) {
+        setQuotes({});
+        setQuotesAsOf(null);
+        return;
+      }
+      try {
+        const data = await dataApi.getFuturesQuotes(pageItems.map((item) => item.instrument_id));
+        if (requestKey !== requestId.current) return;
+        setQuotes(Object.fromEntries((data?.items ?? []).map((quote) => [quote.instrument_id, quote])));
+        setQuotesAsOf(data?.as_of ?? null);
+      } catch (error) {
+        if (requestKey !== requestId.current) return;
+        setQuotes({});
+        setQuotesAsOf(null);
+        console.warn('Load futures quotes failed:', error);
+      }
+    },
+    [],
+  );
 
   const fetchInstruments = useCallback(async () => {
     const id = ++requestId.current;
@@ -96,6 +159,8 @@ export default function FuturesSymbolsPane() {
       if (activeGroup && activeGroup.symbolIds.length === 0) {
         setItems([]);
         setTotal(0);
+        setQuotes({});
+        setQuotesAsOf(null);
         return;
       }
       const data = await dataApi.getInstruments({
@@ -110,18 +175,22 @@ export default function FuturesSymbolsPane() {
       });
       // 快速切筛选时只认最后一次请求，避免旧响应覆盖新结果
       if (id !== requestId.current) return;
-      setItems(data?.items ?? []);
+      const pageItems = data?.items ?? [];
+      setItems(pageItems);
       setTotal(data?.total ?? 0);
+      void loadQuotes(pageItems, id);
     } catch (error) {
       if (id !== requestId.current) return;
       setItems([]);
       setTotal(0);
+      setQuotes({});
+      setQuotesAsOf(null);
       message.error(t('dm_futures_load_failed'));
       console.error('Load futures instruments failed:', error);
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [activeGroup, message, page, pageSize, product, query, status, t, venue]);
+  }, [activeGroup, loadQuotes, message, page, pageSize, product, query, status, t, venue]);
 
   useEffect(() => {
     void fetchInstruments();
@@ -196,13 +265,31 @@ export default function FuturesSymbolsPane() {
     setStatus('all');
   };
 
+  // 品种与交易所互斥：换所后旧品种不属于当前筛选就重置；选品种时若当前所冲突，跟到品种所在所。
+  // 不让「上期所 + 大商所品种」这种组合静默筛出空表。
+  const handleVenueChange = (next: string) => {
+    setVenue(next);
+    if (next !== 'all' && product !== 'all') {
+      const chosen = products.find((item) => item.underlying === product);
+      if (chosen && chosen.venue !== next) setProduct('all');
+    }
+  };
+
+  const handleProductChange = (next: string) => {
+    setProduct(next);
+    if (next !== 'all' && venue !== 'all') {
+      const chosen = products.find((item) => item.underlying === next);
+      if (chosen && chosen.venue !== venue) setVenue(chosen.venue);
+    }
+  };
+
   const filtersActive = query !== '' || venue !== 'all' || product !== 'all' || status !== 'all';
 
   const columns: TableProps<InstrumentItem>['columns'] = [
     {
       title: t('dm_col_futures_contract'),
       key: 'symbol',
-      width: 200,
+      width: 132,
       render: (_: unknown, record) => (
         <div>
           <span className="qc-mono" style={{ fontWeight: 600 }}>{record.raw_symbol}</span>
@@ -212,20 +299,81 @@ export default function FuturesSymbolsPane() {
     },
     {
       title: t('dm_col_product'),
-      width: 100,
-      render: (_: unknown, record) => (
-        <span className="qc-mono">{record.attributes?.underlying || '—'}</span>
-      ),
+      width: 136,
+      render: (_: unknown, record) => {
+        const code = record.attributes?.underlying;
+        if (!code) return '—';
+        const label = productLabel(record.venue, code);
+        return (
+          <div>
+            <span>{label}</span>
+            {label !== code && <div className="qc-cell-time qc-mono">{code}</div>}
+          </div>
+        );
+      },
+    },
+    // 当前页行情快照：缺失单元格统一 —（不用 0 冒充）
+    {
+      title: t('dm_col_quote_price'),
+      key: 'quote_price',
+      width: 84,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const price = quotes[record.instrument_id]?.price;
+        return price == null
+          ? <span className="qc-cell-none">—</span>
+          : <span className="qc-mono">{formatQuotePrice(price)}</span>;
+      },
+    },
+    {
+      title: t('dm_col_quote_change'),
+      key: 'quote_change',
+      width: 76,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const change = quotes[record.instrument_id]?.change_percent;
+        return change == null
+          ? <span className="qc-cell-none">—</span>
+          : (
+            <span className={`qc-mono ${quoteChangeClass(change)}`}>
+              {formatQuoteChangePercent(change)}
+            </span>
+          );
+      },
+    },
+    {
+      title: t('dm_col_quote_volume'),
+      key: 'quote_volume',
+      width: 80,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const volume = quotes[record.instrument_id]?.volume;
+        return volume == null
+          ? <span className="qc-cell-none">—</span>
+          : <span className="qc-mono">{formatQuoteVolume(volume)}</span>;
+      },
+    },
+    {
+      title: t('dm_col_quote_open_interest'),
+      key: 'quote_open_interest',
+      width: 86,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const openInterest = quotes[record.instrument_id]?.open_interest;
+        return openInterest == null
+          ? <span className="qc-cell-none">—</span>
+          : <span className="qc-mono">{formatQuoteOpenInterest(openInterest)}</span>;
+      },
     },
     {
       title: t('dm_col_venue'),
       dataIndex: 'venue',
-      width: 100,
+      width: 80,
       render: (value: string) => <span className="qc-chip quiet qc-mono">{value}</span>,
     },
     {
       title: t('dm_col_multiplier'),
-      width: 90,
+      width: 64,
       align: 'right',
       render: (_: unknown, record) => (
         <span className="qc-mono">{num(record.attributes?.multiplier)}</span>
@@ -233,7 +381,7 @@ export default function FuturesSymbolsPane() {
     },
     {
       title: t('dm_col_tick_size'),
-      width: 100,
+      width: 78,
       align: 'right',
       render: (_: unknown, record) => (
         <span className="qc-mono">{num(record.attributes?.tick_size)}</span>
@@ -242,7 +390,7 @@ export default function FuturesSymbolsPane() {
     {
       title: t('dm_col_status'),
       dataIndex: 'status',
-      width: 100,
+      width: 76,
       render: (value: InstrumentItem['status']) => (
         <span className={`qc-chip ${statusChipClass(value)}`}>
           {t(`dm_instrument_${value}`)}
@@ -290,7 +438,11 @@ export default function FuturesSymbolsPane() {
                   </tr>
                   <tr>
                     <td className="k">{t('dm_col_product')}</td>
-                    <td className="v qc-mono">{record.attributes?.underlying || '—'}</td>
+                    <td className="v">
+                      {record.attributes?.underlying
+                        ? `${productLabel(record.venue, record.attributes.underlying)}（${record.attributes.underlying}）`
+                        : '—'}
+                    </td>
                   </tr>
                   <tr>
                     <td className="k">{t('dm_col_margin_rate')}</td>
@@ -318,7 +470,7 @@ export default function FuturesSymbolsPane() {
           asset="futures"
           groups={groups}
           activeGroupId={activeGroupId}
-          totalCount={candidates.length}
+          totalCount={candidatesTotal}
           onSelectGroup={setActiveGroupId}
           onReload={() => reloadGroups()}
           candidates={candidates}
@@ -336,19 +488,16 @@ export default function FuturesSymbolsPane() {
         filters={
           <>
             <span className="qc-card-sub">{t('dm_col_product')}</span>
-            <div role="group" aria-label={t('dm_col_product')} style={{ display: 'contents' }}>
-              {[{ value: 'all', label: t('dm_all') }, ...products.map((value) => ({ value, label: value }))].map((chip) => (
-                <button
-                  key={chip.value}
-                  type="button"
-                  className={`qc-ichip${product === chip.value ? ' qc-ichip-on' : ''}`}
-                  aria-pressed={product === chip.value}
-                  onClick={() => setProduct(chip.value)}
-                >
-                  {chip.label}
-                </button>
-              ))}
-            </div>
+            <Select
+              aria-label={t('dm_col_product')}
+              value={product}
+              onChange={handleProductChange}
+              style={{ width: 230 }}
+              showSearch
+              optionFilterProp="label"
+              popupMatchSelectWidth={false}
+              options={productOptions}
+            />
             <span className="qc-card-sub">{t('dm_col_status')}</span>
             <div role="group" aria-label={t('dm_col_status')} style={{ display: 'contents' }}>
               {([
@@ -371,7 +520,7 @@ export default function FuturesSymbolsPane() {
             <Select
               aria-label={t('dm_col_venue')}
               value={venue}
-              onChange={setVenue}
+              onChange={handleVenueChange}
               style={{ width: 130 }}
               options={[
                 { value: 'all', label: `${t('dm_col_venue')} · ${t('dm_all')}` },
@@ -426,9 +575,24 @@ export default function FuturesSymbolsPane() {
                 <div className="qc-cell-time">{item.name || '—'}</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
                   <span className="qc-chip quiet qc-mono">{item.venue}</span>
-                  {item.attributes?.underlying && <span className="qc-chip quiet qc-mono">{item.attributes.underlying}</span>}
+                  {item.attributes?.underlying && (
+                    <span className="qc-chip quiet">
+                      {productLabel(item.venue, item.attributes.underlying)}
+                      <span className="qc-mono"> {item.attributes.underlying}</span>
+                    </span>
+                  )}
                   {item.attributes?.multiplier != null && <span className="qc-chip quiet qc-mono">×{item.attributes.multiplier}</span>}
                   {item.attributes?.is_main && <span className="qc-chip warn">{t('dm_col_is_main')}</span>}
+                  {quotes[item.instrument_id]?.price != null && (
+                    <span className="qc-chip quiet qc-mono">
+                      {formatQuotePrice(quotes[item.instrument_id].price)}
+                    </span>
+                  )}
+                  {quotes[item.instrument_id]?.change_percent != null && (
+                    <span className={`qc-chip ${quoteChangeClass(quotes[item.instrument_id].change_percent)}`}>
+                      {formatQuoteChangePercent(quotes[item.instrument_id].change_percent)}
+                    </span>
+                  )}
                 </div>
               </Card>
             )}
@@ -456,7 +620,8 @@ export default function FuturesSymbolsPane() {
         rowKey="instrument_id"
         loading={loading}
         remote
-        scroll={{ x: 690 }}
+        // 列宽合计：数据列 936 + 展开列 47 = 983
+        scroll={{ x: 983 }}
         pagination={{
           current: page,
           pageSize,
@@ -481,6 +646,7 @@ export default function FuturesSymbolsPane() {
 
       <div className="qc-footnote" style={{ marginTop: 10 }}>
         <span>{t('dm_futures_footnote')}</span>
+        {quotesAsOf && <span> · {t('dm_quote_as_of', { time: quotesAsOf })}</span>}
       </div>
       </div>
     </div>

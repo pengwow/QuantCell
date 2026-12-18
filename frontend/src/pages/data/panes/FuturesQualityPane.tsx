@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { KlineQualityReport } from '@/api/dataApi';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
+import { fetchAllInstruments } from '../dataConfig';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -101,8 +102,8 @@ export default function FuturesQualityPane() {
 
   const loadInstruments = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'futures', limit: 1000 });
-      const list = (data?.items ?? []).map((item) => item.instrument_id);
+      const data = await fetchAllInstruments({ asset_class: 'futures' });
+      const list = data.items.map((item) => item.instrument_id);
       const pool = venue === 'all'
         ? list
         : list.filter((id) => id.toUpperCase().endsWith(`.${venue}`));
@@ -220,7 +221,6 @@ export default function FuturesQualityPane() {
           type="info"
           showIcon
           title={t('dm_futures_quality_calendar_note')}
-          description={t('dm_qnote_futures_continuity')}
         />
 
         {error && (

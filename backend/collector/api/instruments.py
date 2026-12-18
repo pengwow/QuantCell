@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..db.database import get_db
 from ..schemas import ApiResponse
-from ..services.instrument_service import get_instrument, list_instruments
+from ..services.instrument_service import get_instrument, list_futures_products, list_instruments
 
 router = APIRouter(prefix="/data/instruments", tags=["data-instruments"])
 
@@ -64,6 +64,16 @@ def list_instrument_catalog(
         market=market,
     )
     return ApiResponse(code=0, message="获取标的目录成功", data={"items": items, "total": total})
+
+
+@router.get("/products", response_model=ApiResponse)
+def list_futures_product_options(db: Session = Depends(get_db)):
+    """期货品种筛选选项（按交易所 + 品种代码聚合，带中文品种名；只统计在挂合约）。"""
+    return ApiResponse(
+        code=0,
+        message="获取期货品种成功",
+        data={"items": list_futures_products(db)},
+    )
 
 
 @router.get("/{instrument_id}", response_model=ApiResponse)

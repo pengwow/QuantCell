@@ -336,11 +336,6 @@ export default forwardRef<
       const dataType: string = values.dataType || 'kline';
       const instrumentClass: 'spot' | 'swap' = values.instrument_class === 'swap' ? 'swap' : 'spot';
 
-      // 股票有独立 pane（资产条切换），这里只处理加密；误选时明确提示而不是下发错任务
-      if (values.asset_class !== 'crypto') {
-        message.warning(t('dm_msg_stock_use_stock_pane'));
-        return;
-      }
       if (instrumentIds.length === 0) {
         message.warning(t('dm_msg_select_one_symbol'));
         return;
@@ -721,8 +716,9 @@ export default forwardRef<
             {/* demo .dm-frm：字段排成可换行的横向表单，宽屏一行铺开、窄屏自然折行 */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0 12px', alignItems: 'flex-start' }}>
             {/* 0) 市场三元组：能力矩阵过滤后的 Venue / 类别（资产类别由页面壳的资产条决定） */}
-            <div className="dm-fld" style={{ marginBottom: 12 }}>
-              <MarketSelectionFields feature="collection" />
+            <div className="dm-fld" style={{ width: 320, marginBottom: 12 }}>
+              {/* 资产类别由页头资产条唯一决定；本页签只采集加密，不再重复出现类别下拉 */}
+              <MarketSelectionFields feature="collection" layout="row" fixedAssetClass="crypto" />
             </div>
             {/* 1) 数据类型（下拉选择，支持分组） */}
             <Form.Item
@@ -801,7 +797,7 @@ export default forwardRef<
               <Form.Item
                 name="intervals"
                 label={t('interval')}
-                style={{ width: 220, marginBottom: 12 }}
+                style={{ width: 180, marginBottom: 12 }}
                 rules={[{ required: true, message: t('please_select_interval') }]}
               >
                 <Select
@@ -912,8 +908,7 @@ export default forwardRef<
                     className={`qc-ichip${taskStatusFilter === chip.value ? ' qc-ichip-on' : ''}`}
                     onClick={() => {
                       setTaskStatusFilter(chip.value);
-                      // 服务端状态过滤 + 页码归 1
-                      fetchCollectionTasks({ page: 1 });
+                      // 状态变化由 useEffect 重新拉取（页码归 1），这里不重复发请求
                     }}
                   >
                     {t(chip.i18nKey)}

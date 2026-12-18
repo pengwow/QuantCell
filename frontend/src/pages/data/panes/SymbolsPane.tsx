@@ -70,6 +70,7 @@ import type { FavoriteGroup, SortField, SortOrder, SymbolData } from '../dataTyp
 import { useDataKindOptions } from '../dataKinds';
 import { useGlobalPageSize } from '@/hooks/useGlobalPageSize';
 import { useViewType } from '@/hooks/useViewType';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const { Text } = Typography;
 
@@ -931,18 +932,16 @@ export default function SymbolsPane({
             {/* 白勾与色块同源内联：色块恒为高饱和实色（组色候选，不映射品牌 token、与主题无关），
              *  勾固定白才亮暗两模式可读——theme.test 只允许 palettes.ts 持颜色字面量，组件样式随 background 同源内联 */}
             {GROUP_COLOR_OPTIONS.map((c) => (
-              <button
-                key={c.value}
+              <QcTooltip key={c.value} title={c.label}><button
                 type="button"
                 className={`dm-csw${newGroupColor === c.value ? ' on' : ''}`}
                 style={{ background: c.value, color: '#fff' }}
-                title={c.label}
                 aria-label={c.label}
                 aria-pressed={newGroupColor === c.value}
                 onClick={() => setNewGroupColor(c.value)}
               >
                 <span aria-hidden="true">✓</span>
-              </button>
+              </button></QcTooltip>
             ))}
           </div>
           <Button onClick={() => setIsGroupManagerOpen(false)}>{t('dm_close')}</Button>
@@ -971,47 +970,49 @@ export default function SymbolsPane({
               />
               <div className="dm-cpick" role="group" aria-label={t('color_tag')}>
                 {GROUP_COLOR_OPTIONS.map((c) => (
-                  <button
-                    key={c.value}
+                  <QcTooltip key={c.value} title={c.label}><button
                     type="button"
                     className={`dm-csw${groupSwatchColor(group.color) === c.value ? ' on' : ''}`}
                     style={{ background: c.value, color: '#fff' }}
-                    title={c.label}
                     aria-label={c.label}
                     aria-pressed={groupSwatchColor(group.color) === c.value}
                     onClick={() => handleUpdateGroupColor(group, c.value)}
                   >
                     <span aria-hidden="true">✓</span>
-                  </button>
+                  </button></QcTooltip>
                 ))}
               </div>
               <span className="qc-count-chip qc-mono">
                 {t('dm_group_symbols_n', { n: group.symbolIds.length })}
               </span>
-              <Button
-                size="small"
-                icon={<ImportOutlined />}
-                onClick={(e) => handleOpenBatchAdd(group, e)}
-                title={t('dm_batch_add_title', { name: group.name })}
-              >
-                {t('dm_batch_add')}
-              </Button>
-              <Popconfirm
-                title={t('dm_confirm_delete_group')}
-                description={t('delete_description')}
-                onConfirm={(e) => handleDeleteGroup(group.id, e)}
-                disabled={group.isDefault}
-              >
+              <QcTooltip title={t('dm_batch_add_title', { name: group.name })}>
                 <Button
                   size="small"
-                  danger
-                  icon={<DeleteOutlined />}
-                  disabled={group.isDefault}
-                  title={group.isDefault ? t('default_group_undeletable') : t('dm_delete_group')}
+                  icon={<ImportOutlined />}
+                  onClick={(e) => handleOpenBatchAdd(group, e)}
                 >
-                  {t('dm_delete_group')}
+                  {t('dm_batch_add')}
                 </Button>
-              </Popconfirm>
+              </QcTooltip>
+              <QcTooltip title={group.isDefault ? t('default_group_undeletable') : t('dm_delete_group')}>
+                <span style={{ display: 'inline-block' }}>
+                  <Popconfirm
+                    title={t('dm_confirm_delete_group')}
+                    description={t('delete_description')}
+                    onConfirm={(e) => handleDeleteGroup(group.id, e)}
+                    disabled={group.isDefault}
+                  >
+                    <Button
+                      size="small"
+                      danger
+                      icon={<DeleteOutlined />}
+                      disabled={group.isDefault}
+                    >
+                      {t('dm_delete_group')}
+                    </Button>
+                  </Popconfirm>
+                </span>
+              </QcTooltip>
             </div>
           ))}
       </div>

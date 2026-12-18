@@ -19,6 +19,7 @@ import type { ThemeMode } from "@/components/AppTheme";
 import { useUpdateStore } from "@/desktop/updateStore";
 import { useUpdater } from "@/desktop/useUpdater";
 import { useNotificationStore } from "@/store/notificationStore";
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /**
  * 控制台布局骨架（design-spec §5）：
@@ -150,16 +151,15 @@ const ConsoleLayout = () => {
           放在 qc-app-body 层级而非 aside 内：qc-sider 是 overflow:hidden，
           骑出右缘的半圆会被剪掉；定位锚点见 global.css 的 .qc-collapse-btn。
         */}
-        <button
+        <QcTooltip title="折叠 / 展开侧栏"><button
           type="button"
           className="qc-collapse-btn"
           aria-expanded={!siderCollapsed}
           aria-label="折叠 / 展开侧栏"
-          title="折叠 / 展开侧栏"
           onClick={() => setSiderCollapsed(!siderCollapsed)}
         >
           <IconChevronsLeft size={15} stroke={1.4} />
-        </button>
+        </button></QcTooltip>
 
         <main className="qc-main">
           <Outlet />

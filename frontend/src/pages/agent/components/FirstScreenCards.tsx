@@ -30,6 +30,7 @@ import {
   memoryRunState,
   nextRunCountdown,
 } from './workbench/workbenchFormat';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /** demo 口径：图上最多画最近 12 根柱（多出来的回复不进图，均值也只按画出的算） */
 const FOOTPRINT_BARS = 12;
@@ -79,16 +80,14 @@ const FootprintCard = () => {
             {points.map((p, i) => {
               const near = cap != null && p.value / cap >= NEAR_CAP_RATIO;
               return (
-                <div
+                <QcTooltip key={`${p.ts}-${i}`} title={p.ts ? new Date(p.ts).toLocaleString() : undefined}><div
                   className={`fs-col${near ? ' near' : ''}${i === points.length - 1 ? ' cur' : ''}`}
-                  key={`${p.ts}-${i}`}
-                  title={p.ts ? new Date(p.ts).toLocaleString() : undefined}
                 >
                   <span className={`fs-val${near ? ' near' : ''}`}>{p.value}</span>
                   <span className="fs-track">
                     <i style={{ height: `${footprintBarPct(p.value, cap, points)}%` }} />
                   </span>
-                </div>
+                </div></QcTooltip>
               );
             })}
           </div>

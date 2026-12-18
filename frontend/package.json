@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "i18n:audit": "node scripts/i18n-audit.mjs",
+    "i18n:keys": "node scripts/i18n-keys-audit.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

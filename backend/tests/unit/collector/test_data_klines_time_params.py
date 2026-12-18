@@ -4,6 +4,7 @@
 K 线已统一读 parquet，所以这里桩掉 parquet 服务而不是旧 DataService。
 """
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -28,9 +29,10 @@ def make_client() -> TestClient:
     return TestClient(app)
 
 
-def setup_function(_):
+@pytest.fixture(autouse=True)
+def stub_kline_service(monkeypatch):
     StubKlineService.last_kwargs = None
-    parquet_service.get_kline_data = StubKlineService()
+    monkeypatch.setattr(parquet_service, "get_kline_data", StubKlineService())
 
 
 def test_invalid_start_time_returns_400():
@@ -77,3 +79,13 @@ def test_order_asc_and_desc_passed_through():
     resp = client.get("/data/klines", params={"symbol": "BTCUSDT", "interval": "1h"})
     assert resp.status_code == 200
     assert StubKlineService.last_kwargs["order"] == "desc"
+
+
+def test_crypto_venue_passed_through():
+    client = make_client()
+    resp = client.get(
+        "/data/klines",
+        params={"symbol": "BTCUSDT", "interval": "1h", "venue": "OKX"},
+    )
+    assert resp.status_code == 200
+    assert StubKlineService.last_kwargs["venue"] == "OKX"

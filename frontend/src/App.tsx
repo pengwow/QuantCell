@@ -21,6 +21,7 @@ import { taskNotificationRoute } from './utils/taskRoutes';
 import { renderNotification } from './utils/notificationDisplay';
 import { PluginProvider } from './plugins';
 import { applyThemeVars, paletteToTradingToken, themeAlgorithm } from './theme';
+import { GlobalTitleTip } from '@/components/ui/GlobalTitleTip';
 import './i18n/config';
 import './global.css';
 import './index.css';
@@ -139,6 +140,7 @@ function App() {
             <AppInjector setMessageApi={setMessageApi} />
             <ResearchEventBridge />
             <NotificationBridge />
+            <GlobalTitleTip />
             <DynamicRouter />
             {isTauri() && <CrashMask />}
           </PluginProvider>

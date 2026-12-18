@@ -77,3 +77,19 @@ node docs/testing/check-coverage.mjs   # 打包验证前必须全绿
 - 新增/修改页面功能：**同一变更内**更新对应 `pages/<功能区>.md` 的验证项（验收标准直接写成步骤），并在 MANIFEST 登记
 - 验证项只写**行为与可观测信号**，禁写 CSS 类名等实现细节（重构不应弄断文档）
 - 每个功能区一个文件；发现新雷区当场记入该文件的"历史雷区"栏
+
+## 八、国际化文案自动门禁
+
+改到 `frontend/**` 或 `i18n/**` 时，CI 与 pre-commit 都跑两条互补门禁（本地可分别复现）：
+
+```bash
+cd frontend
+bun run i18n:audit -- --check   # 硬编码中文基线，只降不升
+bun run i18n:keys               # 词条 key / 非空 / 占位符 / 静态 t() 引用完整性
+```
+
+`i18n:keys` 会递归扁平化根词条（兼容 `share.*` 这类嵌套对象），合并 `src/i18n/cffexIf.ts` 的局部词条，并扫描 `src/**/*.ts(x)`：`t()` / `i18n.t()` 的静态字符串（含三元、`??`/`||` 的字面量分支）、`i18nKey`/`labelKey`/`statusKey` 等载体字段，以及 `*_I18N_KEYS` 显式映射里的字面量 key 必须中英都存在；带 `${}` 的模板至少要有前缀覆盖。任何一个缺失、某语言单独缺失、空字符串或 `{{placeholder}}` 两边不一致都会非零退出。
+
+硬约束：新增 `t()` 文案必须在 `i18n/zh-CN.json` 与 `i18n/en-US.json` 同时补 key；`defaultValue` 不是翻译，不能盖住缺失。**模板前缀至少匹配一条 != 枚举值全覆盖**：动态值来自有限枚举（原因码、状态、类型）时必须收敛成命名 `*_I18N_KEYS` 的显式映射，未知值回落已有通用词条，并配合同步源测试（如后端 `test_disabled_reason_codes_have_bilingual_i18n_keys`）；任意后端自由文本无法靠前缀穷举。
+
+**可见文本 ≠ 全部用户文案**：原生 `title` / hover 提示等属性同样必须传译后文案，不能把 reason code、i18n key 或后端原文直接绑给属性。静态 key 审计无法证明所有属性路径都已翻译，组件测试必须同时断言属性值（例如 `MarketSelectionFields.test.tsx` 对置灰交易所同时断言可见 `text` 与 `title`）。

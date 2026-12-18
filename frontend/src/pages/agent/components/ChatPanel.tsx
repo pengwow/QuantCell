@@ -37,6 +37,7 @@ import remarkGfm from 'remark-gfm';
 import { IntentPanelRenderer } from './IntentPanels';
 import { filterIntentActions, INTENT_ACTION_ROUTES } from './intentActions';
 import { useNavigate } from 'react-router-dom';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /**
  * 快捷指令：兑现设计文档的「快捷指令条 /train /backtest /deploy」承诺。
@@ -156,7 +157,7 @@ const ToolChain = ({ calls }: { calls: ToolCall[] }) => {
             <div className="chain-head">
               <span className="tool-chip">&lt;/&gt;</span>
               <span className="chain-name">{tc.name}</span>
-              <span className="chain-args" title={args}>{args === '{}' ? '' : args}</span>
+              <QcTooltip title={args}><span className="chain-args">{args === '{}' ? '' : args}</span></QcTooltip>
               {/* 耗时 chip 复用 message-iteration 的 count-chip 形制（本文件不新增 CSS） */}
               {elapsedText && (
                 <span className="message-iteration">
@@ -576,14 +577,15 @@ const ChatPanel = () => {
               非 loading 才是发送钮。不用 antd loading 属性——它会禁用点击。
               字形用 CSS 实心方块：antd 无"停止方块"图标，StopOutlined 是"禁止"（圆斜杠）语义不对 */}
           {loading ? (
-            <Button
-              type="primary"
-              danger
-              icon={<span className="stop-square" aria-hidden />}
-              onClick={stopGeneration}
-              title={t('agent_stop_generation')}
-              aria-label={t('agent_stop_generation')}
-            />
+            <QcTooltip title={t('agent_stop_generation')}>
+              <Button
+                type="primary"
+                danger
+                icon={<span className="stop-square" aria-hidden />}
+                onClick={stopGeneration}
+                aria-label={t('agent_stop_generation')}
+              />
+            </QcTooltip>
           ) : (
             <Button
               type="primary"

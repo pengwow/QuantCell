@@ -2577,3 +2577,15 @@ button.ant-switch.ant-switch {
 @media (max-width: 900px) {
   .dm-rules { grid-template-columns: 1fr; }
 }
+
+/* 全站 Tooltip 统一成主题表面色：antd 旧用法与 QcTooltip 一致，亮暗切换即时生效。
+   antd 样式经 cssinjs 运行时注入，需 !important 才能覆盖其默认高对比气泡；颜色只引用 --qc-*。 */
+.ant-tooltip {
+  --ant-tooltip-arrow-background-color: var(--qc-surface-raised) !important;
+}
+.ant-tooltip .ant-tooltip-container {
+  background: var(--qc-surface-raised) !important;
+  color: var(--qc-text) !important;
+  border: 1px solid var(--qc-border) !important;
+  box-shadow: var(--qc-shadow-bubble) !important;
+}

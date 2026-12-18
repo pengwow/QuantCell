@@ -8,6 +8,7 @@ import { dataApi } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import InstrumentSelect from '@/components/InstrumentSelect';
 import { ASSET_CLASS_BY_KEY } from '../assetCatalog';
+import { fetchAllInstruments } from '../dataConfig';
 import type { FavoriteGroup } from '../dataTypes';
 
 const { RangePicker } = DatePicker;
@@ -85,21 +86,8 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
     if (!isUs || usSymbols.length > 0) return undefined;
     let alive = true;
     (async () => {
-      const collected: string[] = [];
-      // 后端 limit 上限 1000，按页拼到目录拉完
-      for (let offset = 0; offset < 10000; offset += 1000) {
-        const data = await dataApi.getInstruments({
-          asset_class: 'stock',
-          market: 'us',
-          status: 'active',
-          limit: 1000,
-          offset,
-        });
-        const items = data?.items ?? [];
-        collected.push(...items.map((item) => item.instrument_id));
-        if (items.length < 1000) break;
-      }
-      if (alive) setUsSymbols(collected);
+      const data = await fetchAllInstruments({ asset_class: 'stock', market: 'us', status: 'active' });
+      if (alive) setUsSymbols(data.items.map((item) => item.instrument_id));
     })().catch((error) => console.error('Load us directory failed:', error));
     return () => {
       alive = false;
@@ -118,7 +106,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
         const task = ((res as { data?: Task }).data ?? (res as unknown as Task)) as Task;
         if (cancelled) return;
         setCurrentTask(task);
-        if (task?.status === 'completed' || task?.status === 'failed') {
+        if (task?.status === 'completed' || task?.status === 'failed' || task?.status === 'canceled') {
           if (pollTimer.current) {
             window.clearInterval(pollTimer.current);
             pollTimer.current = null;
@@ -282,7 +270,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
       ),
     },
     {
-      title: t('actions'),
+      title: t('action'),
       key: 'actions',
       width: 160,
       render: (_, record) => (
@@ -352,7 +340,7 @@ export default function StockCollectionPane({ favoriteGroups }: { favoriteGroups
             {(!isUs || watchedScope === 'symbols') && (
               <Form.Item
                 name="instrumentIds"
-                label={t('backtest_instruments')}
+                label={t('dm_stock_instrument_label')}
                 style={{ minWidth: 320, marginBottom: 0 }}
                 rules={[{ required: true, message: t('backtest_instruments_required') }]}
               >

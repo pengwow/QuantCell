@@ -50,6 +50,7 @@ import OHLCStrip from './OHLCStrip';
 import { CHART_SETTING_DEFS } from './ChartSettingModal';
 import { setStyleValue, currentChartThemeMode } from './chartStyles';
 import { findPeriodItem, INDICATOR_LINE_COLORS, INDICATOR_LEGEND_NAMES } from './chartConstants';
+import { chartTimeZone, type ChartAssetClass } from '../../pages/chart/chartAssets';
 import {
   cancelPendingSaves,
   loadChartPrefs,
@@ -166,6 +167,10 @@ export interface ChartShellSymbol {
   code: string;
   name?: string;
   base?: string;
+  /** 缺省 crypto：壳据此决定日线日期显示时区；crypto 的 UTC 行为不变 */
+  assetClass?: ChartAssetClass;
+  /** 交易所代码（XNYS/XNAS → 纽约时区）；A 股/期货缺省走上海时区 */
+  venue?: string;
 }
 
 // 指标能力范围：all = 内置 + 本地 + 后端自定义；builtin-local = 只允许内置 + 本地计算
@@ -216,6 +221,8 @@ export interface ChartShellProps {
   rightPanelSlot?: React.ReactNode;
   /** 最新盘口深度快照（页面 WS listener 喂入，驱动深度轮廓 overlay；null 不更新） */
   depthData?: DepthProfileSnapshot | null;
+  /** 无数据/未选标的时的遮罩内容（ST/FU 日线用；crypto 不传，保持原空图行为） */
+  emptyState?: React.ReactNode;
 }
 
 // 信号标注 overlay 的扩展数据（由 createOverlay 传入，亦可由页面 props 提供成交标记）
@@ -404,6 +411,7 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
   backtestFills,
   rightPanelSlot,
   depthData,
+  emptyState,
 }, ref) => {
   const { message } = App.useApp();
   // ponytail: klinecharts 独立于 antd theme，需要从 token 派生主题感知的样式值
@@ -428,6 +436,10 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
   // 绘图工具栏默认收起（点周期栏汉堡按钮展开）；行情回放页 drawingBarLocked 恒显不受此影响
   const [spread, setSpread] = useState(false);
   const [timezone, setTimezone] = useState('Asia/Shanghai');
+  // crypto 用户偏好的时区（uiPrefs.timezone / 手动选择）；日线资产默认用交易所时区，不覆盖这份偏好
+  const preferredTimezoneRef = useRef('UTC');
+  const symbolRef = useRef(symbol);
+  symbolRef.current = symbol;
   // ponytail: v10 没有公开读取轴 reverse 的接口，这里自己记一份，供设置弹窗回显
   const [yAxisReverse, setYAxisReverse] = useState(false);
 
@@ -1082,6 +1094,7 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
   const handleTimezoneSelect = useCallback((nextTimezone: string) => {
     chartInstanceRef.current?.setTimezone(nextTimezone);
     setTimezone(nextTimezone);
+    preferredTimezoneRef.current = nextTimezone;
     saveUiPrefs({ timezone: nextTimezone });
   }, []);
 
@@ -1201,7 +1214,9 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
       for (const [path, value] of Object.entries(priceStyle)) {
         applyChartSetting(path, value, false);
       }
-      if (uiPrefs.timezone) {
+      preferredTimezoneRef.current = uiPrefs.timezone || 'UTC';
+      // 日线资产由下方「交易所时区」effect 决定显示时区（否则 A 股/期货会显示成前一天）
+      if (uiPrefs.timezone && !chartTimeZone(symbolRef.current.assetClass, symbolRef.current.venue)) {
         chartInstanceRef.current?.setTimezone(uiPrefs.timezone);
         setTimezone(uiPrefs.timezone);
       }
@@ -1221,6 +1236,17 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
       type: period?.type || 'minute',
     });
   }, [symbol.code, symbol.name, currentPeriod]);
+
+  // 日线标的按交易所时区显示（A 股/期货上海、美股纽约）；切回 crypto 恢复用户偏好时区（默认 UTC）。
+  // ponytail: 日线视图里手动切时区在下次切品种前生效；按资产持久化时区留待后续，当前先保证默认不显示成前一天
+  const dailyTimeZone = chartTimeZone(symbol.assetClass, symbol.venue);
+  useEffect(() => {
+    const chart = chartInstanceRef.current;
+    if (!chart) return;
+    const nextTimezone = dailyTimeZone ?? preferredTimezoneRef.current;
+    chart.setTimezone(nextTimezone);
+    setTimezone(nextTimezone);
+  }, [dailyTimeZone, symbol.code]);
 
   // ===== OI/FUNDING/CVD 副图指标：开关接线 + 历史数据（仅 /chart 页；回放页 orderbookPrefs 为 null 不生效）=====
   const orderbookPrefs = orderbookModalProps?.orderbook ?? null;
@@ -1569,7 +1595,15 @@ const ChartShell = forwardRef<ChartShellHandle, ChartShellProps>(({
 
             {/* OHLC 十字光标联动条（demo .ohlc-row，位于图下沿）：随 crosshair 更新、移出回末根，
              *  无数据整条不渲染；实例经 readyChart 传入、喂数经 barsTick 促重读末根 */}
-            <OHLCStrip chart={readyChart} getBars={getBars} refreshSignal={barsTick} />
+            <OHLCStrip
+              chart={readyChart}
+              getBars={getBars}
+              refreshSignal={barsTick}
+              barTimeZone={chartTimeZone(symbol.assetClass, symbol.venue)}
+            />
+
+            {/* ST/FU 日线空态/未选标的遮罩：盖住图表区，但保留上方周期栏与工具栏 */}
+            {emptyState && <div className="chart-empty-overlay">{emptyState}</div>}
 
             {/* 指标图例 hover 工具条：贴 pane 顶部浮出，⚙ 改参数 / × 移除；无指标的 pane 不显示 */}
             {hoveredPaneId && paneIndicators.length > 0 && (

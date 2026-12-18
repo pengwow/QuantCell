@@ -51,6 +51,7 @@ import { setPageTitle } from '@/utils/pageTitle';
 import PageContainer from '@/components/PageContainer';
 // AI 聊天弹窗组件
 import AIChatModal from '@/components/AIChatModal';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 
 
@@ -1047,13 +1048,12 @@ class NewStrategy(BaseStrategy):
       style={{ width: 280 }}
     />
   ) : (
-    <h1
+    <QcTooltip title={selectedStrategy ? t('click_to_edit') : undefined}><h1
       className={`qc-page-title${selectedStrategy ? ' qc-page-title-editable' : ''}`}
       onClick={selectedStrategy ? handleStartEditName : undefined}
-      title={selectedStrategy ? t('click_to_edit') : undefined}
     >
       {selectedStrategy?.name || pageTitle}
-    </h1>
+    </h1></QcTooltip>
   );
 
   return (
@@ -1266,14 +1266,13 @@ class NewStrategy(BaseStrategy):
                                     className="w-full max-w-xs"
                                   />
                                 ) : (
-                                  <span
+                                  <QcTooltip title={t('click_to_edit')}><span
                                     onClick={handleStartEditName}
                                     className="cursor-pointer hover:text-[var(--qc-primary)] transition-colors inline-flex items-center gap-1.5"
-                                    title={t('click_to_edit')}
                                   >
                                     <span className="qc-mono">{selectedStrategy?.name || '—'}</span>
                                     <EditOutlined style={{ color: 'var(--qc-text-quaternary)', fontSize: 11 }} />
-                                  </span>
+                                  </span></QcTooltip>
                                 )}
                               </div>
                             </Descriptions.Item>
@@ -1290,16 +1289,15 @@ class NewStrategy(BaseStrategy):
                                     className="w-full max-w-[120px]"
                                   />
                                 ) : (
-                                  <span
+                                  <QcTooltip title={t('click_to_edit')}><span
                                     onClick={handleStartEditVersion}
                                     className="cursor-pointer hover:text-[var(--qc-primary)] transition-colors inline-flex items-center gap-1.5"
-                                    title={t('click_to_edit')}
                                   >
                                     <span className="qc-mono">{dataSource === 'database'
                                       ? (selectedStrategy?.version || '')
                                       : (parsedStrategy?.version || selectedStrategy?.version || '')}</span>
                                     <EditOutlined style={{ color: 'var(--qc-text-quaternary)', fontSize: 11 }} />
-                                  </span>
+                                  </span></QcTooltip>
                                 )}
                               </div>
                             </Descriptions.Item>
@@ -1317,27 +1315,26 @@ class NewStrategy(BaseStrategy):
                                     className="w-full"
                                   />
                                 ) : (
-                                  <span
+                                  <QcTooltip title={t('click_to_edit')}><span
                                     onClick={handleStartEditDescription}
                                     className="cursor-pointer hover:text-[var(--qc-primary)] transition-colors whitespace-pre-wrap inline-flex items-start gap-1.5"
-                                    title={t('click_to_edit')}
                                   >
                                     {dataSource === 'database'
                                       ? (selectedStrategy?.description || t('no_description'))
                                       : (parsedStrategy?.description || selectedStrategy?.description || t('no_description'))}
-                                  </span>
+                                  </span></QcTooltip>
                                 )}
                               </div>
                             </Descriptions.Item>
                             <Descriptions.Item label={t('created_at')}>
-                              <span className="qc-mono" title={fmtFullTime(selectedStrategy?.created_at)}>
+                              <QcTooltip title={fmtFullTime(selectedStrategy?.created_at)}><span className="qc-mono">
                                 {fmtShortTime(selectedStrategy?.created_at)}
-                              </span>
+                              </span></QcTooltip>
                             </Descriptions.Item>
                             <Descriptions.Item label={t('updated_at')}>
-                              <span className="qc-mono" title={fmtFullTime(selectedStrategy?.updated_at)}>
+                              <QcTooltip title={fmtFullTime(selectedStrategy?.updated_at)}><span className="qc-mono">
                                 {fmtShortTime(selectedStrategy?.updated_at)}
-                              </span>
+                              </span></QcTooltip>
                             </Descriptions.Item>
                           </Descriptions>
 
@@ -1412,24 +1409,22 @@ class NewStrategy(BaseStrategy):
                                           onChange={(e) => handleParamChange(index, 'description', e.target.value)}
                                           style={{ flex: 1, minWidth: 160 }}
                                         />
-                                        <button
+                                        <QcTooltip title={t('se_action_done')}><button
                                           type="button"
                                           className="qc-mini-btn pri qc-icon-only"
                                           aria-label={t('se_action_done')}
-                                          title={t('se_action_done')}
                                           onClick={() => toggleParamEdit(index)}
                                         >
                                           <CheckOutlined />
-                                        </button>
-                                        <button
+                                        </button></QcTooltip>
+                                        <QcTooltip title={t('delete')}><button
                                           type="button"
                                           className="qc-mini-btn qc-icon-only danger"
                                           aria-label={t('delete')}
-                                          title={t('delete')}
                                           onClick={() => handleRemoveParam(index)}
                                         >
                                           <CloseCircleOutlined />
-                                        </button>
+                                        </button></QcTooltip>
                                       </div>
                                     );
                                   }
@@ -1440,7 +1435,6 @@ class NewStrategy(BaseStrategy):
                                       key={index}
                                       className="flex gap-2 items-center py-1 px-2 rounded transition-colors cursor-pointer group hover:bg-[var(--qc-surface-muted)]"
                                       onClick={() => toggleParamEdit(index)}
-                                      title={t('click_to_edit')}
                                     >
                                       <span className="qc-chip quiet qc-mono">{param.name}</span>
                                       <span className="qc-chip info qc-mono">{param.type || 'Any'}</span>
@@ -1456,24 +1450,22 @@ class NewStrategy(BaseStrategy):
                                       </span>
                                       )}
                                       <span className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity qc-row-actions">
-                                        <button
+                                        <QcTooltip title={t('se_action_edit')}><button
                                           type="button"
                                           className="qc-mini-btn qc-icon-only"
                                           aria-label={t('se_action_edit')}
-                                          title={t('se_action_edit')}
                                           onClick={(e) => { e.stopPropagation(); toggleParamEdit(index); }}
                                         >
                                           <EditOutlined />
-                                        </button>
-                                        <button
+                                        </button></QcTooltip>
+                                        <QcTooltip title={t('delete')}><button
                                           type="button"
                                           className="qc-mini-btn qc-icon-only danger"
                                           aria-label={t('delete')}
-                                          title={t('delete')}
                                           onClick={(e) => { e.stopPropagation(); handleRemoveParam(index); }}
                                         >
                                           <CloseCircleOutlined />
-                                        </button>
+                                        </button></QcTooltip>
                                       </span>
                                     </div>
                                   );
@@ -1535,24 +1527,22 @@ class NewStrategy(BaseStrategy):
                                         onChange={(e) => handleFactorChange(index, 'description', e.target.value)}
                                         style={{ flex: 1, minWidth: 160 }}
                                       />
-                                      <button
+                                      <QcTooltip title={t('se_action_done')}><button
                                         type="button"
                                         className="qc-mini-btn pri qc-icon-only"
                                         aria-label={t('se_action_done')}
-                                        title={t('se_action_done')}
                                         onClick={() => toggleFactorEdit(index)}
                                       >
                                         <CheckOutlined />
-                                      </button>
-                                      <button
+                                      </button></QcTooltip>
+                                      <QcTooltip title={t('delete')}><button
                                         type="button"
                                         className="qc-mini-btn qc-icon-only danger"
                                         aria-label={t('delete')}
-                                        title={t('delete')}
                                         onClick={() => handleRemoveFactor(index)}
                                       >
                                         <CloseCircleOutlined />
-                                      </button>
+                                      </button></QcTooltip>
                                     </div>
                                   );
                                 }
@@ -1567,7 +1557,6 @@ class NewStrategy(BaseStrategy):
                                     key={index}
                                     className="flex gap-2 items-center py-1 px-2 rounded transition-colors cursor-pointer group hover:bg-[var(--qc-surface-muted)]"
                                     onClick={() => toggleFactorEdit(index)}
-                                    title={t('click_to_edit')}
                                   >
                                     <span className="qc-chip info qc-mono">{factor.name}</span>
                                     <span className="qc-chip quiet qc-mono">{factor.type || 'factor'}</span>
@@ -1577,24 +1566,22 @@ class NewStrategy(BaseStrategy):
                                       </span>
                                     )}
                                     <span className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity qc-row-actions">
-                                      <button
+                                      <QcTooltip title={t('se_action_edit')}><button
                                         type="button"
                                         className="qc-mini-btn qc-icon-only"
                                         aria-label={t('se_action_edit')}
-                                        title={t('se_action_edit')}
                                         onClick={(e) => { e.stopPropagation(); toggleFactorEdit(index); }}
                                       >
                                         <EditOutlined />
-                                      </button>
-                                      <button
+                                      </button></QcTooltip>
+                                      <QcTooltip title={t('delete')}><button
                                         type="button"
                                         className="qc-mini-btn qc-icon-only danger"
                                         aria-label={t('delete')}
-                                        title={t('delete')}
                                         onClick={(e) => { e.stopPropagation(); handleRemoveFactor(index); }}
                                       >
                                         <CloseCircleOutlined />
-                                      </button>
+                                      </button></QcTooltip>
                                     </span>
                                   </div>
                                 );

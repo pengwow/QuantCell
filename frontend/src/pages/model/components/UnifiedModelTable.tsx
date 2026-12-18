@@ -35,6 +35,7 @@ import PageToolbar from '@/components/ui/PageToolbar';
 import ModelDetailDrawer from './ModelDetailDrawer';
 import RLBacktestModal from './RLBacktestModal';
 import RegisterModelModal from './RegisterModelModal';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 // 页头副标口径（design-spec §5 page-sub：只写接口能算出的数字，机制描述不编造）
 export interface ModelHubStats {
@@ -114,9 +115,9 @@ function ExpCell({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <span style={{ fontSize: 11, color: 'var(--qc-text-tertiary)' }}>{label}</span>
-      <span className="qc-mono truncate" style={{ fontSize: 12, color: 'var(--qc-text)' }} title={typeof value === 'string' ? value : undefined}>
+      <QcTooltip title={typeof value === 'string' ? value : undefined}><span className="qc-mono truncate" style={{ fontSize: 12, color: 'var(--qc-text)' }}>
         {value}
-      </span>
+      </span></QcTooltip>
     </div>
   );
 }
@@ -550,7 +551,9 @@ export default function UnifiedModelTable({
         count={shownRange()}
         actions={
           <>
-            <Button icon={<ReloadOutlined />} onClick={loadRows} aria-label={t('umt_action_refresh')} title={t('umt_action_refresh')} />
+            <QcTooltip title={t('umt_action_refresh')}>
+              <Button icon={<ReloadOutlined />} onClick={loadRows} aria-label={t('umt_action_refresh')} />
+            </QcTooltip>
             {selectedRow && (
               <Button
                 type="primary"
@@ -600,9 +603,9 @@ export default function UnifiedModelTable({
                       setExpandedKey((prev) => (prev === record.file_name ? '' : record.file_name));
                     }}
                     title={
-                      <span className="qc-mono font-medium truncate" style={{ maxWidth: '70%' }} title={nameTooltip}>
+                      <QcTooltip title={nameTooltip}><span className="qc-mono font-medium truncate" style={{ maxWidth: '70%' }}>
                         {record.model_id ?? record.file_name}
-                      </span>
+                      </span></QcTooltip>
                     }
                     extra={
                       statusOf(record) !== 'missing' && (

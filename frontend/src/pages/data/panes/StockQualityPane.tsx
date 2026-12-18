@@ -5,6 +5,7 @@ import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
 import type { KlineQualityReport } from '@/api/dataApi';
+import { fetchAllInstruments } from '../dataConfig';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -51,8 +52,8 @@ export default function StockQualityPane() {
 
   const loadInstruments = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'stock', market, limit: 1000 });
-      const items = (data?.items ?? []) as StockInstrumentOption[];
+      const data = await fetchAllInstruments({ asset_class: 'stock', market });
+      const items = data.items as StockInstrumentOption[];
       setInstruments(items);
       // 切市场后旧 symbol 不属于新市场，直接换成新市场首个标的
       setSymbol(items[0]?.instrument_id ?? '');

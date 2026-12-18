@@ -5,7 +5,7 @@ import { CheckCircleOutlined, CloudDownloadOutlined, ReloadOutlined, StarFilled,
 import type { TableProps } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { dataApi } from '@/api/dataApi';
-import type { InstrumentItem, StockCoverageItem } from '@/api/dataApi';
+import type { InstrumentItem, InstrumentQuote, StockCoverageItem } from '@/api/dataApi';
 import type { Task } from '@/types/data';
 import DataTable from '@/components/ui/DataTable';
 import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
@@ -15,6 +15,8 @@ import { PAGE_SIZE_OPTIONS } from '@/constants/pagination';
 import PageToolbar from '@/components/ui/PageToolbar';
 import { STOCK_BOARD_LABEL_KEY, STOCK_BOARDS } from '@/constants/instruments';
 import FavoriteGroupPanel, { useFavoriteGroups } from '../FavoriteGroupPanel';
+import { fetchAllInstruments } from '../dataConfig';
+import { formatQuoteChangePercent, formatQuotePrice, formatQuoteVolume, quoteChangeClass } from '../quoteFormat';
 
 
 function statusChipClass(status: InstrumentItem['status']) {
@@ -27,7 +29,8 @@ function statusChipClass(status: InstrumentItem['status']) {
  *
  * A 股（cn_a）与美股（us）互不混排，顶部市场分段切换；美股额外显示「日线」覆盖率
  * （`/data/stock/coverage`，按页批量）并支持行内采集 / 采集未采集。
- * 只展示目录里已有的字段与真实 parquet 状态，不编造行情价、成交额。
+ * A 股追加来自新浪全市场快照的最新价 / 涨跌幅 / 成交额（后端缓存约 60 秒，缺值显示 —）；
+ * 美股暂无报价源，只展示目录字段与真实 parquet 状态，不编造行情价。
  */
 export default function StockSymbolsPane() {
   const { t } = useTranslation();
@@ -44,9 +47,13 @@ export default function StockSymbolsPane() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useGlobalPageSize();
   const [candidates, setCandidates] = useState<string[]>([]);
+  const [candidatesTotal, setCandidatesTotal] = useState(0);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   // 日线覆盖率：instrument_id → footer 统计（美股视图用，A 股不查）
   const [coverage, setCoverage] = useState<Record<string, StockCoverageItem>>({});
+  // A 股当前页报价：instrument_id → 最新价 / 涨跌幅 / 成交额（美股不查，无数据源也不编造）
+  const [quotes, setQuotes] = useState<Record<string, InstrumentQuote>>({});
+  const [quotesAsOf, setQuotesAsOf] = useState<string | null>(null);
   // 正在跑的美股采集任务：运行期间页内未采集标的显示「采集中」，并按 5s 静默刷新
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [rowCollecting, setRowCollecting] = useState<string | null>(null);
@@ -61,8 +68,9 @@ export default function StockSymbolsPane() {
   // 批量添加的候选 = 当前市场目录里全部 instrument_id（组内成员存的也是 instrument_id）
   const loadCandidates = useCallback(async () => {
     try {
-      const data = await dataApi.getInstruments({ asset_class: 'stock', market, limit: 1000 });
-      setCandidates((data?.items ?? []).map((item) => item.instrument_id));
+      const data = await fetchAllInstruments({ asset_class: 'stock', market });
+      setCandidates(data.items.map((item) => item.instrument_id));
+      setCandidatesTotal(data.total);
     } catch (error) {
       console.warn('Load stock candidates failed:', error);
     }
@@ -98,6 +106,29 @@ export default function StockSymbolsPane() {
     [market],
   );
 
+  // 报价只查当前页，独立于目录：失败只清空报价（列显示 —），不阻塞目录展示
+  const loadQuotes = useCallback(
+    async (pageItems: InstrumentItem[], requestKey: number) => {
+      if (market !== 'cn_a' || pageItems.length === 0) {
+        setQuotes({});
+        setQuotesAsOf(null);
+        return;
+      }
+      try {
+        const data = await dataApi.getStockQuotes('cn_a', pageItems.map((item) => item.instrument_id));
+        if (requestKey !== requestId.current) return;
+        setQuotes(Object.fromEntries((data?.items ?? []).map((quote) => [quote.instrument_id, quote])));
+        setQuotesAsOf(data?.as_of ?? null);
+      } catch (error) {
+        if (requestKey !== requestId.current) return;
+        setQuotes({});
+        setQuotesAsOf(null);
+        console.warn('Load stock quotes failed:', error);
+      }
+    },
+    [market],
+  );
+
   const fetchInstruments = useCallback(async () => {
     const id = ++requestId.current;
     try {
@@ -107,6 +138,8 @@ export default function StockSymbolsPane() {
         setItems([]);
         setTotal(0);
         setCoverage({});
+        setQuotes({});
+        setQuotesAsOf(null);
         return;
       }
       const data = await dataApi.getInstruments({
@@ -126,17 +159,24 @@ export default function StockSymbolsPane() {
       setItems(pageItems);
       setTotal(data?.total ?? 0);
       void loadCoverage(pageItems);
+      if (market === 'cn_a') void loadQuotes(pageItems, id);
+      else {
+        setQuotes({});
+        setQuotesAsOf(null);
+      }
     } catch (error) {
       if (id !== requestId.current) return;
       setItems([]);
       setTotal(0);
       setCoverage({});
+      setQuotes({});
+      setQuotesAsOf(null);
       message.error(t('dm_stock_load_failed'));
       console.error('Load stock instruments failed:', error);
     } finally {
       if (id === requestId.current) setLoading(false);
     }
-  }, [activeGroup, board, loadCoverage, market, message, page, pageSize, query, status, t, venue]);
+  }, [activeGroup, board, loadCoverage, loadQuotes, market, message, page, pageSize, query, status, t, venue]);
 
   useEffect(() => {
     void fetchInstruments();
@@ -307,11 +347,55 @@ export default function StockSymbolsPane() {
     ),
   };
 
+  // A 股行情列（美股没有报价源，不加列也不给假值）
+  const quoteColumns: NonNullable<TableProps<InstrumentItem>['columns']> = market === 'cn_a' ? [
+    {
+      title: t('dm_col_quote_price'),
+      key: 'quote_price',
+      width: 86,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const price = quotes[record.instrument_id]?.price;
+        return price == null
+          ? <span className="qc-cell-none">—</span>
+          : <span className="qc-mono">{formatQuotePrice(price)}</span>;
+      },
+    },
+    {
+      title: t('dm_col_quote_change'),
+      key: 'quote_change',
+      width: 78,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const change = quotes[record.instrument_id]?.change_percent;
+        return change == null
+          ? <span className="qc-cell-none">—</span>
+          : (
+            <span className={`qc-mono ${quoteChangeClass(change)}`}>
+              {formatQuoteChangePercent(change)}
+            </span>
+          );
+      },
+    },
+    {
+      title: t('dm_col_quote_amount'),
+      key: 'quote_amount',
+      width: 94,
+      align: 'right',
+      render: (_: unknown, record) => {
+        const amount = quotes[record.instrument_id]?.amount;
+        return amount == null
+          ? <span className="qc-cell-none">—</span>
+          : <span className="qc-mono">{formatQuoteVolume(amount)}</span>;
+      },
+    },
+  ] : [];
+
   const columns: TableProps<InstrumentItem>['columns'] = [
     {
       title: t('dm_col_stock_code'),
       key: 'symbol',
-      width: 200,
+      width: 132,
       render: (_: unknown, record) => (
         <div>
           <span className="qc-mono" style={{ fontWeight: 600 }}>{record.raw_symbol}</span>
@@ -319,17 +403,18 @@ export default function StockSymbolsPane() {
         </div>
       ),
     },
+    ...quoteColumns,
     {
       title: t('dm_col_venue'),
       dataIndex: 'venue',
-      width: 100,
+      width: 80,
       render: (value: string) => <span className="qc-chip quiet qc-mono">{value}</span>,
     },
     // 美股列：日线覆盖率 + 行内采集（A 股采集需要显式日期窗，入口统一在「数据采集」页）
     ...(market === 'us' ? [dailyColumn, collectColumn] : []),
     {
       title: t('dm_col_board'),
-      width: 100,
+      width: 80,
       render: (_: unknown, record) => {
         const boardValue = record.attributes?.board;
         if (!boardValue) return '—';
@@ -340,12 +425,12 @@ export default function StockSymbolsPane() {
     {
       title: t('dm_col_listed_at'),
       dataIndex: 'listed_at',
-      width: 120,
+      width: 104,
       render: (value?: string | null) => <span className="qc-mono">{value || '—'}</span>,
     },
     {
       title: t('dm_col_lot_size'),
-      width: 100,
+      width: 66,
       align: 'right',
       render: (_: unknown, record) => (
         <span className="qc-mono">{record.attributes?.lot_size ?? '—'}</span>
@@ -354,7 +439,7 @@ export default function StockSymbolsPane() {
     {
       title: t('dm_col_status'),
       dataIndex: 'status',
-      width: 100,
+      width: 82,
       render: (value: InstrumentItem['status']) => (
         <span className={`qc-chip ${statusChipClass(value)}`}>
           {t(`dm_instrument_${value}`)}
@@ -424,7 +509,7 @@ export default function StockSymbolsPane() {
           asset="stock"
           groups={groups}
           activeGroupId={activeGroupId}
-          totalCount={candidates.length}
+          totalCount={candidatesTotal}
           onSelectGroup={setActiveGroupId}
           onReload={() => reloadGroups()}
           candidates={candidates}
@@ -455,6 +540,8 @@ export default function StockSymbolsPane() {
                 setVenue('all');
                 setBoard('all');
                 setCoverage({});
+                setQuotes({});
+                setQuotesAsOf(null);
               }}
             />
             {market === 'cn_a' && (
@@ -564,6 +651,16 @@ export default function StockSymbolsPane() {
                 <div className="qc-cell-time">{item.name || '—'}</div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
                   <span className="qc-chip quiet qc-mono">{item.venue}</span>
+                  {market === 'cn_a' && quotes[item.instrument_id]?.price != null && (
+                    <span className="qc-chip quiet qc-mono">
+                      {formatQuotePrice(quotes[item.instrument_id].price)}
+                    </span>
+                  )}
+                  {market === 'cn_a' && quotes[item.instrument_id]?.change_percent != null && (
+                    <span className={`qc-chip ${quoteChangeClass(quotes[item.instrument_id].change_percent)}`}>
+                      {formatQuoteChangePercent(quotes[item.instrument_id].change_percent)}
+                    </span>
+                  )}
                   {market === 'us' && renderDaily(item)}
                   {item.attributes?.board && <span className="qc-chip quiet">{t(STOCK_BOARD_LABEL_KEY[item.attributes.board] ?? item.attributes.board)}</span>}
                   {item.attributes?.lot_size != null && <span className="qc-chip quiet qc-mono">{item.attributes.lot_size}</span>}
@@ -594,7 +691,8 @@ export default function StockSymbolsPane() {
         rowKey="instrument_id"
         loading={loading}
         remote
-        scroll={{ x: 720 }}
+        // 列宽合计：数据列 846 + 展开列 47 = 893（美股再加 日线 170 + 采集 88 = 1151）
+        scroll={{ x: market === 'us' ? 1151 : 893 }}
         pagination={{
           current: page,
           pageSize,
@@ -618,7 +716,10 @@ export default function StockSymbolsPane() {
       )}
 
       <div className="qc-footnote" style={{ marginTop: 10 }}>
-        <span>{t(market === 'us' ? 'dm_stock_footnote_us' : 'dm_stock_footnote')}</span>
+        <span>{t(market === 'us' ? 'dm_stock_footnote_us' : 'dm_stock_footnote_cn_a')}</span>
+        {market === 'cn_a' && quotesAsOf && (
+          <span> · {t('dm_quote_as_of', { time: quotesAsOf })}</span>
+        )}
       </div>
       </div>
     </div>

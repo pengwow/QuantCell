@@ -9,7 +9,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { Chart, KLineData, Nullable } from 'klinecharts';
-import { formatUtcBarTime } from './chartConstants';
+import { formatBarDate, formatUtcBarTime } from './chartConstants';
 
 // 价格形制与页头现价块同口径（千分位 + 8 位小数上限兜底低价品种）
 const priceFmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8 });
@@ -24,9 +24,11 @@ interface OHLCStripProps {
   getBars: () => KLineData[];
   /** 页面喂数信号（refreshData 递增）：实时更新后重读末根，值本身不参与渲染 */
   refreshSignal?: number;
+  /** 有值按该时区显示日期（股票/期货日线）；缺省沿用 crypto 的 UTC MM-DD HH:mm */
+  barTimeZone?: string;
 }
 
-const OHLCStrip = ({ chart, getBars }: OHLCStripProps) => {
+const OHLCStrip = ({ chart, getBars, barTimeZone }: OHLCStripProps) => {
   const { t } = useTranslation();
   const [hover, setHover] = useState<KLineData | null>(null);
 
@@ -76,7 +78,9 @@ const OHLCStrip = ({ chart, getBars }: OHLCStripProps) => {
 
   return (
     <div className="ohlc-strip">
-      <span className="ohlc-time">{formatUtcBarTime(active.timestamp)} UTC</span>
+      <span className="ohlc-time">
+        {barTimeZone ? formatBarDate(active.timestamp, barTimeZone) : `${formatUtcBarTime(active.timestamp)} UTC`}
+      </span>
       <span>O <b>{priceFmt.format(active.open)}</b></span>
       <span>H <b>{priceFmt.format(active.high)}</b></span>
       <span>L <b>{priceFmt.format(active.low)}</b></span>

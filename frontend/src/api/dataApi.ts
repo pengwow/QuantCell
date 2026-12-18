@@ -60,6 +60,35 @@ export interface InstrumentListData {
   total: number;
 }
 
+/** 期货品种筛选选项（GET /data/instruments/products）：按交易所 + 品种代码聚合在挂合约 */
+export interface FuturesProductOption {
+  venue: string;
+  underlying: string;
+  /** 目录里的品种中文名（如 螺纹钢 / 聚乙烯月均价期货），不再只有原始代码 */
+  name: string;
+  /** 该品种当前在挂合约数 */
+  count: number;
+}
+
+/** 行情标的页的报价补充（GET /data/stock/quotes | /data/futures/quotes） */
+export interface InstrumentQuote {
+  instrument_id: string;
+  price: number | null;
+  change?: number | null;
+  /** 百分比数值（如 -0.13 表示 -0.13%；期货按较上日结算价计算） */
+  change_percent?: number | null;
+  volume?: number | null;
+  amount?: number | null;
+  open_interest?: number | null;
+}
+
+export interface InstrumentQuoteListData {
+  market?: string;
+  /** 行情时间（A 股为快照时间戳 HH:MM:SS；期货为快照更新时间） */
+  as_of?: string | null;
+  items: InstrumentQuote[];
+}
+
 export interface InstrumentQuery {
   asset_class?: 'crypto' | 'stock' | 'futures';
   venue?: string;
@@ -469,6 +498,23 @@ export const dataApi = {
    */
   getInstruments: (params?: InstrumentQuery): Promise<InstrumentListData> => {
     return apiRequest.get('/data/instruments', params);
+  },
+
+  /**
+   * 期货品种筛选选项（后端按目录聚合，带中文名；不拉整页合约去重，不受目录分页上限影响）
+   */
+  getFuturesProducts: (): Promise<{ items: FuturesProductOption[] }> => {
+    return apiRequest.get('/data/instruments/products');
+  },
+
+  /** A 股当前页报价（最新价 / 涨跌幅 / 成交额）；仅 cn_a 有数据，美股返回空 items */
+  getStockQuotes: (market: string, instrumentIds: string[]): Promise<InstrumentQuoteListData> => {
+    return apiRequest.get('/data/stock/quotes', { market, instrument_ids: instrumentIds.join(',') });
+  },
+
+  /** 期货当前页报价（最新价 / 较上日结算价涨跌幅 / 成交量 / 持仓量） */
+  getFuturesQuotes: (instrumentIds: string[]): Promise<InstrumentQuoteListData> => {
+    return apiRequest.get('/data/futures/quotes', { instrument_ids: instrumentIds.join(',') });
   },
 
   /**

@@ -14,7 +14,7 @@ import dayjs, { type Dayjs } from 'dayjs';
 import { backtestApi } from '@/api';
 import { dataApi } from '@/api/dataApi';
 import type { AssetClass } from '@/market/types';
-import { buildCryptoInstrumentId, instrumentIdToRawSymbol, isInstrumentId } from '@/utils/instrumentId';
+import { instrumentIdToRawSymbol, isInstrumentId } from '@/utils/instrumentId';
 
 const POLL_MS = 2000;
 const TIMEOUT_MS = 10 * 60 * 1000;
@@ -51,6 +51,23 @@ export interface FactorMarket {
   venue: string;
 }
 
+/**
+ * 解析缺数据下载要请求的完整 ID：优先后端回传的身份；老响应按本次请求反查。
+ * raw / 混合列表不能按完整 ID 反查，也不猜 Venue；返回空由调用方给可读错误。
+ */
+export function resolveMissingInstrumentIds(
+  explicitIds: string[],
+  requestedIds: string[],
+  missingSymbols: string[],
+): string[] {
+  const explicit = [...new Set(explicitIds.filter(isInstrumentId))];
+  if (explicit.length > 0) return explicit;
+  if (requestedIds.length === 0 || !requestedIds.every(isInstrumentId)) return [];
+  const missingRaws = new Set(missingSymbols);
+  const matched = requestedIds.filter((id) => missingRaws.has(instrumentIdToRawSymbol(id)));
+  return [...new Set(matched.length > 0 ? matched : requestedIds)];
+}
+
 export function useFactorDataGuard(
   options: { onContinue?: () => void; market?: FactorMarket } = {},
 ) {
@@ -71,8 +88,6 @@ export function useFactorDataGuard(
   const onContinueRef = useRef(options.onContinue);
   onContinueRef.current = options.onContinue;
   const rangeRef = useRef<RangeVal>(null);
-  // 市场类型：因子页固定 spot，研究抽屉按表单的 spot/future 传进来（下载与预检必须同口径）
-  const candleRef = useRef<'spot' | 'future'>('spot');
   const cancelRef = useRef<{ aborted: boolean } | null>(null);
   // 本次预检用的完整 ID 列表：后端缺数据清单按 raw 返回，下载时必须反查回带 Venue 的 ID
   const requestedIdsRef = useRef<string[]>([]);
@@ -92,12 +107,10 @@ export function useFactorDataGuard(
   const show = useCallback((
     items: MissingItem[],
     range: RangeVal,
-    candleType: 'spot' | 'future',
     requestedIds: string[] = [],
   ) => {
     requestedIdsRef.current = requestedIds;
     rangeRef.current = range ?? null;
-    candleRef.current = candleType;
     setDefaultRange(!range || !range.length);
     setMissing(items);
     setDownloadError('');
@@ -126,7 +139,7 @@ export function useFactorDataGuard(
           symbol: item.symbol,
           interval: item.interval,
           instrument_id: item.instrument_id,
-        })), range, candleType, symbols);
+        })), range, symbols);
         return false;
       } catch (e) {
         console.warn('[useFactorDataGuard] data precheck failed, skip guard:', e);
@@ -165,7 +178,7 @@ export function useFactorDataGuard(
       } catch {
         /* 保留报错解析结果 */
       }
-      show(items, range, candleType, symbols);
+      show(items, range, symbols);
     },
     [show, marketParams],
   );
@@ -188,21 +201,15 @@ export function useFactorDataGuard(
 
     try {
       // 采集入口只收完整 instrument_ids。优先用预检直接回传的 ID（含 Venue）；
-      // 老响应只有 raw 时才按本次 ID 列表精确反查，最后才退回显式 Binance 映射
-      const explicitIds = [...new Set(missing.map((item) => item.instrument_id).filter(Boolean))] as string[];
-      const requestedIds = requestedIdsRef.current;
+      // 老响应只有 raw 时按本次完整 ID 列表反查，绝不对 raw 列表调完整 ID 转换。
+      const explicitIds = missing.map((item) => item.instrument_id).filter((id): id is string => Boolean(id));
       const missingRaws = new Set(missing.map((item) => item.symbol));
-      const matchedIds = requestedIds.filter((id) => missingRaws.has(instrumentIdToRawSymbol(id)));
-      const useRequested = requestedIds.length > 0 && requestedIds.every(isInstrumentId);
-      const instrumentIds = explicitIds.length
-        ? explicitIds
-        : useRequested
-          ? matchedIds.length > 0
-            ? matchedIds
-            : requestedIds
-          : [...missingRaws].map((raw) =>
-              buildCryptoInstrumentId(raw, 'binance', candleRef.current === 'future' ? 'swap' : 'spot'),
-            );
+      const instrumentIds = resolveMissingInstrumentIds(
+        explicitIds,
+        requestedIdsRef.current,
+        [...missingRaws],
+      );
+      if (instrumentIds.length === 0) throw new Error(t('factor_download_missing_instrument'));
       const res: any = await dataApi.downloadData({
         instrument_ids: instrumentIds,
         interval: intervals,

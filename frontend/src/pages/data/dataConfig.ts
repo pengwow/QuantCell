@@ -3,6 +3,8 @@ import {
   InstrumentIdError,
   type InstrumentId,
 } from '@/utils/instrumentId';
+import { dataApi } from '@/api/dataApi';
+import type { InstrumentItem, InstrumentListData } from '@/api/dataApi';
 
 /** 数据管理页当前默认数据源/市场；后续按资产类别切换时由 descriptor 提供。 */
 
@@ -58,4 +60,25 @@ export function buildQuickCollectRequest(input: QuickCollectInput): QuickCollect
     mode: input.mode,
     data_type: input.dataType,
   };
+}
+
+/**
+ * 数据管理页的目录下拉 / 自选候选要的是全量目录。后端 limit 上限 1000，只拉一页会让
+ * 股票（5000+）丢多数标的、「全部标的」计数也被截断；这里按页拼到不满一页或 10000 上限。
+ */
+export async function fetchAllInstruments(params: {
+  asset_class: 'crypto' | 'stock' | 'futures';
+  market?: 'cn_a' | 'us';
+  status?: InstrumentItem['status'];
+}): Promise<InstrumentListData> {
+  const items: InstrumentItem[] = [];
+  let total = 0;
+  for (let offset = 0; offset < 10000; offset += 1000) {
+    const data = await dataApi.getInstruments({ ...params, limit: 1000, offset });
+    const page = data?.items ?? [];
+    total = data?.total ?? total;
+    items.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { items, total: total || items.length };
 }

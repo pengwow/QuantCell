@@ -22,6 +22,7 @@ import { METRIC_CARDS, formatMetricValue } from './metricCards';
 import { formatCashGrouped, formatElapsedCompact, formatFeePercent } from './bcFormat';
 import EquityCurve from './EquityCurve';
 import './backtest.css';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 // 状态筛选（chips）：'all' 不传后端
 type FilterStatus = 'all' | 'completed' | 'running' | 'failed';
@@ -774,15 +775,14 @@ const BacktestList = () => {
   const strategyNote = strategyFilter ? (
     <span className="qc-filter-note">
       {t('bt_strategy_filter_note')} <b className="qc-mono">{strategyFilter}</b>
-      <button
+      <QcTooltip title={t('bt_strategy_filter_clear')}><button
         type="button"
         className="qc-filter-note-x"
         aria-label={t('bt_strategy_filter_clear')}
-        title={t('bt_strategy_filter_clear')}
         onClick={handleClearStrategyFilter}
       >
         ×
-      </button>
+      </button></QcTooltip>
     </span>
   ) : null;
 

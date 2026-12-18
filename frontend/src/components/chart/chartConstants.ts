@@ -56,3 +56,15 @@ export const formatUtcBarTime = (ms: number): string => {
   const p2 = (n: number) => String(n).padStart(2, '0');
   return `${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())} ${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
 };
+
+// 日线日期（按交易所时区）：ms → YYYY-MM-DD。A 股/期货日线时间戳是本地零点，UTC 格式化会错一天
+export const formatBarDate = (ms: number, timeZone: string): string => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find(p => p.type === type)?.value ?? '';
+  return `${get('year')}-${get('month')}-${get('day')}`;
+};

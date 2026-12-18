@@ -40,6 +40,7 @@ import type { ResearchSession, ResearchStatus } from '@/api/research';
 import type { SystemMetrics } from '@/pages/setting/types';
 import { formatPercent, formatUSD } from '@/utils/format';
 import './HomePage.css';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 // 「更新于 x 前」需要相对时间；extend 幂等，重复调用无副作用
 dayjs.extend(relativeTime);
@@ -578,12 +579,10 @@ const HomePage = () => {
                 const dur = runningDuration(worker);
 
                 return (
-                  <div
-                    key={worker.id}
+                  <QcTooltip key={worker.id} title={t('worker_detail')}><div
                     role="button"
                     tabIndex={0}
                     className="home-row home-task"
-                    title={t('worker_detail')}
                     onClick={() => navigate(`/strategy-worker/${worker.id}`)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -638,7 +637,7 @@ const HomePage = () => {
                         {t(WorkerStatusText[worker.status])}
                       </span>
                     </div>
-                  </div>
+                  </div></QcTooltip>
                 );
               })}
             </div>
@@ -652,18 +651,17 @@ const HomePage = () => {
           extra={
             <span className="home-head-right">
               <span className="qc-count-chip">{t('home_sys_count', { total: sysRows.length || 4 })}</span>
-              <button
+              <QcTooltip title={t('refresh')}><button
                 type="button"
                 className="qc-mini-btn qc-icon-only"
                 aria-label={t('refresh')}
-                title={t('refresh')}
                 onClick={() => {
                   setLoading(true);
                   void load();
                 }}
               >
                 <IconRefresh />
-              </button>
+              </button></QcTooltip>
             </span>
           }
         >
@@ -728,12 +726,10 @@ const HomePage = () => {
                 const chip = backtestChip(task.status);
                 const ret = task.total_return;
                 return (
-                  <div
-                    key={task.id}
+                  <QcTooltip key={task.id} title={t('backtest_detail')}><div
                     role="button"
                     tabIndex={0}
                     className="home-row home-row-mini"
-                    title={t('backtest_detail')}
                     onClick={() => navigate(`/backtest/detail/${task.id}`)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -759,7 +755,7 @@ const HomePage = () => {
                         {task.status === 'failed' || ret == null ? '—' : formatPercent(ret, { showSign: true })}
                       </span>
                     </span>
-                  </div>
+                  </div></QcTooltip>
                 );
               })}
             </div>
@@ -802,12 +798,10 @@ const HomePage = () => {
               {recentResearch.map((row) => {
                 const chip = RESEARCH_CHIP[row.status];
                 return (
-                  <div
-                    key={row.id}
+                  <QcTooltip key={row.id} title={t('ai_research')}><div
                     role="button"
                     tabIndex={0}
                     className="home-row home-row-mini"
-                    title={t('ai_research')}
                     onClick={() => navigate(`/research/${row.id}`)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -829,7 +823,7 @@ const HomePage = () => {
                         {row.updated_at ? dayjs(row.updated_at).fromNow() : '—'}
                       </span>
                     </span>
-                  </div>
+                  </div></QcTooltip>
                 );
               })}
             </div>

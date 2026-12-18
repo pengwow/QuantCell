@@ -19,6 +19,7 @@ from market.cffex_if import parquet_store as cffex_store
 from market.cn_a import parquet_store
 from quality.parquet_provider import ParquetDataProvider
 from utils import normalize_symbol
+from utils.parquet_layout import canonical_venue, crypto_kline_path, legacy_crypto_kline_path
 
 _MARKET_MESSAGE = {
     "crypto": "查询 K 线数据成功",
@@ -89,6 +90,7 @@ def get_kline_data(
     end_time: str | int | None = None,
     limit: int | None = 5000,
     order: str = "desc",
+    venue: str | None = None,
 ) -> dict[str, Any]:
     """按市场读 parquet；没有文件时返回空集（不报错、不造数）。"""
     interval = (interval or "").lower()
@@ -102,8 +104,24 @@ def get_kline_data(
         message = "查询 K 线数据成功" if len(frame) else "本地还没有该标的的日线（先去数据采集）"
     elif market_type == "crypto":
         candle_type = "spot" if (crypto_type or "spot") == "spot" else "future"
+        provider = ParquetDataProvider()
+        requested_venue = (venue or "").strip().upper() or None
+        if requested_venue:
+            requested_venue = canonical_venue(requested_venue)
+            if not requested_venue:
+                return {"success": False, "message": "交易所不能为空", "kline_data": []}
+            raw_symbol = normalize_symbol(symbol)
+            venue_file = crypto_kline_path(provider.base_dir, requested_venue, candle_type, interval, raw_symbol)
+            legacy_file = legacy_crypto_kline_path(provider.base_dir, candle_type, interval, raw_symbol)
+            # 旧布局没有 Venue 段，历史上只由 Binance 写入；显式请求其他交易所时不能把旧文件当作它的数据
+            if requested_venue != "BINANCE" and not venue_file.is_file() and legacy_file.is_file():
+                return {
+                    "success": True,
+                    "message": f"本地还没有 {requested_venue} 的 {raw_symbol} {interval} K 线（旧布局仅作 Binance 兼容）",
+                    "kline_data": [],
+                }
         try:
-            frame = ParquetDataProvider().get_kline_data(symbol, interval, candle_type)
+            frame = provider.get_kline_data(symbol, interval, candle_type, venue=requested_venue)
         except FileNotFoundError:
             return {
                 "success": True,

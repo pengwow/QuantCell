@@ -13,7 +13,7 @@ import worker.models
 from collector.db.database import Base
 from collector.db.instrument_catalog import ensure_instrument_view
 from collector.db.models import CryptoInstrument, FuturesInstrument, StockInstrument
-from collector.services.instrument_service import get_instrument, list_instruments
+from collector.services.instrument_service import get_instrument, list_futures_products, list_instruments
 
 
 @pytest.fixture()
@@ -136,3 +136,74 @@ def test_get_instrument_missing_returns_none(db):
 def test_get_instrument_invalid_id_raises(db):
     with pytest.raises(ValueError):
         get_instrument(db, "BTCUSDT")
+
+
+def test_list_futures_products_groups_active_contracts(db):
+    """品种选项按 (venue, underlying) 聚合在挂合约，名称取目录品种名，不带上限。"""
+    db.add_all(
+        [
+            FuturesInstrument(
+                instrument_id="rb2605.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="rb2605",
+                name="螺纹钢",
+                status="active",
+                underlying="rb",
+            ),
+            FuturesInstrument(
+                instrument_id="rb2610.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="rb2610",
+                name="螺纹钢",
+                status="active",
+                underlying="rb",
+            ),
+            FuturesInstrument(
+                instrument_id="l2701F.DCE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="DCE",
+                raw_symbol="l2701F",
+                name="聚乙烯月均价期货",
+                status="active",
+                underlying="l_f",
+            ),
+            FuturesInstrument(
+                instrument_id="au2606.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="au2606",
+                name="黄金",
+                status="delisted",
+                underlying="au",
+            ),
+            FuturesInstrument(
+                instrument_id="xx2701.DCE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="DCE",
+                raw_symbol="xx2701",
+                name="缺品种",
+                status="active",
+                underlying=None,
+            ),
+        ]
+    )
+    db.commit()
+
+    items = list_futures_products(db)
+
+    assert [(item["venue"], item["underlying"]) for item in items] == [
+        ("CFFEX", "IF"),
+        ("DCE", "l_f"),
+        ("SHFE", "rb"),
+    ]
+    by_code = {item["underlying"]: item for item in items}
+    assert by_code["rb"] == {"venue": "SHFE", "underlying": "rb", "name": "螺纹钢", "count": 2}
+    assert by_code["l_f"]["name"] == "聚乙烯月均价期货"
+    assert "au" not in by_code

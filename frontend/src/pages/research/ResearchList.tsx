@@ -50,6 +50,7 @@ import {
 } from '@/api/research';
 import { researchModeChip, researchScenarioChip, researchStatusChip } from './chips';
 import ResearchNewDrawer from './ResearchNewDrawer';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /** demo 卡片视图与工具栏是静态稿；真实数据一律取自 /research/sessions 接口 */
 const CARD_TIME_FMT = 'MM-DD HH:mm';
@@ -383,10 +384,10 @@ const ResearchList: React.FC = () => {
       ellipsis: true,
       width: 300,
       render: (name: string, row) => (
-        <span className="qc-cell-strat-wrap" title={name}>
+        <QcTooltip title={name}><span className="qc-cell-strat-wrap">
           {renderCaret(expandedKey === row.id)}
           <span className="qc-cell-strat">{name || t('research_session_fallback', { id: row.id })}</span>
-        </span>
+        </span></QcTooltip>
       ),
     },
     {
@@ -576,9 +577,9 @@ const ResearchList: React.FC = () => {
         title={
           <span style={{ display: 'flex', alignItems: 'center', maxWidth: '100%' }}>
             {renderCaret(expandedKey === row.id)}
-            <span className="qc-mono font-medium truncate" style={{ maxWidth: '100%' }} title={name}>
+            <QcTooltip title={name}><span className="qc-mono font-medium truncate" style={{ maxWidth: '100%' }}>
               {name}
-            </span>
+            </span></QcTooltip>
           </span>
         }
         extra={

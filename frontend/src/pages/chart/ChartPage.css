@@ -182,12 +182,15 @@
 /* Spin 容器填满 */
 .chart-spin {
   flex: 1;
+  /* 允许收缩：否则 flex 子项 min-height:auto 会按 canvas 全高撑住，把下方 OHLC 条挤出 chart-area 裁掉 */
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
 
 .chart-spin .ant-spin-container {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
 }
@@ -792,4 +795,66 @@
   .chart-page-wrap .qc-page-actions {
     justify-content: flex-end;
   }
+}
+
+/* ===== 资产切换/搜索弹窗交易所选择与本地日线空态 ===== */
+/* 资产切换在标题右侧（方案 A：与标题同行）；交易所切换只在标的搜索弹窗内 */
+.chart-asset-switch {
+  flex: none;
+}
+
+/* 方案 A：标题与切换器同一行，标题不因空间收缩换行；现价块仍在右侧动作区 */
+.chart-page-wrap .qc-page-title {
+  flex: none;
+}
+
+.symbol-search-exchange {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.symbol-search-exchange-label {
+  font-size: 12px;
+  color: var(--qc-text-tertiary);
+  white-space: nowrap;
+}
+
+/* 空态由 ChartShell 挂在 .chart-area 内，绝对铺满图表区（周期栏仍可操作） */
+.chart-empty-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+}
+
+.chart-empty-state {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  background: var(--ant-color-bg-container);
+}
+
+.chart-empty-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--qc-text);
+}
+
+.chart-empty-desc {
+  font-size: 12px;
+  color: var(--qc-text-tertiary);
+  max-width: 420px;
+}
+
+.chart-empty-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
 }

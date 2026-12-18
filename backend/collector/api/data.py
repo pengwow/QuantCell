@@ -830,6 +830,10 @@ def get_klines(
         "spot",
         description="加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）",
     ),
+    venue: str | None = Query(
+        None,
+        description="交易所/市场，crypto 如 BINANCE/OKX；stock 的 cn_a/us 与期货的 CFFEX 等由完整 symbol 后缀决定",
+    ),
     start_time: str | int | None = Query(
         None, description="开始时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳（行情回放用毫秒）"
     ),
@@ -851,6 +855,7 @@ def get_klines(
         interval: 时间周期，如5m、10m、1H、D等
         market_type: 市场类型，可选值：stock（股票）、futures（期货）、crypto（加密货币）
         crypto_type: 加密货币类型，当market_type为crypto时有效，可选值：spot（现货）、future（合约）
+        venue: 交易所/市场；crypto 显式按 Venue 取数，不与旧布局混读
         start_time: 开始时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
         end_time: 结束时间，格式YYYY-MM-DD HH:MM:SS 或毫秒时间戳
         limit: 返回数据条数，默认5000条
@@ -892,6 +897,7 @@ def get_klines(
             interval=interval,
             market_type=market_type,
             crypto_type=crypto_type,
+            venue=venue,
             start_time=start_time,
             end_time=end_time,
             limit=limit,

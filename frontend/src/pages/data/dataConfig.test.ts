@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { buildQuickCollectRequest } from './dataConfig';
+import { describe, expect, it, vi } from 'vitest';
+import { buildQuickCollectRequest, fetchAllInstruments } from './dataConfig';
+
+const dataApiMock = vi.hoisted(() => ({ getInstruments: vi.fn() }));
+vi.mock('@/api/dataApi', () => ({ dataApi: dataApiMock }));
 
 const base = {
   symbols: ['BTCUSDT'],
@@ -57,5 +60,25 @@ describe('buildQuickCollectRequest', () => {
     expect(() =>
       buildQuickCollectRequest({ ...base, tradingMode: 'spot', symbols: [] }),
     ).toThrow();
+  });
+});
+
+describe('fetchAllInstruments', () => {
+  it('按页拉全目录并保留接口 total（股票 5000+ 不再被 limit=1000 截断）', async () => {
+    const first = Array.from({ length: 1000 }, (_, i) => ({ instrument_id: `S${i}` }));
+    dataApiMock.getInstruments
+      .mockResolvedValueOnce({ items: first, total: 1500 })
+      .mockResolvedValueOnce({ items: [{ instrument_id: 'S1000' }], total: 1500 });
+
+    const result = await fetchAllInstruments({ asset_class: 'stock', market: 'cn_a' });
+
+    expect(result.items).toHaveLength(1001);
+    expect(result.total).toBe(1500);
+    expect(dataApiMock.getInstruments).toHaveBeenNthCalledWith(1, {
+      asset_class: 'stock', market: 'cn_a', limit: 1000, offset: 0,
+    });
+    expect(dataApiMock.getInstruments).toHaveBeenNthCalledWith(2, {
+      asset_class: 'stock', market: 'cn_a', limit: 1000, offset: 1000,
+    });
   });
 });

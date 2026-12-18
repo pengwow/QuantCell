@@ -11,6 +11,7 @@ import IndicatorSelectorModal from '../IndicatorSelectorModal';
 import IndicatorAlertsModal from '../IndicatorAlertsModal';
 import type { Indicator, ActiveIndicator } from '../../hooks/useIndicators';
 import type { OrderbookPrefs } from '../../services/chartPreferences';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /** 常驻图例 chip 数据：label 与图内指标 title 同构（MA20 / EMA6 / UP...），color 为图内实际线色 */
 export interface IndicatorLegendChip {
@@ -148,56 +149,52 @@ const ChartPeriodBar: React.FC<ChartPeriodBarProps> = ({
           />
         </div>
 
-        <div className="item tools first" title={t('chart.toolbar.indicator')} onClick={() => setIndicatorVisible(true)}>
+        <QcTooltip title={t('chart.toolbar.indicator')}><div className="item tools first" onClick={() => setIndicatorVisible(true)}>
           <ChartIcon name="indicator" className="tool-ico" />
           <span className="tool-label">{t('chart.toolbar.indicator')}</span>
-        </div>
+        </div></QcTooltip>
         {/* 信号提醒直达入口：规则管理原本藏在编辑器提醒 Tab 三层深处；回放页一律隐藏（提醒只对实时行情触发） */}
         {showAlerts && (
-          <div className="item tools" title={t('chart.toolbar.alerts')} onClick={() => setAlertsVisible(true)}>
+          <QcTooltip title={t('chart.toolbar.alerts')}><div className="item tools" onClick={() => setAlertsVisible(true)}>
             {/* 不用 .tool-ico（CSS mask 方案），antd 字体图标直接继承文字色即可与图表图标对齐 */}
             <BellOutlined style={{ fontSize: 16, marginRight: 4 }} />
             <span className="tool-label">{t('chart.toolbar.alerts')}</span>
-          </div>
+          </div></QcTooltip>
         )}
-        <div className="item tools" title={t('chart.toolbar.timezone')} onClick={() => setTimezoneVisible(true)}>
+        <QcTooltip title={t('chart.toolbar.timezone')}><div className="item tools" onClick={() => setTimezoneVisible(true)}>
           <ChartIcon name="timezone" className="tool-ico" />
           <span className="tool-label">{t('chart.toolbar.timezone')}</span>
-        </div>
-        <div className="item tools" title={t('chart.toolbar.setting')} onClick={() => setSettingVisible(true)}>
+        </div></QcTooltip>
+        <QcTooltip title={t('chart.toolbar.setting')}><div className="item tools" onClick={() => setSettingVisible(true)}>
           <ChartIcon name="setting" className="tool-ico" />
           <span className="tool-label">{t('chart.toolbar.setting')}</span>
-        </div>
-        <div className="item tools" title={t('chart.toolbar.screenshot')} onClick={handleScreenshotClick}>
+        </div></QcTooltip>
+        <QcTooltip title={t('chart.toolbar.screenshot')}><div className="item tools" onClick={handleScreenshotClick}>
           <ChartIcon name="screenshot" className="tool-ico" />
           <span className="tool-label">{t('chart.toolbar.screenshot')}</span>
-        </div>
-        <div
-          className="item tools"
-          title={isFullscreen
-            ? t('chart.toolbar.exitFullscreen')
-            : t('chart.toolbar.fullscreen')}
-          onClick={toggleFullscreen}
+        </div></QcTooltip>
+        <QcTooltip
+          title={isFullscreen ? t('chart.toolbar.exitFullscreen') : t('chart.toolbar.fullscreen')}
         >
-          <ChartIcon name={isFullscreen ? 'exit-full-screen' : 'full-screen'} className="tool-ico" />
-          <span className="tool-label">
-            {isFullscreen
-              ? t('chart.toolbar.exitFullscreen')
-              : t('chart.toolbar.fullscreen')}
-          </span>
-        </div>
+          <div className="item tools" onClick={toggleFullscreen}>
+            <ChartIcon name={isFullscreen ? 'exit-full-screen' : 'full-screen'} className="tool-ico" />
+            <span className="tool-label">
+              {isFullscreen ? t('chart.toolbar.exitFullscreen') : t('chart.toolbar.fullscreen')}
+            </span>
+          </div>
+        </QcTooltip>
 
         {/* 常驻图例（demo head-right 的 s-chip 形制）：线色与图内实际线一致；hover 原有 pane
             管理条不受影响。样式见 chart-toolbars.css 的 .chart-ind-legend */}
         {indicatorLegend && indicatorLegend.length > 0 && (
-          <div className="chart-ind-legend" title={t('chart.ohlc.legend', '主图叠加均线图例')}>
+          <QcTooltip title={t('chart.ohlc.legend', '主图叠加均线图例')}><div className="chart-ind-legend">
             {indicatorLegend.map((chip, i) => (
               <span key={`${chip.label}-${i}`} className="chart-ind-legend-chip">
                 <i style={{ background: chip.color }} />
                 {chip.label}
               </span>
             ))}
-          </div>
+          </div></QcTooltip>
         )}
 
         {realtimeSlot ? <div className="live-area">{realtimeSlot}</div> : null}

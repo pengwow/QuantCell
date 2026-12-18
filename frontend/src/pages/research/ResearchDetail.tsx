@@ -38,6 +38,7 @@ import {
   type ResearchTrial,
 } from '@/api/research';
 import { researchModeChip, researchScenarioChip, researchStatusChip } from './chips';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const TERMINAL: ResearchStatus[] = ['completed', 'failed', 'cancelled'];
 // 编排步骤同样只存 key，避免模块级常量把某种语言固化下来
@@ -675,7 +676,7 @@ const ResearchDetail: React.FC = () => {
       title: t('research_detail_col_hypothesis'),
       ellipsis: true,
       render: (_, row) =>
-        row.hypothesis ? <span title={row.hypothesis}>{row.hypothesis}</span> : '—',
+        row.hypothesis ? <QcTooltip title={row.hypothesis}><span>{row.hypothesis}</span></QcTooltip> : '—',
     },
     { title: 'IC', width: 100, align: 'right', render: (_, row) => <span className="qc-mono">{fmt(row.metrics?.ic_mean)}</span> },
     { title: 'IC_IR', width: 100, align: 'right', render: (_, row) => <span className="qc-mono">{fmt(row.metrics?.ic_ir)}</span> },

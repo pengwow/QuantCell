@@ -73,8 +73,9 @@ const DataManagementPage = () => {
   // 让 ?tab=collection 这类直达链接被误判非法而回落到货币对 tab
   const validTab = ['symbols', 'collection', 'quality', 'archive'].includes(tabFromUrl ?? '')
     ? (tabFromUrl as string)
-    : 'symbols';
-  const [activeTab, setActiveTab] = useState(restoredState?.pageState?.activeTab || validTab);
+    : null;
+  // URL 是页签的唯一事实源（前进/后退、深链都同步）；没带合法 tab 才回落到恢复状态 / 默认页
+  const activeTab = validTab ?? restoredState?.pageState?.activeTab ?? 'symbols';
 
   // 资产类别：URL ?asset= 是唯一事实源（缺省 / 非法值回落 crypto）。
   // 用派生值而非 state，浏览器前进后退与深链天然同步；加密仍是默认类别。
@@ -260,12 +261,11 @@ const DataManagementPage = () => {
   // 行情标的的「质量」入口：只发请求 + 切页签，检测状态归 QualityPane
   const checkQuality = (symbol: string, interval: string) => {
     setQualityRequest({ symbol, interval, nonce: Date.now() });
-    setActiveTab('quality');
+    handleTabChange('quality');
   };
 
   // 处理 Tab 切换 - 更新 URL 参数
   const handleTabChange = (key: string) => {
-    setActiveTab(key);
     // 更新 URL 参数，保留其他参数
     const newParams = new URLSearchParams(searchParams);
     newParams.set('tab', key);

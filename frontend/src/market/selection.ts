@@ -9,6 +9,30 @@ import type {
   MarketSelection,
 } from './types';
 
+/** 后端 disabled_reason 是机器码；必须映射到静态词条，不能把 code/key 直接上屏。 */
+export const MARKET_REASON_I18N_KEYS: Record<string, string> = {
+  market_not_ready: 'market_not_ready',
+  stock_backtest_not_ready: 'market_reason_stock_backtest_not_ready',
+  crypto_backtest_not_ready: 'market_reason_crypto_backtest_not_ready',
+  futures_backtest_not_ready: 'market_reason_futures_backtest_not_ready',
+  worker_spot_execution_not_ready: 'market_reason_worker_spot_execution_not_ready',
+  worker_venue_not_supported: 'market_reason_worker_venue_not_supported',
+  worker_asset_class_not_supported: 'market_reason_worker_asset_class_not_supported',
+  research_asset_class_not_ready: 'market_reason_research_asset_class_not_ready',
+  ensemble_asset_class_not_ready: 'market_reason_ensemble_asset_class_not_ready',
+  alert_asset_class_not_supported: 'market_reason_alert_asset_class_not_supported',
+  alert_market_not_ready: 'market_reason_alert_market_not_ready',
+  stock_collection_not_ready: 'market_reason_stock_collection_not_ready',
+  crypto_collection_not_ready: 'market_reason_crypto_collection_not_ready',
+  futures_collection_not_ready: 'market_reason_futures_collection_not_ready',
+};
+
+export function getMarketReasonKey(code?: string): string {
+  return code && Object.prototype.hasOwnProperty.call(MARKET_REASON_I18N_KEYS, code)
+    ? MARKET_REASON_I18N_KEYS[code]
+    : 'market_not_ready';
+}
+
 export interface AssetClassChoice extends AssetClassOption {
   disabled: boolean;
   reason?: string;

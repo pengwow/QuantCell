@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { ASSET_CLASSES, type AssetClass } from './assetCatalog';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /**
  * 数据管理 · 资产类别条。
@@ -37,9 +38,9 @@ export default function AssetClassBar({
                 {t(asset.labelKey)}
                 <span className={`qc-chip ${asset.chipClass}`}>{t(asset.statusKey)}</span>
               </span>
-              <span className="qc-asset-sub" title={t(asset.subKey)}>
+              <QcTooltip title={t(asset.subKey)}><span className="qc-asset-sub">
                 {t(asset.subKey)}
-              </span>
+              </span></QcTooltip>
             </span>
             <span className="qc-asset-meta">
               <span className={`qc-asset-dot ${asset.status}`} aria-hidden="true" />

@@ -7,6 +7,7 @@ import {
   findAssetClass,
   getAssetClassChoices,
   getInstrumentClassOptions,
+  getMarketReasonKey,
   getSelectionDisabledReason,
   getSoleReadyInstrumentClass,
   getSoleReadyVenue,
@@ -29,6 +30,8 @@ type FieldNames = Partial<Record<keyof MarketSelection, string>>;
 export interface MarketSelectionFieldsProps {
   feature: MarketFeature;
   fieldNames?: FieldNames;
+  /** 资产类别已由外层（页面级）决定时传入：固定该值并隐藏资产类别字段。 */
+  fixedAssetClass?: AssetClass;
   assetClassVariant?: 'select' | 'cards';
   showInstrumentClass?: 'auto' | boolean;
   /** 字段排布：stack = 逐行占满（默认）；row = 挤成一行，给 inline 表单用。 */
@@ -88,6 +91,7 @@ function AssetClassCards({
 export default function MarketSelectionFields({
   feature,
   fieldNames,
+  fixedAssetClass,
   assetClassVariant = 'select',
   showInstrumentClass = 'auto',
   layout = 'stack',
@@ -104,7 +108,9 @@ export default function MarketSelectionFields({
   const venueField = fieldNames?.venue ?? 'venue';
   const classField = fieldNames?.instrumentClass ?? 'instrument_class';
 
-  const assetClass = Form.useWatch(assetField, form) as AssetClass | undefined;
+  const watchedAssetClass = Form.useWatch(assetField, form) as AssetClass | undefined;
+  // 固定资产类别时不依赖 Form.Item 注册的字段值：直接以 prop 为准
+  const assetClass = fixedAssetClass ?? watchedAssetClass;
   const venue = Form.useWatch(venueField, form) as string | undefined;
   const instrumentClass = Form.useWatch(classField, form) as InstrumentClass | undefined;
 
@@ -118,8 +124,7 @@ export default function MarketSelectionFields({
       asset: (key: AssetClass, fallback?: string) => t(`market_asset_${key}`, { defaultValue: fallback ?? key }),
       instrumentClass: (key: InstrumentClass, fallback?: string) =>
         t(`market_class_${key}`, { defaultValue: fallback ?? key }),
-      reason: (code?: string) =>
-        code ? t(`market_reason_${code}`, { defaultValue: code }) : t('market_not_ready'),
+      reason: (code?: string) => t(getMarketReasonKey(code)),
     }),
     [t],
   );
@@ -142,12 +147,23 @@ export default function MarketSelectionFields({
     const currentClass = form.getFieldValue(classField) as InstrumentClass | undefined;
 
     const assetChoices = catalog.asset_classes;
-    const assetExists = assetChoices.some((item) => item.key === currentAsset);
-    let nextAsset = assetExists ? currentAsset : undefined;
-    let nextVenue = currentVenue;
-    let nextClass = currentClass;
+    const targetAsset = fixedAssetClass ?? currentAsset;
+    const assetExists = assetChoices.some((item) => item.key === targetAsset);
+    let nextAsset = assetExists ? targetAsset : undefined;
+    // 固定类别覆盖了草稿里别的类别时，其 venue / class 也一并失效
+    const switched = fixedAssetClass !== undefined && currentAsset !== fixedAssetClass;
+    let nextVenue = switched ? undefined : currentVenue;
+    let nextClass = switched ? undefined : currentClass;
 
     if (!nextAsset) {
+      // 固定类别不在目录里：清空草稿但不回落到别的类别
+      if (fixedAssetClass) {
+        if (currentAsset !== undefined || currentVenue !== undefined || currentClass !== undefined) {
+          form.setFieldsValue({ [assetField]: undefined, [venueField]: undefined, [classField]: undefined });
+          emit({}, 'catalog');
+        }
+        return;
+      }
       const fallback = choices.find((choice) => !choice.disabled);
       if (!fallback) {
         if (currentAsset !== undefined || currentVenue !== undefined || currentClass !== undefined) {
@@ -199,7 +215,7 @@ export default function MarketSelectionFields({
       emit({ assetClass: nextAsset, venue: nextVenue, instrumentClass: nextClass }, 'catalog');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, feature, assetField, venueField, classField, autoFill, assetClass]);
+  }, [catalog, feature, assetField, venueField, classField, autoFill, assetClass, fixedAssetClass]);
 
   const handleAssetClassChange = (next: AssetClass) => {
     if (!catalog) return;
@@ -278,9 +294,9 @@ export default function MarketSelectionFields({
     if (!instrumentClass || readyClasses.some((item) => item.key === instrumentClass)) return readyClasses;
     return [
       ...readyClasses,
-      { key: instrumentClass, label: classLabel, disabled: true, reason: t('market_not_ready') },
+      { key: instrumentClass, label: classLabel, disabled: true, reason: 'market_not_ready' },
     ];
-  }, [readyClasses, instrumentClass, classLabel, t]);
+  }, [readyClasses, instrumentClass, classLabel]);
 
   const loadingNode = loading ? (
     <div className="qc-market-loading">
@@ -311,34 +327,36 @@ export default function MarketSelectionFields({
 
   return (
     <div className={`qc-market-fields${layout === 'row' ? ' is-row' : ''}`}>
-      <Form.Item
-        name={assetField}
-        label={t('market_asset_class')}
-        required
-        rules={[{ required: true, message: t('market_asset_class_required') }]}
-      >
-        {assetClassVariant === 'cards' ? (
-          <AssetClassCards
-            choices={choices}
-            disabled={disabled}
-            labelFor={(choice) => labelFor.asset(choice.key, choice.label)}
-            reasonFor={(choice) => labelFor.reason(choice.reason)}
-            onChange={handleAssetClassChange}
-          />
-        ) : (
-          <Select
-            placeholder={t('market_asset_class_placeholder')}
-            disabled={disabled}
-            options={choices.map((choice) => ({
-              value: choice.key,
-              label: labelFor.asset(choice.key, choice.label),
-              disabled: choice.disabled,
-              title: choice.disabled ? labelFor.reason(choice.reason) : undefined,
-            }))}
-            onChange={handleAssetClassChange}
-          />
-        )}
-      </Form.Item>
+      {!fixedAssetClass && (
+        <Form.Item
+          name={assetField}
+          label={t('market_asset_class')}
+          required
+          rules={[{ required: true, message: t('market_asset_class_required') }]}
+        >
+          {assetClassVariant === 'cards' ? (
+            <AssetClassCards
+              choices={choices}
+              disabled={disabled}
+              labelFor={(choice) => labelFor.asset(choice.key, choice.label)}
+              reasonFor={(choice) => labelFor.reason(choice.reason)}
+              onChange={handleAssetClassChange}
+            />
+          ) : (
+            <Select
+              placeholder={t('market_asset_class_placeholder')}
+              disabled={disabled}
+              options={choices.map((choice) => ({
+                value: choice.key,
+                label: labelFor.asset(choice.key, choice.label),
+                disabled: choice.disabled,
+                title: choice.disabled ? labelFor.reason(choice.reason) : undefined,
+              }))}
+              onChange={handleAssetClassChange}
+            />
+          )}
+        </Form.Item>
+      )}
 
       <Form.Item
         name={venueField}
@@ -351,10 +369,10 @@ export default function MarketSelectionFields({
           disabled={fieldsDisabled || Boolean(assetChoice?.disabled)}
           options={venueOptions.map((option) => ({
             value: option.key,
-            // disabled 项置灰并把 reason 文案直接写在选项里；tooltip 保留 reason code 便于排查
+            // disabled 项置灰，选项文本与 title 都显示翻译后的原因，不暴露机器码
             label: option.disabled ? `${option.label} · ${labelFor.reason(option.reason)}` : option.label,
             disabled: option.disabled,
-            title: option.disabled ? option.reason : undefined,
+            title: option.disabled ? labelFor.reason(option.reason) : undefined,
           }))}
           onChange={handleVenueChange}
           allowClear
@@ -386,7 +404,7 @@ export default function MarketSelectionFields({
                 value: option.key,
                 label: option.label,
                 disabled: option.disabled,
-                title: option.reason,
+                title: option.disabled ? labelFor.reason(option.reason) : undefined,
               }))}
               onChange={handleClassChange}
               allowClear
@@ -405,4 +423,3 @@ export default function MarketSelectionFields({
     </div>
   );
 }
-

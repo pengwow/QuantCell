@@ -1,5 +1,8 @@
 """功能能力矩阵测试。"""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from markets.capabilities import (
@@ -173,3 +176,26 @@ def test_all_features_cover_the_same_market_keys():
         (item["asset_class"], item["venue"], item["instrument_class"]) for item in FEATURE_MATRIX["worker"].values()
     }
     assert backtest == worker
+
+
+def test_disabled_reason_codes_have_bilingual_i18n_keys():
+    """能力矩阵/默认分支可能给出的每个 reason code，前端都必须有中英 market_reason_* 词条。"""
+    repo_root = Path(__file__).resolve().parents[4]
+    zh = json.loads((repo_root / "i18n" / "zh-CN.json").read_text(encoding="utf-8"))
+    en = json.loads((repo_root / "i18n" / "en-US.json").read_text(encoding="utf-8"))
+    codes = {
+        str(entry["disabled_reason"])
+        for markets in FEATURE_MATRIX.values()
+        for entry in markets.values()
+        if entry.get("status") != "ready" and entry.get("disabled_reason")
+    }
+    # crypto/futures 当前全量 ready，但默认分支仍可能在新增市场后吐出这些 code。
+    codes.update(
+        _default_reason(feature, asset_class) for feature in FEATURES for asset_class in ("crypto", "stock", "futures")
+    )
+    codes.add("worker_spot_execution_not_ready")
+    keys = sorted(f"market_reason_{code}" for code in codes)
+    missing_zh = [key for key in keys if not str(zh.get(key, "")).strip()]
+    missing_en = [key for key in keys if not str(en.get(key, "")).strip()]
+    assert missing_zh == [], f"zh-CN 缺市场禁用原因词条: {missing_zh}"
+    assert missing_en == [], f"en-US 缺市场禁用原因词条: {missing_en}"

@@ -123,13 +123,14 @@ beforeAll(() => {
 });
 
 type HarnessProps = {
-  feature: 'backtest' | 'worker';
+  feature: 'backtest' | 'worker' | 'collection';
+  fixedAssetClass?: AssetClass;
   initialValues?: Record<string, unknown>;
   variant?: 'select' | 'cards';
   onSelectionChange?: (selection: Partial<MarketSelection>, reason: 'user' | 'catalog') => void;
 };
 
-function renderFields({ feature, initialValues, variant, onSelectionChange }: HarnessProps) {
+function renderFields({ feature, fixedAssetClass, initialValues, variant, onSelectionChange }: HarnessProps) {
   // 用 renderHook 拿到稳定的 FormInstance，交给 Form 复用；避免渲染期写外部变量。
   const { result } = renderHook(() => Form.useForm());
   const [form] = result.current as [FormInstance];
@@ -137,6 +138,7 @@ function renderFields({ feature, initialValues, variant, onSelectionChange }: Ha
     <Form form={form} initialValues={initialValues}>
       <MarketSelectionFields
         feature={feature}
+        fixedAssetClass={fixedAssetClass}
         assetClassVariant={variant}
         onSelectionChange={onSelectionChange}
       />
@@ -242,6 +244,68 @@ describe('MarketSelectionFields', () => {
     expect(screen.queryByText('该交易所暂不支持实盘')).toBeNull();
   });
 
+  it('禁用的股票回测原因显示翻译，不回显后端 reason code', async () => {
+    const stockBlocked: MarketCatalog = {
+      ...catalog,
+      features: {
+        ...catalog.features,
+        backtest: {
+          ...catalog.features.backtest,
+          markets: catalog.features.backtest.markets.map((item) =>
+            item.asset_class === 'stock'
+              ? { ...item, status: 'disabled' as const, disabled_reason: 'stock_backtest_not_ready' }
+              : item,
+          ),
+        },
+      },
+    };
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(stockBlocked);
+
+    renderFields({ feature: 'backtest', variant: 'cards' });
+
+    await screen.findByText('股票回测尚未接入');
+    expect(screen.queryByText(/stock_backtest_not_ready/)).toBeNull();
+  });
+
+  it('禁用交易所的选项提示 title 使用本地化原因，不回显 reason code', async () => {
+    const stockWithBjse: MarketCatalog = {
+      ...catalog,
+      asset_classes: catalog.asset_classes.map((asset) =>
+        asset.key === 'stock'
+          ? { ...asset, venues: [...asset.venues, { key: 'BJSE', label: '北京证券交易所' }] }
+          : asset,
+      ),
+      features: {
+        ...catalog.features,
+        backtest: {
+          ...catalog.features.backtest,
+          markets: [
+            ...catalog.features.backtest.markets,
+            market('stock', 'BJSE', 'equity', 'disabled', 'stock_backtest_not_ready'),
+          ],
+        },
+      },
+    };
+    vi.mocked(fetchMarketCatalog).mockResolvedValue(stockWithBjse);
+
+    renderFields({ feature: 'backtest', variant: 'cards' });
+
+    fireEvent.click(await screen.findByRole('radio', { name: /股票/ }));
+    await waitFor(() => expect(screen.getAllByRole('combobox')).toHaveLength(1));
+    fireEvent.mouseDown(screen.getAllByRole('combobox')[0]);
+
+    await waitFor(() => {
+      const option = [...document.querySelectorAll('.ant-select-item-option')].find((node) =>
+        node.textContent?.includes('北京证券交易所'),
+      );
+      expect(option).toBeTruthy();
+      expect(option?.textContent).toContain('股票回测尚未接入');
+      expect(option?.textContent).not.toContain('stock_backtest_not_ready');
+      expect(option?.getAttribute('title')).toBe('股票回测尚未接入');
+      expect(option?.getAttribute('title')).not.toContain('stock_backtest_not_ready');
+    });
+  });
+
   it('disabled 交易所仍列在下拉里，置灰并显示 reason 文案', async () => {
     renderFields({ feature: 'worker' });
 
@@ -269,5 +333,27 @@ describe('MarketSelectionFields', () => {
     screen.getByRole('button', { name: /重\s*试/ }).click();
 
     await waitFor(() => expect(form().getFieldValue('venue')).toBe('BINANCE'));
+  });
+
+  it('固定资产类别：隐藏资产类别字段，按该类别补默认 venue / class', async () => {
+    const { form } = renderFields({ feature: 'worker', fixedAssetClass: 'crypto' });
+
+    await waitFor(() => expect(form().getFieldValue('venue')).toBe('BINANCE'));
+    expect(form().getFieldValue('asset_class')).toBe('crypto');
+    expect(form().getFieldValue('instrument_class')).toBe('swap');
+    expect(screen.queryByText('资产类别')).toBeNull();
+  });
+
+  it('固定资产类别覆盖草稿里的别的类别时清掉失效的 venue / class', async () => {
+    const { form } = renderFields({
+      feature: 'collection',
+      fixedAssetClass: 'crypto',
+      initialValues: { asset_class: 'stock', venue: 'XSHG', instrument_class: 'equity' },
+    });
+
+    await waitFor(() => expect(form().getFieldValue('asset_class')).toBe('crypto'));
+    expect(form().getFieldValue('venue')).toBeUndefined();
+    expect(form().getFieldValue('instrument_class')).toBeUndefined();
+    expect(screen.queryByText('资产类别')).toBeNull();
   });
 });

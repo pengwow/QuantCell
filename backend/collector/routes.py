@@ -15,6 +15,7 @@ from .api.deriv import router as deriv_router
 from .api.exchanges import router as exchanges_router
 from .api.instruments import router as instruments_router
 from .api.market_data import router as market_data_router
+from .api.quotes import router as quotes_router
 from .api.scheduled_tasks import router as scheduled_tasks_router
 from .api.system import router as system_router
 from .schemas import ApiResponse
@@ -33,6 +34,9 @@ router.include_router(scheduled_tasks_router)
 
 # 注册市场数据API路由
 router.include_router(market_data_router)
+
+# 注册数据管理「行情标的」报价补充路由（A 股 / 期货）
+router.include_router(quotes_router)
 
 # 注册标的目录API路由
 router.include_router(instruments_router)

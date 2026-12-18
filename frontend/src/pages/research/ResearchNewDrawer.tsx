@@ -222,22 +222,25 @@ const ResearchNewDrawer: React.FC<Props> = ({ open, initialMode, seedFactor, cop
   };
 
   // 缺数据守卫：提交前预检本地 Parquet，缺失品种弹窗下载，完成后用同一份表单值续跑
+  const guardMarket = watchedAssetClass && watchedVenue
+    ? { assetClass: watchedAssetClass, venue: watchedVenue }
+    : undefined;
   const { guardModal, ensureData } = useFactorDataGuard({
     onContinue: () => {
       const values = pendingRef.current;
       if (values) void createSession(values);
     },
+    market: guardMarket,
   });
 
   const submit = async () => {
     setError(null);
     try {
       const values = await form.validateFields();
-      // 预检与下载仍走 raw symbol（行情边界）；完整 ID 已由表单校验保证同 venue。
       const instrumentIds = values.instrument_ids ?? [];
-      const precheckSymbols = [...new Set(instrumentIds.map(instrumentIdToRawSymbol))];
       const candleType = values.instrument_class === 'swap' ? 'future' : 'spot';
-      const ok = await ensureData(precheckSymbols, [values.interval], values.window, candleType);
+      // 预检/下载与建会话都使用表单的完整 ID；行情边界由守卫在请求内显式反解。
+      const ok = await ensureData(instrumentIds, [values.interval], values.window, candleType);
       if (!ok) {
         pendingRef.current = values;
         return;

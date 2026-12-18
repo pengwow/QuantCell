@@ -46,6 +46,7 @@ import DataTable, { QcEmpty } from '@/components/ui/DataTable';
 import { ExpandableCardGrid } from '@/components/ui/ExpandableCardGrid';
 import PageToolbar from '@/components/ui/PageToolbar';
 import FactorFormModal from './FactorFormModal';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 interface Props {
   catalog: FactorCatalogItem[];
@@ -296,7 +297,7 @@ const FactorLibraryPane: React.FC<Props> = ({
           >
             <path d="M3.2 2.2 9 6l-5.8 3.8z" fill="currentColor" />
           </svg>
-          <div style={{ minWidth: 0 }} title={r.name}>
+          <QcTooltip title={r.name}><div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 5, whiteSpace: 'nowrap' }}>
               <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{r.label}</span>
               <span className="qc-chip info" style={{ ...CHIP_SM, flexShrink: 0 }}>
@@ -317,7 +318,7 @@ const FactorLibraryPane: React.FC<Props> = ({
                 </span>
               )}
             </div>
-          </div>
+          </div></QcTooltip>
         </div>
       ),
     },
@@ -548,8 +549,7 @@ const FactorLibraryPane: React.FC<Props> = ({
                 }}
                 style={{ cursor: 'pointer' }}
                 title={
-                  <span
-                    title={f.label}
+                  <QcTooltip title={f.label}><span
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
@@ -565,16 +565,16 @@ const FactorLibraryPane: React.FC<Props> = ({
                         {t('factor_lib_no_data')}
                       </span>
                     )}
-                  </span>
+                  </span></QcTooltip>
                 }
                 extra={deleteConfirm(f)}
               >
                 <Flex vertical gap={8}>
-                  <div className="qc-cell-id" title={f.name}
+                  <QcTooltip title={f.name}><div className="qc-cell-id"
                     style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
                   >
                     {f.name}
-                  </div>
+                  </div></QcTooltip>
                   <span className="qc-row-chips">
                     <span className="qc-chip info">{categoryLabel(f.category, t)}</span>
                     <span className="qc-chip quiet">{sourceLabel(factorSource(f))}</span>

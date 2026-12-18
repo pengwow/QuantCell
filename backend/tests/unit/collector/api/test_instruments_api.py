@@ -16,7 +16,7 @@ import worker.models
 from collector.api.instruments import router
 from collector.db.database import Base, get_db
 from collector.db.instrument_catalog import ensure_instrument_view
-from collector.db.models import StockInstrument
+from collector.db.models import FuturesInstrument, StockInstrument
 
 
 @pytest.fixture()
@@ -26,7 +26,7 @@ def client():
         connect_args={"check_same_thread": False},
         poolclass=StaticPool,
     )
-    Base.metadata.create_all(engine, tables=[StockInstrument.__table__])
+    Base.metadata.create_all(engine, tables=[StockInstrument.__table__, FuturesInstrument.__table__])
     with engine.begin() as connection:
         # 视图 UNION 三张表，这里只建 stock 时无法建视图；用原生 SQL 建最小视图
         connection.exec_driver_sql(
@@ -61,6 +61,52 @@ def client():
             lot_size=1,
             currency="USD",
         )
+    )
+    session.commit()
+
+    session.add_all(
+        [
+            FuturesInstrument(
+                instrument_id="rb2605.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="rb2605",
+                name="螺纹钢",
+                status="active",
+                underlying="rb",
+            ),
+            FuturesInstrument(
+                instrument_id="rb2610.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="rb2610",
+                name="螺纹钢",
+                status="active",
+                underlying="rb",
+            ),
+            FuturesInstrument(
+                instrument_id="l2701F.DCE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="DCE",
+                raw_symbol="l2701F",
+                name="聚乙烯月均价期货",
+                status="active",
+                underlying="l_f",
+            ),
+            FuturesInstrument(
+                instrument_id="au2606.SHFE",
+                asset_class="futures",
+                instrument_class="futures",
+                venue="SHFE",
+                raw_symbol="au2606",
+                name="黄金",
+                status="delisted",
+                underlying="au",
+            ),
+        ]
     )
     session.commit()
 
@@ -136,3 +182,16 @@ def test_market_requires_stock_asset_class(client):
 
 def test_unknown_market_400(client):
     assert client.get("/data/instruments", params={"asset_class": "stock", "market": "hk"}).status_code == 400
+
+
+def test_list_futures_products(client):
+    """品种选项走独立静态路由，不能被 /{instrument_id} 吞掉；只聚合在挂合约并带中文名。"""
+    response = client.get("/data/instruments/products")
+    assert response.status_code == 200
+    items = response.json()["data"]["items"]
+    assert [(item["venue"], item["underlying"]) for item in items] == [
+        ("DCE", "l_f"),
+        ("SHFE", "rb"),
+    ]
+    assert items[1] == {"venue": "SHFE", "underlying": "rb", "name": "螺纹钢", "count": 2}
+    assert items[0]["name"] == "聚乙烯月均价期货"

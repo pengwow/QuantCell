@@ -33,6 +33,7 @@ import {
   registerQuantcellTheme,
 } from '@/monaco/quantcellTheme';
 import QcEditorStatusBar from '@/monaco/QcEditorStatusBar';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 /** Monaco 渲染失败兜底：退化为 <pre>，复制功能不受影响 */
 class EditorBoundary extends Component<{ children: ReactNode; fallbackPre: ReactNode }, { failed: boolean }> {
@@ -182,9 +183,9 @@ const FactorCodePanel: React.FC<{ factor: FactorCatalogItem }> = ({ factor }) =>
             <Space size="small" wrap>
               {def.description && <span>{def.description}</span>}
               <Tag>{lines} lines</Tag>
-              <Typography.Text type="secondary" style={{ fontSize: 12 }} title={def.code_hash}>
+              <QcTooltip title={def.code_hash}><Typography.Text type="secondary" style={{ fontSize: 12 }}>
                 {t('factor_code_hash') || '代码 hash'}: {def.code_hash}
-              </Typography.Text>
+              </Typography.Text></QcTooltip>
             </Space>
             <Button size="small" icon={<CopyOutlined />} onClick={() => copy(def.code)}>
               {t('factor_code_copy') || '复制代码'}
@@ -227,7 +228,7 @@ const FactorCodePanel: React.FC<{ factor: FactorCatalogItem }> = ({ factor }) =>
                 {t('factor_code_constituent', { i: i + 1, w: `${(c.weight * 100).toFixed(1)}%` }) ||
                   `成分 ${i + 1} · 权重 ${(c.weight * 100).toFixed(1)}%`}
               </span>
-              <Tag title={c.code_hash}>{c.code_hash.slice(0, 8)}</Tag>
+              <QcTooltip title={c.code_hash}><Tag>{c.code_hash.slice(0, 8)}</Tag></QcTooltip>
             </Space>
           ),
           children: (

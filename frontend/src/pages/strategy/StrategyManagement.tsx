@@ -35,6 +35,7 @@ import { useGlobalPageSize } from '../../hooks/useGlobalPageSize';
 import { useViewType } from '../../hooks/useViewType';
 import { PAGE_SIZE_OPTIONS } from '../../constants/pagination';
 import './StrategyManagement.css';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const { confirm } = Modal;
 
@@ -729,17 +730,16 @@ const StrategyManagement = () => {
           <Button onClick={() => setCreateWorkerOpen(true)}>{t('create_worker')}</Button>
           <span className="sm-detail-foot">{t('sm_detail_runner', { runner: 'kernel' })}</span>
           {backtestCount !== null && (
-            <button
+            <QcTooltip title={t('sm_detail_backtest_link_title')}><button
               type="button"
               className="sm-bt-link"
-              title={t('sm_detail_backtest_link_title')}
               onClick={() =>
                 navigate(`/backtest?strategy=${encodeURIComponent(item.name)}`)
               }
             >
               {t('sm_detail_backtest_count', { n: backtestCount })}
               <span aria-hidden="true"> →</span>
-            </button>
+            </button></QcTooltip>
           )}
           {/* 0 条也保留该段（demo 1727），但退成与累计回测同形的非交互弱态文字，不给空列表 */}
           {versionCount > 0 ? (
@@ -846,8 +846,7 @@ const StrategyManagement = () => {
                 size="small"
                 className={`qc-card${item.name === selectedRowKey ? ' qc-card-selected' : ''}`}
                 title={
-                  <span
-                    title={item.name}
+                  <QcTooltip title={item.name}><span
                     className="qc-mono"
                     style={{
                       display: 'inline-block',
@@ -859,7 +858,7 @@ const StrategyManagement = () => {
                     }}
                   >
                     {item.name}
-                  </span>
+                  </span></QcTooltip>
                 }
                 extra={
                   <Space size={4}>

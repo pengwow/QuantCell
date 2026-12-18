@@ -52,3 +52,10 @@ repos:
         language: system
         pass_filenames: false
         files: ^(frontend/|i18n/)
+      # 词条完整性：缺 key / 缺某一语言 / 占位符不一致 / t() 引用不存在的 key 直接失败
+      - id: frontend-i18n-keys
+        name: i18n missing-key & placeholder audit
+        entry: bash -c 'cd frontend && bun run i18n:keys'
+        language: system
+        pass_filenames: false
+        files: ^(frontend/|i18n/)

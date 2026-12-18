@@ -28,6 +28,7 @@ import {
 import { configApi, aiModelApi } from "../../api";
 import { useGuestRestriction } from "../../hooks/useGuestRestriction";
 import PageContainer from "@/components/PageContainer";
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const { Text } = Typography;
 
@@ -929,23 +930,25 @@ const ModelSettingsPage = () => {
                 {fetchedModels.map((model) => {
                   const alreadyAdded = selectedProvider?.models.some((m) => m.id === model.id);
                   return (
-                    <Button
-                      key={model.id}
-                      size="small"
-                      type={alreadyAdded ? "default" : "primary"}
-                      ghost={alreadyAdded}
-                      disabled={alreadyAdded}
-                      onClick={() => {
-                        addModelForm.setFieldsValue({
-                          model_id: model.id,
-                          name: model.name || model.id,
-                        });
-                      }}
-                      title={model.description || model.id}
-                    >
-                      {model.name || model.id}
-                      {alreadyAdded && ` ✓`}
-                    </Button>
+                    <QcTooltip key={model.id} title={model.description || model.id}>
+                      <span style={{ display: 'inline-block' }}>
+                        <Button
+                          size="small"
+                          type={alreadyAdded ? "default" : "primary"}
+                          ghost={alreadyAdded}
+                          disabled={alreadyAdded}
+                          onClick={() => {
+                            addModelForm.setFieldsValue({
+                              model_id: model.id,
+                              name: model.name || model.id,
+                            });
+                          }}
+                        >
+                          {model.name || model.id}
+                          {alreadyAdded && ` ✓`}
+                        </Button>
+                      </span>
+                    </QcTooltip>
                   );
                 })}
               </div>

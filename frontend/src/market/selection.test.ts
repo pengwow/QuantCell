@@ -5,12 +5,16 @@ import {
   getAssetClassChoices,
   getFeatureMarkets,
   getInstrumentClassOptions,
+  getMarketReasonKey,
   getSelectionDisabledReason,
   getSoleReadyInstrumentClass,
   getSoleReadyVenue,
   getVenueOptions,
   isSelectionReady,
+  MARKET_REASON_I18N_KEYS,
 } from './selection';
+import zhCN from '../../../i18n/zh-CN.json';
+import enUS from '../../../i18n/en-US.json';
 import type { AssetClass, AssetClassOption, InstrumentClass, MarketCapability, MarketCatalog, MarketFeature } from './types';
 
 const classOption = (key: InstrumentClass) => ({
@@ -182,5 +186,16 @@ describe('market selection helpers', () => {
   it('findAssetClass 容忍空目录', () => {
     expect(findAssetClass(undefined, 'crypto')).toBeUndefined();
     expect(findAssetClass(catalog, 'stock')?.venues).toHaveLength(2);
+  });
+
+  it('禁用原因都有中英词条，未知 code 回落通用文案而不是原样上屏', () => {
+    expect(getMarketReasonKey()).toBe('market_not_ready');
+    expect(getMarketReasonKey('stock_backtest_not_ready')).toBe('market_reason_stock_backtest_not_ready');
+    expect(getMarketReasonKey('future_reason_from_new_backend')).toBe('market_not_ready');
+    expect(MARKET_REASON_I18N_KEYS.stock_collection_not_ready).toBe('market_reason_stock_collection_not_ready');
+    for (const key of Object.values(MARKET_REASON_I18N_KEYS)) {
+      expect(typeof (zhCN as unknown as Record<string, string>)[key], `zh ${key}`).toBe('string');
+      expect(typeof (enUS as unknown as Record<string, string>)[key], `en ${key}`).toBe('string');
+    }
   });
 });

@@ -14,6 +14,16 @@ export interface ChartUiPrefs {
   interval?: string;
   symbol?: string;
   timezone?: string;
+  /** 按资产类别分记的交易所/标的/周期；旧 symbol/interval 继续作为 crypto 回退 */
+  byAsset?: Partial<Record<'crypto' | 'stock' | 'futures', ChartAssetPrefs>>;
+}
+
+export interface ChartAssetPrefs {
+  symbol?: string;
+  interval?: string;
+  exchange?: string;
+  /** 同一资产下各交易所上次选择的标的（exchange -> symbol），切回交易所时恢复 */
+  symbolsByExchange?: Record<string, string>;
 }
 
 export interface OrderbookPrefs {

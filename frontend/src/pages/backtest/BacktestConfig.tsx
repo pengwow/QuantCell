@@ -50,6 +50,7 @@ import InstrumentSelect from '@/components/InstrumentSelect';
 import MarketSelectionFields from '@/market/MarketSelectionFields';
 import {
   findAssetClass,
+  getMarketReasonKey,
   getMarketEntry,
   getSelectionDisabledReason,
   instrumentClassForInstrumentId,
@@ -82,10 +83,12 @@ import {
   findInstrumentIdByRawSymbol,
   instrumentIdToRawSymbol,
   instrumentIdVenue,
+  isInstrumentId,
   type InstrumentId,
 } from '@/utils/instrumentId';
 // 页面级样式（.bc-grid / .bc-form 等）：全局原语在 global.css 的 .qc-*，此处只补页面缺口
 import './backtest.css';
+import { QcTooltip } from '@/components/ui/QcTooltip';
 
 const { RangePicker } = DatePicker;
 
@@ -1210,8 +1213,6 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
         setLoading(false);
         return;
       }
-      const marketReason = (code?: string) =>
-        code ? t(`market_reason_${code}`, { defaultValue: code }) : t('market_not_ready');
       const selection = {
         assetClass: values.assetClass,
         venue: values.venue,
@@ -1220,7 +1221,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
       // 目录失败后用户可能在字段组里重试成功；提交时取一次缓存，不依赖首次 hook 结果。
       const submitCatalog = catalog ?? (await fetchMarketCatalog());
       if (!isSelectionReady(submitCatalog, 'backtest', selection)) {
-        message.error(marketReason(getSelectionDisabledReason(submitCatalog, 'backtest', selection)));
+        message.error(t(getMarketReasonKey(getSelectionDisabledReason(submitCatalog, 'backtest', selection))));
         setLoading(false);
         return;
       }
@@ -1360,16 +1361,23 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
           // 有缺失品种：弹窗提示，等待用户确认下载
           pendingBacktestDataRef.current = backtestData;
           // 预检 ID 分支直接回传完整身份；老响应只有 raw 时在本次提交的 ID 中精确反查。
-          setPrecheckMissing(precheck.missing.map((item) => ({
-            instrument_id: (item.instrument_id ??
-              findInstrumentIdByRawSymbol(item.symbol, instrumentIds) ??
-              item.symbol) as InstrumentId,
-            interval: item.interval,
-            expected_path: item.expected_path,
-          })));
-          setPrecheckVisible(true);
-          setLoading(false);
-          return;
+          // 映射失败时绝不把 raw 当完整 ID 塞进弹窗，否则下载反解会抛 INVALID_INSTRUMENT_ID。
+          const missing = precheck.missing.flatMap((item) => {
+            const instrumentId = item.instrument_id && isInstrumentId(item.instrument_id)
+              ? item.instrument_id
+              : findInstrumentIdByRawSymbol(item.symbol, instrumentIds);
+            if (!instrumentId) {
+              console.warn('[BacktestConfig] missing item cannot map to submitted instrument_ids:', item.symbol);
+              return [];
+            }
+            return [{ instrument_id: instrumentId as InstrumentId, interval: item.interval, expected_path: item.expected_path }];
+          });
+          if (missing.length > 0) {
+            setPrecheckVisible(true);
+            setPrecheckMissing(missing);
+            setLoading(false);
+            return;
+          }
         }
       } catch (e) {
         // 预检失败不阻塞回测，降级走原有流程让引擎自行处理
@@ -1567,8 +1575,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                           <Tag color="processing" style={{ marginRight: 0 }}>demo</Tag>
                         )}
                         {s.description && (
-                          <span
-                            title={s.description}
+                          <QcTooltip title={s.description}><span
                             style={{
                               flex: 1,
                               minWidth: 0,
@@ -1580,7 +1587,7 @@ const BacktestConfig: React.FC<BacktestConfigProps> = ({ onRunBacktest, strategy
                             }}
                           >
                             {s.description}
-                          </span>
+                          </span></QcTooltip>
                         )}
                       </span>
                     );
