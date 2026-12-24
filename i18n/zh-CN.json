@@ -653,6 +653,7 @@
   "backtest_select_strategy_for_params": "请先选择策略以配置参数",
   "backtest_symbols": "标的",
   "backtest_instruments": "合约身份（SYMBOL.VENUE）",
+  "backtest_detail_instruments": "交易标的",
   "backtest_instruments_required": "请选择回测标的",
   "backtest_instruments_placeholder": "请选择或搜索完整合约身份",
   "instrument_id": "合约身份",

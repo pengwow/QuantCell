@@ -595,7 +595,10 @@ const BacktestDetail = () => {
           {legacyConfig && (
             <div className="bt-note">{t('backtest_old_config_hint')}</div>
           )}
-          <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3, lg: 4 }}>
+          {/* 列数按内容区实际宽度收敛（1024 窗口扣除侧栏后只剩 ~730px，3 列会把
+              长 label 的值再挤成逐字竖排）。交易标的跨 2 列、排第 5 项：这样 2 列
+              与 3 列下 11 个字段都正好铺满整行，右下角不会空出一整块 */}
+          <Descriptions size="small" column={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 3, xxl: 3, xxxl: 3 }}>
             <Descriptions.Item label={t('backtest_strategy_name')}>
               {strategyName}
             </Descriptions.Item>
@@ -612,12 +615,14 @@ const BacktestDetail = () => {
             <Descriptions.Item label={t('backtest_instrument_class')}>
               {legacyConfig ? '—' : (instrumentClassLabel || '—')}
             </Descriptions.Item>
-            <Descriptions.Item label={t('backtest_currency')}>
-              <span className="qc-mono">{currency}</span>
-            </Descriptions.Item>
-            <Descriptions.Item label={t('backtest_instruments')}>
+            <Descriptions.Item
+              label={t('backtest_detail_instruments')}
+              span={{ xs: 1, sm: 1, md: 1, lg: 2, xl: 2, xxl: 2, xxxl: 2 }}
+            >
               {instrumentIds.length === 0 ? '—' : (
-                <>
+                /* 用一个内联流容器收住「查看全部」：antd 的 content 是 inline-flex，
+                   文本换行时按钮会脱离末行贴着单元格右侧，包一层才跟文字一起折行 */
+                <span>
                   {instrumentIds.slice(0, 3).join('、')}
                   {instrumentIds.length > 3 && (
                     <>
@@ -627,8 +632,11 @@ const BacktestDetail = () => {
                       </Button>
                     </>
                   )}
-                </>
+                </span>
               )}
+            </Descriptions.Item>
+            <Descriptions.Item label={t('backtest_currency')}>
+              <span className="qc-mono">{currency}</span>
             </Descriptions.Item>
             <Descriptions.Item label={t('backtest_timeframe')}>
               <span className="qc-mono">{backtestConfig.interval || '—'}</span>

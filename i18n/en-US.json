@@ -653,6 +653,7 @@
   "backtest_select_strategy_for_params": "Select a strategy to configure parameters",
   "backtest_symbols": "Trading Symbols",
   "backtest_instruments": "Instrument IDs (SYMBOL.VENUE)",
+  "backtest_detail_instruments": "Trading Instruments",
   "backtest_instruments_required": "Please select backtest instruments",
   "backtest_instruments_placeholder": "Select or search full instrument IDs",
   "instrument_id": "Instrument ID",
