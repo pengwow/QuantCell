@@ -1058,6 +1058,7 @@ class NewStrategy(BaseStrategy):
 
   return (
     <PageContainer
+      className="se-page-fill"
       titleNode={pageTitleNode}
       subtitle={editorSubtitle}
       onBack={handleBack}
@@ -1150,6 +1151,9 @@ class NewStrategy(BaseStrategy):
                     className="w-full"
                     style={{
                       minHeight: '600px',
+                      height: '100%',
+                      display: 'flex',
+                      flexDirection: 'column',
                       // 编辑器 chrome 恒深色（design-spec §6.16），不随 light/dark 主题
                       background: QC_EDITOR_BG,
                       border: QC_EDITOR_BORDER,
@@ -1157,30 +1161,33 @@ class NewStrategy(BaseStrategy):
                       overflow: 'hidden',
                     }}
                   >
-                    <MonacoEditor
-                      height="600px"
-                      language="python"
-                      value={code}
-                      onChange={(value) => setCode(value || '')}
-                      beforeMount={registerQuantcellTheme}
-                      onMount={handleEditorMount}
-                      options={{
-                        fontSize: QC_EDITOR_FONT_SIZE,
-                        lineHeight: QC_EDITOR_LINE_HEIGHT,
-                        fontFamily: QC_EDITOR_FONT_FAMILY,
-                        minimap: { enabled: true },
-                        scrollBeyondLastLine: false,
-                        automaticLayout: true,
-                        tabSize: 4,
-                        insertSpaces: true,
-                        formatOnType: true,
-                        formatOnPaste: true,
-                        lineNumbers: "on",
-                        scrollbar: { vertical: 'auto', horizontal: 'auto' },
-                        wordWrap: 'on',
-                      }}
-                      theme={QC_THEME_NAME}
-                    />
+                    {/* 编辑器吃掉状态栏之外的剩余高度：矮窗口靠面板 min-height 保底，页面滚动 */}
+                    <div style={{ flex: 1, minHeight: 0 }}>
+                      <MonacoEditor
+                        height="100%"
+                        language="python"
+                        value={code}
+                        onChange={(value) => setCode(value || '')}
+                        beforeMount={registerQuantcellTheme}
+                        onMount={handleEditorMount}
+                        options={{
+                          fontSize: QC_EDITOR_FONT_SIZE,
+                          lineHeight: QC_EDITOR_LINE_HEIGHT,
+                          fontFamily: QC_EDITOR_FONT_FAMILY,
+                          minimap: { enabled: true },
+                          scrollBeyondLastLine: false,
+                          automaticLayout: true,
+                          tabSize: 4,
+                          insertSpaces: true,
+                          formatOnType: true,
+                          formatOnPaste: true,
+                          lineNumbers: "on",
+                          scrollbar: { vertical: 'auto', horizontal: 'auto' },
+                          wordWrap: 'on',
+                        }}
+                        theme={QC_THEME_NAME}
+                      />
+                    </div>
                     {/* 状态栏：x/y 跟随真实光标（onDidChangeCursorPosition） */}
                     <QcEditorStatusBar line={cursor.line} column={cursor.column} />
                   </div>

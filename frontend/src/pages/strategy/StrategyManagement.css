@@ -450,3 +450,49 @@
 .sm-ver-disabled-wrap {
   display: inline-block;
 }
+
+/* ---- 策略编辑器：编辑器页签铺满剩余可视高度（代码框下方不留空） ----
+   高度链：.qc-main → .se-page-fill → Spin → Tabs → content-holder → tabpane →
+   editor 面板（flex column，height:100%）→ Monaco wrapper(flex:1) + 状态栏。
+   editor 面板的 min-height:600px 在矮窗口保底，超出时由 .qc-main 纵向滚动。 */
+.se-page-fill {
+  height: 100%;
+  min-height: 0;
+}
+
+.se-page-fill > .ant-spin {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.se-page-fill > .ant-spin > .ant-spin-container {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.se-page-fill .ant-tabs {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.se-page-fill .ant-tabs-content-holder {
+  flex: 1 1 auto;
+}
+
+.se-page-fill .ant-tabs-content-holder,
+.se-page-fill .ant-tabs-content,
+.se-page-fill .ant-tabs-tabpane {
+  min-height: 0;
+}
+
+.se-page-fill .ant-tabs-content {
+  height: 100%;
+}
+
+.se-page-fill .ant-tabs-tabpane {
+  height: 100%;
+}
