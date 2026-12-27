@@ -276,7 +276,9 @@ jobs:
           cd desktop
           # numpy/scipy 等 wheel 的私有库散在 _internal 各级目录，linuxdeploy 不会自动搜
           if [[ "$RUNNER_OS" == "Linux" ]]; then
-            LIBS="$(find src-tauri/binaries/backend/_internal -type f -name '*.so*' -printf '%h\n' 2>/dev/null | sort -u | paste -sd: - || true)"
+            # linuxdeploy 的 cwd 不在 desktop 下，LD_LIBRARY_PATH 必须用绝对路径
+            LIBS_ROOT="$(pwd)/src-tauri/binaries/backend/_internal"
+            LIBS="$(find "$LIBS_ROOT" -type f -name '*.so*' -printf '%h\n' 2>/dev/null | sort -u | paste -sd: - || true)"
             if [[ -n "$LIBS" ]]; then export LD_LIBRARY_PATH="${LIBS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
             echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
           fi

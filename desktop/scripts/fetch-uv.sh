@@ -31,8 +31,13 @@ trap 'rm -rf "$TMP"' EXIT
 curl -fL "$URL" -o "$TMP/$ASSET"
 mkdir -p "$TMP/extract"
 if [[ "$ASSET" == *.zip ]]; then
-  # GitHub Windows runner 与 Git for Windows 均自带 unzip
-  unzip -q "$TMP/$ASSET" -d "$TMP/extract"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q "$TMP/$ASSET" -d "$TMP/extract"
+  else
+    # GitHub Windows runner 的 Git Bash 可能没有 unzip，改用系统自带的 PowerShell 解压
+    powershell -NoProfile -NonInteractive -Command \
+      "Expand-Archive -LiteralPath '$(cygpath -w "$TMP/$ASSET")' -DestinationPath '$(cygpath -w "$TMP/extract")' -Force"
+  fi
 else
   tar -xzf "$TMP/$ASSET" -C "$TMP/extract"
 fi
