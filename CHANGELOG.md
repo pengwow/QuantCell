@@ -72,6 +72,8 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   when Tauri omits the empty `_internal/data` directory.
 - Windows desktop builds no longer try to compile the unsupported `uvloop` package: its uv
   override now carries the non-Windows platform marker matching ccxt and uvicorn.
+- Linux AppImage bundling in CI works without FUSE: `libfuse2` is installed and `linuxdeploy`
+  runs via `APPIMAGE_EXTRACT_AND_RUN=1`.
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 

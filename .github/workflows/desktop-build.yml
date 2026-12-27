@@ -199,7 +199,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev \
-            build-essential patchelf libgtk-3-dev libayatana-appindicator3-dev bubblewrap
+            build-essential patchelf libgtk-3-dev libayatana-appindicator3-dev bubblewrap libfuse2
 
       - name: Setup bun
         uses: oven-sh/setup-bun@v2
@@ -266,6 +266,9 @@ jobs:
           # 私钥与密码来自仓库 Secrets；未配置时 tauri 会因缺少签名密钥直接失败
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # GitHub runner 无 FUSE 时 linuxdeploy 的 AppImage 会直接失败（failed to run linuxdeploy）；
+          # 让它解包运行，不依赖 /dev/fuse
+          APPIMAGE_EXTRACT_AND_RUN: "1"
           # tag 来源：push tag 的 ref 或 workflow_call 传入的 inputs.tag
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
