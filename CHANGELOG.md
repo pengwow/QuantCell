@@ -74,8 +74,11 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   override now carries the non-Windows platform marker matching ccxt and uvicorn.
 - Windows builds pin `cryptography<50.0.2` to avoid the `abi3t` wheel selecting a
   free-threaded `python3t.dll` dependency; other platforms stay on 50.0.2.
-- Linux AppImage bundling in CI works without FUSE and skips stripping system libraries with
-  `.relr.dyn` sections (`libfuse2`, `APPIMAGE_EXTRACT_AND_RUN=1`, `NO_STRIP=true`).
+- Sidecar self-check waits for the process to exit before removing its temporary directory,
+  fixing Windows `Device or resource busy` failures during packaging.
+- Linux AppImage bundling in CI works without FUSE, skips stripping system libraries with
+  `.relr.dyn` sections, and exposes the sidecar's bundled `*.libs` directories to linuxdeploy
+  via `LD_LIBRARY_PATH` (`libfuse2`, `APPIMAGE_EXTRACT_AND_RUN=1`, `NO_STRIP=true`).
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 

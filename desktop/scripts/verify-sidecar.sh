@@ -34,7 +34,18 @@ BASE="http://127.0.0.1:$PORT"
 
 QUANTCELL_DESKTOP_LOCAL=1 "$SIDECAR" --host 127.0.0.1 --port "$PORT" --data-dir "$DATA_DIR" >"$LOG" 2>&1 &
 PID=$!
-trap 'kill "$PID" 2>/dev/null || true; rm -rf "$DATA_DIR"' EXIT
+cleanup() {
+  kill "$PID" 2>/dev/null || true
+  # Windows 进程退出前不释放文件句柄，需等真正退出再删临时目录，否则 rm 会 Device or resource busy
+  for _ in $(seq 1 50); do
+    kill -0 "$PID" 2>/dev/null || break
+    sleep 0.2
+  done
+  if kill -0 "$PID" 2>/dev/null; then kill -9 "$PID" 2>/dev/null || true; fi
+  wait "$PID" 2>/dev/null || true
+  rm -rf "$DATA_DIR" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 # 健康等待：onedir 冷启动首跑要 import 全量路由 + 三方库（外部盘 1-2 分钟内属正常）
 READY=0

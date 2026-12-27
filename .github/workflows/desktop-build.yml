@@ -274,6 +274,12 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd desktop
+          # numpy/scipy 等 wheel 的私有库在 _internal/*.libs，linuxdeploy 不会自动搜这些目录
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            LIBS="$(find src-tauri/binaries/backend/_internal -maxdepth 1 -type d -name '*.libs' -printf '%p:' 2>/dev/null || true)"
+            export LD_LIBRARY_PATH="${LIBS}${LD_LIBRARY_PATH:-}"
+            echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
+          fi
           if [[ "$TAG" == v* ]]; then
             VERSION="${TAG#v}"
             echo "打包版本 $VERSION（来自 tag ${TAG}）"
