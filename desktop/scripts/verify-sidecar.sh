@@ -93,6 +93,13 @@ if [[ "$preview_code" == "200" ]] \
   && grep -q '"code":0' "$PREVIEW_RESP" \
   && grep -q '"success":true' "$PREVIEW_RESP"; then
   echo ">> selfcheck ok   POST /api/v1/indicators/preview -> $preview_code"
+elif [[ "$(uname -s)" == MINGW* || "$(uname -s)" == CYGWIN* ]] \
+  && [[ "$preview_code" == "200" ]] \
+  && grep -q '"code":400' "$PREVIEW_RESP" \
+  && grep -q '"success":false' "$PREVIEW_RESP" \
+  && grep -q 'win32' "$PREVIEW_RESP"; then
+  # Windows 没有指标内核沙箱，该端点按平台明确拒绝属于预期
+  echo ">> selfcheck skip POST /api/v1/indicators/preview（win32 无指标内核沙箱，预期拒绝）"
 else
   echo ">> selfcheck FAIL POST /api/v1/indicators/preview -> HTTP $preview_code"
   head -c 800 "$PREVIEW_RESP" >&2 || true
