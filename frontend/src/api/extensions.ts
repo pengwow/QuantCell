@@ -34,14 +34,15 @@ export interface InstallProgress {
 }
 
 export const extensionsApi = {
-  list: (): Promise<ExtensionInfo[]> => apiRequest.get('/api/v1/extensions'),
+  // apiRequest 的 baseURL 已含 /api/v1（api/index.ts），这里不能再带前缀，否则 404
+  list: (): Promise<ExtensionInfo[]> => apiRequest.get('/extensions'),
 
   install: (id: string): Promise<{ task_id: string }> =>
-    apiRequest.post(`/api/v1/extensions/${id}/install`),
+    apiRequest.post(`/extensions/${id}/install`),
 
   progress: (id: string): Promise<InstallProgress> =>
-    apiRequest.get(`/api/v1/extensions/${id}/progress`),
+    apiRequest.get(`/extensions/${id}/progress`),
 
   uninstall: (id: string): Promise<null> =>
-    apiRequest.post(`/api/v1/extensions/${id}/uninstall`),
+    apiRequest.post(`/extensions/${id}/uninstall`),
 };

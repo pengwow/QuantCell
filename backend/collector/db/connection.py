@@ -1,5 +1,6 @@
 # 数据库连接管理
 
+import os
 import sqlite3
 import threading
 from pathlib import Path
@@ -8,8 +9,18 @@ from utils.logger import LogType, get_logger
 
 # 获取模块日志器
 logger = get_logger(__name__, LogType.APPLICATION)
+
+
+def _default_db_dir() -> Path:
+    """桌面 sidecar 的 __file__ 在应用包内（可能只读），持久数据必须落 QUANTCELL_DATA_DIR。"""
+    override = os.environ.get("QUANTCELL_DATA_DIR")
+    if override:
+        return Path(override)
+    return Path(__file__).parent.parent.parent / "data"
+
+
 # 数据库文件路径
-default_db_dir = Path(__file__).parent.parent.parent / "data"
+default_db_dir = _default_db_dir()
 
 # 确保数据库目录存在
 default_db_dir.mkdir(parents=True, exist_ok=True)

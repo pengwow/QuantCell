@@ -9,7 +9,7 @@ Versions follow the release-channel state machine used by `scripts/next_version.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.1] - 2026-12-15
+## [0.1.0-alpha.1] - 2026-12-27
 
 ### Added
 
@@ -33,6 +33,21 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   commits + tags + pushes the current branch, then packages the desktop installers through
   `workflow_call` of `desktop-build` (inputs: `channel`, `bump`, `platform`, `dry_run`;
   `dry_run` defaults to on, and `main`/`master` are refused).
+- **OKX Demo (testnet) USDT perpetual execution**: worker / paper / live trading can select OKX
+  USDT perpetual in Demo mode; OKX mainnet is still rejected (`okx_live_not_ready`). The worker
+  exchange selector is driven by the market capability matrix.
+- **Futures data workflow**: CFFEX index futures and commodity futures (SHFE / DCE / CZCE / INE /
+  GFEX) daily-bar collection, quality checks and archive details, the data-management panes,
+  main-continuous contract browsing (`/data/futures/main`) and daily backtests for the five
+  commodity exchanges. Futures remain daily bars only.
+- **Data management and chart updates**: venue-aware stock / futures quotes and instrument
+  filters, multi-exchange chart switching and persisted chart preferences, unified
+  `QcTooltip` / `GlobalTitleTip` hover tips, and more complete model-detail fields.
+- **Internationalization gate**: `i18n:keys` audits missing keys, placeholder mismatches and
+  static `t()` references across zh-CN / en-US and runs in CI and pre-commit; disabled reason
+  codes have explicit bilingual key maps.
+- **Agent workbench**: per-node tool-call status and result folding, cleaned-up intent entry
+  points, and Bearer authentication for agent session/tool/history APIs.
 
 ### Changed
 
@@ -40,6 +55,23 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   built by users on their own machine (`bash desktop/scripts/build-backend.sh` +
   `bunx @tauri-apps/cli build`); to distribute it, sign and notarize with your own Apple
   Developer ID. macOS is not covered by the auto-updater; Windows and Linux remain CI-built.
+- `axon-quant` minimum raised to `>= 0.30.0`; Docker images, CI pinned refs and `uv.lock` are
+  aligned.
+- Docker smoke tests run on pull requests; single-platform release manifest aggregation fixed;
+  Docker nginx resolves its upstream per request.
+
+### Fixed
+
+- CFFEX index-futures expiry-date rule fallback and official-parameter parsing validation.
+- Commodity-futures data normalization: CZCE `YYYYMMDD` dates, invalid zero-price rows, DCE
+  turnover warnings and expiry-source tracking.
+- Extension settings list no longer calls `/api/v1/api/v1/extensions` (404) after the API
+  client's `/api/v1` base URL was applied twice.
+- Desktop sidecar no longer creates a data directory inside the application bundle; packaged
+  runs resolve its default database directory from `QUANTCELL_DATA_DIR`, fixing `.app` startup
+  when Tauri omits the empty `_internal/data` directory.
+- Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
+  code area fills the remaining height.
 
 ### Documentation
 
@@ -52,13 +84,15 @@ Versions follow the release-channel state machine used by `scripts/next_version.
 - Clarified that plugins run in-process with host privileges (no sandbox), that the default
   runtime database is SQLite (`DB_TYPE=duckdb` is optional), and that schema advances through
   `create_all` + command-style migrations — `alembic upgrade head` must not be used.
+- Market capability facts, macOS build/signing wording, futures data-management validation pages.
 - Added this changelog.
 
 ### Known limitations
 
 - Stocks and futures support **daily bars only**; no minute-level, tick or order-book matching.
-- Worker / paper / live trading support crypto **Binance perpetual only**; OKX is backtest/collection
-  only, and spot execution is disabled.
+- Worker / paper / live trading support crypto **Binance perpetual and OKX Demo (testnet) USDT
+  perpetual**; OKX mainnet execution is rejected (`okx_live_not_ready`), and spot execution is
+  disabled.
 - Research, factors, ensemble and indicator alerts are crypto-only.
 - Coin-margin accounting is approximate (`contract_size` is not yet applied to notional/PnL).
 - macOS desktop builds are unsigned and notarization-free; Windows builds are unsigned.

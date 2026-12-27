@@ -4,6 +4,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import { I18nextProvider } from 'react-i18next';
 import type { ReactNode } from 'react';
+import dayjs from 'dayjs';
 import i18n from '@/i18n/config';
 import type { ModelDetail, UnifiedModelRow } from '@/api/modelApi';
 import ModelDetailDrawer from './ModelDetailDrawer';
@@ -101,7 +102,8 @@ describe('ModelDetailDrawer', () => {
     expect(screen.getByText('1.0.0')).toBeTruthy();
     expect(screen.getByText('staging')).toBeTruthy();
     expect(screen.getByText('2802.11')).toBeTruthy();
-    expect(screen.getByText('2026-12-15 10:11:57')).toBeTruthy();
+    // 组件按浏览器本地时区展示；期望值也按本地时区算，避免 CI(UTC) 与本地(+08) 结果不同
+    expect(screen.getByText(dayjs(row.created! * 1000).format('YYYY-MM-DD HH:mm:ss'))).toBeTruthy();
     expect(screen.getByText('0.13 MB')).toBeTruthy();
     expect(screen.getByText('/data/models/rl_model_ppo_1797300717.zip')).toBeTruthy();
 

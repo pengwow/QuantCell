@@ -100,3 +100,11 @@ def test_standalone_downloader_has_no_home_dir_leak():
         )
     # 唯一持久写入入口是 source parquet（DB 副本已随 SQLite K 线表退役）
     assert hasattr(downloader, "_merge_to_source_parquet")
+
+
+def test_collector_db_connection_default_dir_honors_env(monkeypatch, tmp_path):
+    """桌面冻结包内 connection.py 不得把默认目录解析到只读应用包的 _internal/data。"""
+    monkeypatch.setenv("QUANTCELL_DATA_DIR", str(tmp_path))
+    from collector.db import connection
+
+    assert connection._default_db_dir() == tmp_path

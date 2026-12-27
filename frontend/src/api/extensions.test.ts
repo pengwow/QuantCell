@@ -19,21 +19,21 @@ beforeEach(() => {
 describe('extensionsApi', () => {
   it('list 请求扩展列表', () => {
     void extensionsApi.list();
-    expect(mockedGet).toHaveBeenCalledWith('/api/v1/extensions');
+    expect(mockedGet).toHaveBeenCalledWith('/extensions');
   });
 
   it('install 路径携带扩展 id', () => {
     void extensionsApi.install('rl');
-    expect(mockedPost).toHaveBeenCalledWith('/api/v1/extensions/rl/install');
+    expect(mockedPost).toHaveBeenCalledWith('/extensions/rl/install');
   });
 
   it('progress 路径携带扩展 id', () => {
     void extensionsApi.progress('rl');
-    expect(mockedGet).toHaveBeenCalledWith('/api/v1/extensions/rl/progress');
+    expect(mockedGet).toHaveBeenCalledWith('/extensions/rl/progress');
   });
 
   it('uninstall 路径携带扩展 id', () => {
     void extensionsApi.uninstall('rl');
-    expect(mockedPost).toHaveBeenCalledWith('/api/v1/extensions/rl/uninstall');
+    expect(mockedPost).toHaveBeenCalledWith('/extensions/rl/uninstall');
   });
 });
