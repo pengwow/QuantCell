@@ -11,7 +11,7 @@ resolution-markers = [
 overrides = [
     { name = "cffi", specifier = ">=2.1.0" },
     { name = "pydantic-core", specifier = ">=2.48.0" },
-    { name = "uvloop", specifier = ">=0.23.0" },
+    { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.23.0" },
     { name = "zlib-ng", specifier = ">=1.1.0" },
 ]
 
@@ -515,7 +515,7 @@ dependencies = [
     { name = "requests" },
     { name = "typing-extensions" },
     { name = "urllib3" },
-    { name = "uvloop" },
+    { name = "uvloop", marker = "sys_platform != 'win32'" },
     { name = "yarl" },
     { name = "zlib-ng" },
 ]
@@ -3500,7 +3500,7 @@ standard = [
     { name = "httptools" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
-    { name = "uvloop" },
+    { name = "uvloop", marker = "sys_platform != 'win32'" },
     { name = "watchfiles" },
     { name = "websockets" },
 ]

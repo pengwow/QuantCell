@@ -196,7 +196,8 @@ package = true
 override-dependencies = [
     "cffi>=2.1.0",
     "pydantic-core>=2.48.0",
-    "uvloop>=0.23.0",
+    # uvloop 不支持 Windows；无 marker 的 override 会把它强行带入 win32 解析并触发源码构建
+    "uvloop>=0.23.0; sys_platform != 'win32'",
     "zlib-ng>=1.1.0",
 ]
 
@@ -235,4 +236,3 @@ exclude = [
     ".trash*",
     "frontend*",
 ]
-
