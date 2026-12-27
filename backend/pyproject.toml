@@ -46,7 +46,10 @@ dependencies = [
     "toml>=0.10.2",
     "psutil>=7.1.3",
     "pyarrow>=22.0.0",
-    "cryptography>=42.0.0",
+    # cryptography 50.0.2 的 cp315-abi3.abi3t win wheel 会被 uv 选给标准 CPython 3.15，
+    # 其 _rust.pyd 依赖 python3t.dll；50.0.1 没有该 wheel，Windows 暂时避开 50.0.2
+    "cryptography>=50.0.2; sys_platform != 'win32'",
+    "cryptography>=50.0.0,<50.0.2; sys_platform == 'win32'",
     "gymnasium>=1.3.0",
     "stable-baselines3>=2.9.0",
     "socksio>=1.0.0",

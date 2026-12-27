@@ -266,9 +266,10 @@ jobs:
           # 私钥与密码来自仓库 Secrets；未配置时 tauri 会因缺少签名密钥直接失败
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-          # GitHub runner 无 FUSE 时 linuxdeploy 的 AppImage 会直接失败（failed to run linuxdeploy）；
-          # 让它解包运行，不依赖 /dev/fuse
+          # GitHub runner 无 FUSE 时 linuxdeploy 解包运行
           APPIMAGE_EXTRACT_AND_RUN: "1"
+          # Ubuntu runner 上 linuxdeploy 对带 .relr.dyn 的系统库 strip 失败，跳过 strip
+          NO_STRIP: "true"
           # tag 来源：push tag 的 ref 或 workflow_call 传入的 inputs.tag
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
@@ -278,10 +279,10 @@ jobs:
             echo "打包版本 $VERSION（来自 tag ${TAG}）"
             # --config 内联 JSON 覆盖版本：tauri.conf.json 已不再声明 version（运行时回退
             # Cargo.toml），这里把 tag 版本合并进去，保证 tag 是发布期版本唯一事实源
-            bunx @tauri-apps/cli build --config "{\"version\":\"$VERSION\"}"
+            bunx @tauri-apps/cli build -v --config "{\"version\":\"$VERSION\"}"
           else
             # 手动触发 / 分支调用：沿用仓库里的 version（用于冒烟，不走发布）
-            bunx @tauri-apps/cli build
+            bunx @tauri-apps/cli build -v
           fi
 
       - name: Upload artifacts

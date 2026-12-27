@@ -72,8 +72,10 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   when Tauri omits the empty `_internal/data` directory.
 - Windows desktop builds no longer try to compile the unsupported `uvloop` package: its uv
   override now carries the non-Windows platform marker matching ccxt and uvicorn.
-- Linux AppImage bundling in CI works without FUSE: `libfuse2` is installed and `linuxdeploy`
-  runs via `APPIMAGE_EXTRACT_AND_RUN=1`.
+- Windows builds pin `cryptography<50.0.2` to avoid the `abi3t` wheel selecting a
+  free-threaded `python3t.dll` dependency; other platforms stay on 50.0.2.
+- Linux AppImage bundling in CI works without FUSE and skips stripping system libraries with
+  `.relr.dyn` sections (`libfuse2`, `APPIMAGE_EXTRACT_AND_RUN=1`, `NO_STRIP=true`).
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 
