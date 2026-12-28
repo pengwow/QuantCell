@@ -34,9 +34,10 @@ if [[ "$ASSET" == *.zip ]]; then
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$TMP/$ASSET" -d "$TMP/extract"
   else
-    # GitHub Windows runner 的 Git Bash 可能没有 unzip，改用系统自带的 PowerShell 解压
+    # GitHub Windows runner 的 Git Bash 可能没有 unzip；直接用 .NET ZipFile 解压
+    # （pwsh 7 的 Expand-Archive -Force 曾因三参数 ExtractToDirectory 重载解析失败）
     powershell -NoProfile -NonInteractive -Command \
-      "Expand-Archive -LiteralPath '$(cygpath -w "$TMP/$ASSET")' -DestinationPath '$(cygpath -w "$TMP/extract")' -Force"
+      "Add-Type -AssemblyName System.IO.Compression.ZipFile; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$TMP/$ASSET")', '$(cygpath -w "$TMP/extract")')"
   fi
 else
   tar -xzf "$TMP/$ASSET" -C "$TMP/extract"
