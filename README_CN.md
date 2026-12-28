@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-[Demo 地址](https://demo.quantcell.top/chart) | [在线文档](https://pengwow.github.io/quantcell/zh/) | [项目主页](https://quantcell.top)
+[Demo 地址](https://demo.quantcell.top/chart) | [在线文档](https://pengwow.github.io/QuantCell/zh/) | [项目主页](https://quantcell.top)
 
 当前版本：**0.1.0-alpha.1**（见 [CHANGELOG.md](CHANGELOG.md)）
 
@@ -64,13 +64,13 @@ QuantCell 是一款 AI 原生的量化交易系统，以 Rust 核心为交易引
 | 类别 | 技术 |
 |------|------|
 | 后端语言 | Python 3.15 |
-| Web 框架 | FastAPI 0.136（uvicorn） |
+| Web 框架 | FastAPI 0.165（uvicorn） |
 | 交易引擎 | Rust 核心（PyO3，path 依赖） |
 | 数据库 | SQLite（默认；`DB_TYPE=duckdb` 可切 DuckDB）+ Parquet + SQLAlchemy 2 |
 | 迁移 | `Base.metadata.create_all` + `collector/db/migrations.py` 命令式迁移；`alembic/` 只是历史 DDL，**不要执行 `alembic upgrade head`** |
-| 数据处理 | Pandas 2.3 / PyArrow 22 |
+| 数据处理 | Pandas 3.1 / PyArrow 26 |
 | 强化学习 | Gymnasium 1.3 + Stable-Baselines3 2.9 |
-| 命令行 | Typer 0.20 |
+| 命令行 | Typer 0.27 |
 | 前端框架 | React 19 + TypeScript 5.9 + Vite 8 |
 | UI 组件 | Ant Design 6 + TailwindCSS 4 |
 | 图表 | KLineCharts 10 + ECharts 5.5 |
@@ -164,8 +164,8 @@ cd frontend && bun run dev                                       # http://localh
 
 | 平台 | 安装包 | 来源 |
 |------|--------|------|
-| Windows x86_64 | `QuantCell_<ver>_x64.msi` / `-setup.exe` | CI（`desktop-build`），随 GitHub Release 发布 |
-| Linux x86_64 | `quantcell_<ver>_amd64.deb` / `.AppImage` | CI（`desktop-build`），随 GitHub Release 发布 |
+| Windows x86_64 | `QuantCell_<ver>_x64-setup.exe`（NSIS） | CI（`desktop-build`），随 GitHub Release 发布 |
+| Linux x86_64 | `QuantCell_<ver>_amd64.deb` / `.AppImage` | CI（`desktop-build`），随 GitHub Release 发布 |
 | macOS arm64 / x86_64 | `.app` / `.dmg` | **仅本机自构建**，无 CI 安装包 |
 
 - macOS 版本由用户在本机构建：官方渠道不提供签名/公证的 macOS 安装包；如需对外分发，请使用自己的 Apple Developer ID 完成签名与公证。构建：`bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`；macOS 不在自动更新范围内（`latest.json` 只含 Windows/Linux）。
@@ -187,7 +187,7 @@ cd frontend && bun run dev                                       # http://localh
 | 回测中金所股指期货（仅日线） | `quantcell backtest run -s dual_ma --instrument-ids <IF/IH/IC/IM + 四位合约>.CFFEX --timeframes 1d` |
 | 下载 Binance 归档数据 | `quantcell data archive download -k aggTrades -m spot -s BTCUSDT --start 2024-01-01 --end 2024-01-02` |
 | 数据质量检查 | `quantcell data quality check -s BTCUSDT -i 1d --start 20240101 --end 20241231` |
-| 从 CSV 导入数据 | `quantcell data import csv <文件路径>` |
+| 从 CSV 导入数据 | `quantcell data import csv <文件路径> -i 1m` |
 | 查看市场行情 | `quantcell market fetch --symbol BTCUSDT --interval 1h` |
 | 训练 RL 模型（仅加密） | `quantcell rl train -s BTCUSDT -a ppo -t 100000 -r sharpe` |
 | RL 全生命周期 | `quantcell rl lifecycle -s BTCUSDT` |
@@ -246,9 +246,9 @@ print(result)  # dict：收益率 / 最大回撤 / 成交记录 / 权益曲线�
 
 | 功能 | 可用 | 禁用 / 说明 |
 |------|------|-------------|
-| 回测 | 加密 `BINANCE` / `OKX` × 现货 / 永续，周期 `1m`–`1d` | 其余交易所与合约类别 disabled |
+| 回测 | 加密 `BINANCE` / `OKX` × 现货 / 永续，周期 `1m` / `5m` / `15m` / `30m` / `1h` / `4h` / `1d` | 其余交易所与合约类别 disabled |
 | 回测 | 股票 `XSHG` / `XSHE` / `XNYS` / `XNAS`（equity），**仅日线** | 其他交易所：`stock_backtest_not_ready` |
-| 回测 | 期货 `CFFEX` IF，**仅日线** | 其他期货品种：`futures_backtest_not_ready` |
+| 回测 | 期货 `CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX`（股指 + 商品期货），**仅日线** | 其余组合：`futures_backtest_not_ready` |
 | Worker / paper / live | 加密 `BINANCE` / `OKX` **仅永续** | 现货/杠杆：`worker_spot_execution_not_ready`；股票/期货：`worker_asset_class_not_supported`；OKX 主网：`okx_live_not_ready`（仅 Demo/testnet） |
 | 研究 / 因子 / Ensemble / 指标提醒 | 仅加密 | `research_asset_class_not_ready`、`ensemble_asset_class_not_ready`、`alert_asset_class_not_supported` |
 | 数据采集 | 加密 + 股票 + 期货（`CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX`，**仅日线**） | 其余交易所与合约类别 disabled |
@@ -265,10 +265,10 @@ print(result)  # dict：收益率 / 最大回撤 / 成交记录 / 权益曲线�
 
 ## 5. 认证与配置
 
-- `config.toml` 只有 `[app].secret_key` 与 `[security]`（`auth_enabled`、`allow_register`）。后端**只从该文件读取 JWT 密钥**，没有环境变量覆盖；配置是进程内单例，改完需重启后端。
+- `config.toml` 需要 `[app].secret_key` 与 `[security]`（`auth_enabled`、`allow_register`）；还会读取 `[capabilities]`、`[logging]`、`[jobs]` 等可选分组（见下文）。后端**只从该文件读取 JWT 密钥**，没有环境变量覆盖；配置是进程内单例，改完需重启后端。
 - `APP_ENV=production`（Docker 默认）时 JWT 强制校验，`security.auth_enabled=false` 只表达意图。系统没有内置默认管理员：首个账号由 `./scripts/docker-install.sh init` 通过 `/api/v1/auth/register` 创建，之后关闭自助注册（`QC_ALLOW_REGISTRATION`）。
 - 更换 `secret_key` 会让所有已签发 token 立即失效，可用来强制全员重新登录。
-- 健康检查：`/health` 只代表进程存活（恒 `{"status":"ok"}`）；就绪判定用 `/api/v1/system/health`（会真查库）。
+- 健康检查：`/health` 是存活探针，返回 `status`、`service` 与内存中的 `engine` 概览（不查库）；就绪判定用 `/api/v1/system/health`（会真查库）。
 - 能力开关（`live_trading`、`agent_gateway`、`mcp_server`）优先级：环境变量 `QUANTCELL_CAPABILITY_<NAME>` > `config.toml [capabilities]` > 内置默认值。`live` / `testnet` 需要 `live_trading` 开启，`paper` 恒放行。
 - 交易所凭证加密入库，用 `quantcell account add|list|remove` 管理；密钥不落明文、不写日志，交易所侧建议只授予交易权限（关闭提币）。
 - Docker 部署相关配置（`QC_HTTP_PORT`、时区、管理员引导、`QC_LIVE_TRADING`、`QC_CORS_ORIGINS`）见 [docs/zh/deployment/docker.md](docs/zh/deployment/docker.md)。
@@ -293,7 +293,7 @@ python scripts/sync_version.py --check # 版本漂移闸门
 
 | 文档 | 内容 |
 |------|------|
-| [在线文档](https://pengwow.github.io/quantcell/zh/) | 安装、架构、回测、模拟盘/实盘、RL、数据、桌面端 |
+| [在线文档](https://pengwow.github.io/QuantCell/zh/) | 安装、架构、回测、模拟盘/实盘、RL、数据、桌面端 |
 | [docs/zh/deployment/docker.md](docs/zh/deployment/docker.md) | Docker 部署、配置、备份恢复、故障排查 |
 | [desktop/README.md](desktop/README.md) | 桌面端开发、CI 打包、macOS 自构建、浏览器验证 |
 | [docs/testing/README.md](docs/testing/README.md) + [docs/testing/MANIFEST.md](docs/testing/MANIFEST.md) | 页面级验证文档与路由覆盖率闸门 |

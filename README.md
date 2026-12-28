@@ -2,7 +2,7 @@
 
 English | [简体中文](README_CN.md)
 
-[Live Demo](https://demo.quantcell.top/chart) | [Documentation](https://pengwow.github.io/quantcell/zh/) | [Homepage](https://quantcell.top)
+[Live Demo](https://demo.quantcell.top/chart) | [Documentation](https://pengwow.github.io/QuantCell/zh/) | [Homepage](https://quantcell.top)
 
 Current version: **0.1.0-alpha.1** (see [CHANGELOG.md](CHANGELOG.md))
 
@@ -65,13 +65,13 @@ The system follows a **unified kernel architecture**: backtest, paper trading, a
 | Category | Technology |
 |----------|------------|
 | Backend language | Python 3.15 |
-| Web framework | FastAPI 0.136 (uvicorn) |
+| Web framework | FastAPI 0.165 (uvicorn) |
 | Trading engine | Rust core (PyO3, path dependency) |
 | Database | SQLite (default; DuckDB via `DB_TYPE=duckdb`) + Parquet + SQLAlchemy 2 |
 | Migrations | `Base.metadata.create_all` + command-style migrations in `collector/db/migrations.py`; `alembic/` is historical DDL only — do **not** run `alembic upgrade head` |
-| Data processing | Pandas 2.3 / PyArrow 22 |
+| Data processing | Pandas 3.1 / PyArrow 26 |
 | Reinforcement learning | Gymnasium 1.3 + Stable-Baselines3 2.9 |
-| CLI | Typer 0.20 |
+| CLI | Typer 0.27 |
 | Frontend | React 19 + TypeScript 5.9 + Vite 8 |
 | UI components | Ant Design 6 + TailwindCSS 4 |
 | Charts | KLineCharts 10 + ECharts 5.5 |
@@ -165,8 +165,8 @@ Desktop builds reuse the same `frontend/` code in a Tauri 2 shell, with the loca
 
 | Platform | Package | Where it comes from |
 |----------|---------|---------------------|
-| Windows x86_64 | `QuantCell_<ver>_x64.msi` / `-setup.exe` | CI (`desktop-build`), attached to the GitHub Release |
-| Linux x86_64 | `quantcell_<ver>_amd64.deb` / `.AppImage` | CI (`desktop-build`), attached to the GitHub Release |
+| Windows x86_64 | `QuantCell_<ver>_x64-setup.exe` (NSIS) | CI (`desktop-build`), attached to the GitHub Release |
+| Linux x86_64 | `QuantCell_<ver>_amd64.deb` / `.AppImage` | CI (`desktop-build`), attached to the GitHub Release |
 | macOS arm64 / x86_64 | `.app` / `.dmg` | **local self-build only** — no CI package |
 
 - macOS builds are produced locally by users: official channels do not ship signed/notarized macOS installers; to distribute builds, sign and notarize them with your own Apple Developer ID. Build with `bash desktop/scripts/build-backend.sh` + `bunx @tauri-apps/cli build --config '{"bundle":{"createUpdaterArtifacts":false}}'`; macOS is not covered by the auto-updater (`latest.json` only contains Windows/Linux entries).
@@ -188,7 +188,7 @@ Details: [desktop/README.md](desktop/README.md).
 | Backtest CFFEX index futures (daily only) | `quantcell backtest run -s dual_ma --instrument-ids <IF/IH/IC/IM + 4-digit contract>.CFFEX --timeframes 1d` |
 | Download Binance archive data | `quantcell data archive download -k aggTrades -m spot -s BTCUSDT --start 2024-01-01 --end 2024-01-02` |
 | Check data quality | `quantcell data quality check -s BTCUSDT -i 1d --start 20240101 --end 20241231` |
-| Import from CSV | `quantcell data import csv <file>` |
+| Import from CSV | `quantcell data import csv <file> -i 1m` |
 | Fetch market data | `quantcell market fetch --symbol BTCUSDT --interval 1h` |
 | Train an RL model (crypto only) | `quantcell rl train -s BTCUSDT -a ppo -t 100000 -r sharpe` |
 | Full RL lifecycle | `quantcell rl lifecycle -s BTCUSDT` |
@@ -247,9 +247,9 @@ The capability matrix lives in `backend/markets/capabilities.py`; anything not e
 
 | Feature | Ready | Disabled / notes |
 |---------|-------|------------------|
-| Backtest | crypto `BINANCE` / `OKX` × spot / swap, `1m`–`1d` | other venues/instrument classes are disabled |
+| Backtest | crypto `BINANCE` / `OKX` × spot / swap, `1m` / `5m` / `15m` / `30m` / `1h` / `4h` / `1d` | other venues/instrument classes are disabled |
 | Backtest | stocks `XSHG` / `XSHE` / `XNYS` / `XNAS` equity — **daily bars only** | other exchanges: `stock_backtest_not_ready` |
-| Backtest | futures `CFFEX` IF — **daily bars only** | other futures products: `futures_backtest_not_ready` |
+| Backtest | futures `CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX` (index + commodity futures) — **daily bars only** | other combinations: `futures_backtest_not_ready` |
 | Worker / paper / live | crypto `BINANCE` / `OKX` **perpetual only** | spot/leverage: `worker_spot_execution_not_ready`; stocks/futures: `worker_asset_class_not_supported`; OKX mainnet: `okx_live_not_ready` (Demo/testnet only) |
 | Research / factor / ensemble / alerts | crypto only | `research_asset_class_not_ready`, `ensemble_asset_class_not_ready`, `alert_asset_class_not_supported` |
 | Data collection | crypto + stocks + futures (`CFFEX` / `SHFE` / `DCE` / `CZCE` / `INE` / `GFEX`, **daily bars only**) | other venues/instrument classes are disabled |
@@ -266,10 +266,10 @@ Hard limitations to keep in mind:
 
 ## 5. Authentication & Configuration
 
-- `config.toml` contains only `[app].secret_key` and a `[security]` block (`auth_enabled`, `allow_register`). The backend reads the JWT secret **only** from this file — there is no environment-variable override. It is loaded once per process, so restart the backend after editing it.
+- `config.toml` requires `[app].secret_key` and the `[security]` block (`auth_enabled`, `allow_register`); optional sections such as `[capabilities]`, `[logging]`, and `[jobs]` are also read where documented. The backend reads the JWT secret **only** from this file — there is no environment-variable override. It is loaded once per process, so restart the backend after editing it.
 - `APP_ENV=production` (the Docker default) makes JWT validation mandatory; `security.auth_enabled=false` expresses intent only. There is no built-in default admin: the first user is created by `./scripts/docker-install.sh init` via `/api/v1/auth/register`, after which self-registration is disabled (`QC_ALLOW_REGISTRATION`).
 - Rotating `secret_key` invalidates every issued token, which forces all users to log in again.
-- Health endpoints: `/health` is liveness only (`{"status":"ok"}`); readiness is `/api/v1/system/health`, which actually queries the database.
+- Health endpoints: `/health` is the liveness probe — it returns `status`, `service`, and an in-memory `engine` snapshot (no database query); readiness is `/api/v1/system/health`, which actually queries the database.
 - Capability flags (`live_trading`, `agent_gateway`, `mcp_server`) resolve in the order env (`QUANTCELL_CAPABILITY_<NAME>`) > `config.toml [capabilities]` > built-in default. `live` and `testnet` modes require `live_trading`; `paper` is always allowed.
 - Exchange credentials are stored encrypted and managed with `quantcell account add|list|remove`. Keys are never written in plaintext or logged; grant trade-only permissions (no withdrawals) on the exchange side.
 - Docker deployment configuration (`QC_HTTP_PORT`, timezone, admin bootstrap, `QC_LIVE_TRADING`, `QC_CORS_ORIGINS`) is documented in [docs/zh/deployment/docker.md](docs/zh/deployment/docker.md).
@@ -294,7 +294,7 @@ python scripts/sync_version.py --check # version drift gate
 
 | Document | Contents |
 |----------|----------|
-| [Documentation site](https://pengwow.github.io/quantcell/zh/) | installation, architecture, backtesting, paper/live, RL, data, desktop |
+| [Documentation site](https://pengwow.github.io/QuantCell/zh/) | installation, architecture, backtesting, paper/live, RL, data, desktop |
 | [docs/zh/deployment/docker.md](docs/zh/deployment/docker.md) / [docs/en/deployment/docker.md](docs/en/deployment/docker.md) | Docker deployment, configuration, backup/restore, troubleshooting |
 | [desktop/README.md](desktop/README.md) | desktop development, CI packaging, macOS self-build, browser verification |
 | [docs/testing/README.md](docs/testing/README.md) + [docs/testing/MANIFEST.md](docs/testing/MANIFEST.md) | page-level verification docs and the route coverage gate |
