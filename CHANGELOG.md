@@ -83,6 +83,8 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   `NO_STRIP=true`).
 - Fetching the bundled uv binary on Windows falls back to the bundled bsdtar
   (`System32\tar.exe`) or Python `zipfile` when `unzip` is unavailable in the runner's Git Bash.
+- Windows desktop releases bundle only the NSIS `-setup.exe` (with updater signature): WiX/MSI
+  rejects non-numeric prerelease identifiers such as `alpha.1`.
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 

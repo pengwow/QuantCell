@@ -46,8 +46,10 @@ cd desktop && bunx @tauri-apps/cli dev
 > `workflow_call` 串联，不能「先推 tag 等 desktop-build 自己跑」。
 
 **产物**：tag 运行会在 Actions 运行页 → Artifacts 留 `quantcell-desktop-*`，含 Windows
-`.msi` + `-setup.exe`（nsis）、Linux `.deb` + `.AppImage`；同时把安装包与 updater manifest
+`-setup.exe`（nsis）、Linux `.deb` + `.AppImage`；同时把安装包与 updater manifest
 （`latest.json` / `latest-mirror.json` / `latest-downloads.json`）发到 GitHub Release。
+Windows 不产 `.msi`：WiX/MSI 只接受纯数字的预发布版本标识，`0.1.0-alpha.1` 这类 semver
+预发布号会被拒绝，故 Windows 固定只打 NSIS。
 
 **平台筛选**：`platform` 输入为 both（默认）/ linux / windows。Windows / Linux 均为 x86_64；
 PyInstaller 不能交叉编译，各平台包只能在对应 runner 上构建。

@@ -282,15 +282,21 @@ jobs:
             if [[ -n "$LIBS" ]]; then export LD_LIBRARY_PATH="${LIBS}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"; fi
             echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"
           fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            # MSI/WiX 只接受纯数字预发布标识（如 alpha.1 不行），Windows 只打 NSIS 安装包
+            EXTRA_ARGS=(--bundles nsis)
+          else
+            EXTRA_ARGS=()
+          fi
           if [[ "$TAG" == v* ]]; then
             VERSION="${TAG#v}"
             echo "打包版本 $VERSION（来自 tag ${TAG}）"
             # --config 内联 JSON 覆盖版本：tauri.conf.json 已不再声明 version（运行时回退
             # Cargo.toml），这里把 tag 版本合并进去，保证 tag 是发布期版本唯一事实源
-            bunx @tauri-apps/cli build -v --config "{\"version\":\"$VERSION\"}"
+            bunx @tauri-apps/cli build -v --config "{\"version\":\"$VERSION\"}" "${EXTRA_ARGS[@]}"
           else
             # 手动触发 / 分支调用：沿用仓库里的 version（用于冒烟，不走发布）
-            bunx @tauri-apps/cli build -v
+            bunx @tauri-apps/cli build -v "${EXTRA_ARGS[@]}"
           fi
 
       - name: Upload artifacts
