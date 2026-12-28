@@ -85,6 +85,8 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   (`System32\tar.exe`) or Python `zipfile` when `unzip` is unavailable in the runner's Git Bash.
 - Windows desktop releases bundle only the NSIS `-setup.exe` (with updater signature): WiX/MSI
   rejects non-numeric prerelease identifiers such as `alpha.1`.
+- Desktop CI artifacts exclude the intermediate `.AppDir` and `linuxdeploy` tool AppImages, so
+  they no longer leak into GitHub Release assets or `latest-downloads.json`.
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 

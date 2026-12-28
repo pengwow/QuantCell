@@ -305,6 +305,9 @@ jobs:
           name: quantcell-desktop-${{ matrix.artifact }}
           path: |
             desktop/src-tauri/target/release/bundle/**/*
+            # AppDir 与 linuxdeploy 工具不是发布物，排除后避免混进 Release 与 manifest
+            !desktop/src-tauri/target/release/bundle/**/*.AppDir/**
+            !desktop/src-tauri/target/release/bundle/**/tools/**
           if-no-files-found: error
 
   # 发布：仅 tag（push tag 或 release-bump 调用传 tag）；两平台产物 + updater manifest 发到 Release
