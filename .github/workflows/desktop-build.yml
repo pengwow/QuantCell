@@ -337,18 +337,17 @@ jobs:
 
       - name: Aggregate updater manifest
         env:
-          MIRROR_BASE_URL: ${{ vars.UPDATE_MIRROR_BASE_URL }}
           # 与 version-gate 计算矩阵用的是同一个 platform 输入：单平台发版时聚合只校验
           # 该平台，不再因为另一平台目录缺失 Exit(1)；push tag 无输入时回落 both。
           PLATFORM: ${{ inputs.platform || 'both' }}
         run: |
+          # 不再同步自有服务器（网络太慢，rsync 上传会拖慢发版）；manifest URL 直接指 GitHub Release
           uv run --no-project --with typer python desktop/scripts/aggregate_updater_manifest.py \
             --version "${TAG#v}" \
             --tag "$TAG" \
             --input dist \
             --output dist/manifest \
             --notes "QuantCell $TAG" \
-            --mirror-base "$MIRROR_BASE_URL" \
             --platform "$PLATFORM"
 
       - name: Publish release
@@ -367,40 +366,3 @@ jobs:
             dist/manifest/latest.json
             dist/manifest/latest-mirror.json
             dist/manifest/latest-downloads.json
-
-      # ---------- 同步到自有网站（官网下载页 + 桌面端更新镜像共用）----------
-      # 目录布局（与 aggregate_updater_manifest.py 的 URL 契约对齐）：
-      #   <MIRROR_DEPLOY_PATH>/latest-mirror.json     ← 客户端镜像检查入口
-      #   <MIRROR_DEPLOY_PATH>/latest.json
-      #   <MIRROR_DEPLOY_PATH>/<tag>/                 ← 升级包 + 裸安装包平铺
-      # tag 目录只增不删（历史版本可回滚下载）；manifest 每次发版覆盖。
-      - name: Stage flat release layout
-        if: vars.MIRROR_HOST != ''
-        run: |
-          mkdir -p "staging/${TAG}"
-          cp dist/manifest/*.json staging/
-          # manifest 之外的全部产物（升级包 + 裸安装包 + 签名）平铺进 <tag>/
-          find dist -path dist/manifest -prune -o -type f \
-            \( -name '*-setup.exe' -o -name '*.msi' -o -name '*.deb' \
-               -o -name '*.AppImage' -o -name '*.sig' \) \
-            -exec cp {} "staging/${TAG}/" \;
-          ls -R staging
-
-      - name: Mirror to own server (rsync)
-        if: vars.MIRROR_HOST != ''
-        env:
-          MIRROR_HOST: ${{ vars.MIRROR_HOST }}
-          # SSH 端口非默认时在仓库 Variables 配 MIRROR_PORT；未配置回退 22
-          MIRROR_PORT: ${{ vars.MIRROR_PORT }}
-          MIRROR_USER: ${{ vars.MIRROR_USER }}
-          MIRROR_DEPLOY_PATH: ${{ vars.MIRROR_DEPLOY_PATH }}
-          MIRROR_SSH_KEY: ${{ secrets.MIRROR_SSH_KEY }}
-        run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$MIRROR_SSH_KEY" > ~/.ssh/mirror_key
-          chmod 600 ~/.ssh/mirror_key
-          # --chmod 无前缀条目（如 go=rx）不会作用于目录，曾产出了 744 的 tag 目录
-          # （other 无 x 位）导致 nginx 403；D/F 前缀逐条目显式声明：目录 755、文件 644
-          rsync -rc --chmod=Du=rwx,Dgo=rx,Fu=rw,Fgo=r \
-            -e "ssh -i ~/.ssh/mirror_key -p ${MIRROR_PORT:-22} -o StrictHostKeyChecking=accept-new" \
-            staging/ "${MIRROR_USER}@${MIRROR_HOST}:${MIRROR_DEPLOY_PATH}/"

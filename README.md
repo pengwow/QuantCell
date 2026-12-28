@@ -239,7 +239,7 @@ Backtests run on the unified Rust kernel by default; three execution paths (unif
 - CI gates: `version-check` runs `sync_version.py --check` on every PR/push to `main`/`develop`; `desktop-build` has a tag gate that aborts when the tag does not match `VERSION`.
 - **Release entry point**: Actions → **release-bump** → Run workflow, with four inputs — `channel` (`alpha` / `beta` / `rc` / `release`), `bump` (`auto` / `patch` / `minor` / `major`), `platform` (`both` / `linux` / `windows`), `dry_run` (default **true**). It computes the next version with `scripts/next_version.py`, writes it with `sync_version.py --set`, commits + tags + pushes the **current branch**, then calls `desktop-build` via `workflow_call` and publishes the installers.
 - `release-bump` only runs on branches and refuses `main`/`master`; release commits reach `main` through a PR (or a maintainer running `make version v=...` locally). Pushing a `v*` tag manually still triggers `desktop-build`, but tags pushed by `GITHUB_TOKEN` do not trigger workflows — that is why the chain uses `workflow_call`.
-- Release assets: Windows `.msi` / `-setup.exe`, Linux `.deb` / `.AppImage`, plus updater manifests `latest.json`, `latest-mirror.json`, `latest-downloads.json`. macOS is absent by design (local self-build only).
+- Release assets: Windows `-setup.exe` (NSIS), Linux `.deb` / `.AppImage`, plus updater manifests `latest.json`, `latest-mirror.json`, `latest-downloads.json`, published only to GitHub Release (no self-hosted mirror upload). macOS is absent by design (local self-build only).
 
 ## 4. Supported Markets & Known Limitations
 

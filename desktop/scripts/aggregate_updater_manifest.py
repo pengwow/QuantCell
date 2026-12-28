@@ -169,8 +169,8 @@ def main(
     )
     typer.echo(f"[ok] 写出 {official_path}")
 
-    # latest-mirror.json 始终写出：release job 的 rsync 同步与首次 bootstrap 都直接
-    # 从 Release 下载它，文件缺位会让发版流程依赖"配没配 Variables"这一隐式条件。
+    # latest-mirror.json 始终写出：首次 bootstrap 直接从 Release 下载它，
+    # 文件缺位会让发版流程依赖"配没配 Variables"这一隐式条件。
     # 未配置镜像基址时与官方版相同（URL 仍指 GitHub），客户端行为不受影响。
     if mirror_base.strip():
         mirror_root = f"{mirror_base.strip().rstrip('/')}/{tag}"

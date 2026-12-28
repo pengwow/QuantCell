@@ -238,7 +238,7 @@ print(result)  # dict：收益率 / 最大回撤 / 成交记录 / 权益曲线�
 - CI 闸门：`version-check` 在 PR/push 到 `main`/`develop` 时跑 `sync_version.py --check`；`desktop-build` 的 tag 闸门在 tag 与 `VERSION` 不一致时直接中止。
 - **发版入口**：Actions → **release-bump** → Run workflow，四个输入——`channel`（`alpha`/`beta`/`rc`/`release`）、`bump`（`auto`/`patch`/`minor`/`major`）、`platform`（`both`/`linux`/`windows`）、`dry_run`（默认 **true**）。它用 `scripts/next_version.py` 算版本、`sync_version.py --set` 落位、commit + tag + push **当前分支**，再通过 `workflow_call` 调 `desktop-build` 出包并发 Release。
 - `release-bump` 只在分支上运行，拒绝 `main`/`master`；release 提交经 PR 进 `main`（或维护者本地 `make version v=...`）。手工推 `v*` tag 也能触发出包，但 `GITHUB_TOKEN` 推的 tag 不会触发 workflow，所以版本递进与出包必须用 `workflow_call` 串联。
-- 发布产物：Windows `.msi` / `-setup.exe`、Linux `.deb` / `.AppImage`，以及更新清单 `latest.json`、`latest-mirror.json`、`latest-downloads.json`。macOS 按设计不产出（仅本机自构建）。
+- 发布产物：Windows `-setup.exe`（NSIS）、Linux `.deb` / `.AppImage`，以及更新清单 `latest.json`、`latest-mirror.json`、`latest-downloads.json`，只发布到 GitHub Release，不再上传自有镜像服务器。macOS 按设计不产出（仅本机自构建）。
 
 ## 4. 支持市场与已知限制
 

@@ -59,6 +59,8 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   aligned.
 - Docker smoke tests run on pull requests; single-platform release manifest aggregation fixed;
   Docker nginx resolves its upstream per request.
+- Release workflow no longer stages or rsyncs packages to the self-hosted mirror (its network
+  is too slow for multi-hundred-MB installers); manifests now use GitHub Release URLs only.
 
 ### Fixed
 
