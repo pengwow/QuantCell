@@ -81,8 +81,8 @@ Versions follow the release-channel state machine used by `scripts/next_version.
   `.relr.dyn` sections, and exposes all sidecar directories containing shared libraries to
   linuxdeploy via absolute `LD_LIBRARY_PATH` entries (`libfuse2`, `APPIMAGE_EXTRACT_AND_RUN=1`,
   `NO_STRIP=true`).
-- Fetching the bundled uv binary on Windows falls back to .NET `ZipFile.ExtractToDirectory`
-  when `unzip` is unavailable in the runner's Git Bash.
+- Fetching the bundled uv binary on Windows falls back to the bundled bsdtar
+  (`System32\tar.exe`) or Python `zipfile` when `unzip` is unavailable in the runner's Git Bash.
 - Backtest-detail config fields no longer squeeze the instrument column; the strategy editor
   code area fills the remaining height.
 

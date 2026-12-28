@@ -33,11 +33,11 @@ mkdir -p "$TMP/extract"
 if [[ "$ASSET" == *.zip ]]; then
   if command -v unzip >/dev/null 2>&1; then
     unzip -q "$TMP/$ASSET" -d "$TMP/extract"
+  elif [ -x /c/Windows/System32/tar.exe ]; then
+    # GitHub Windows runner 的 Git Bash 可能没有 unzip；改用 Windows 自带的 bsdtar（支持 zip）
+    MSYS_NO_PATHCONV=1 /c/Windows/System32/tar.exe -xf "$(cygpath -w "$TMP/$ASSET")" -C "$(cygpath -w "$TMP/extract")"
   else
-    # GitHub Windows runner 的 Git Bash 可能没有 unzip；直接用 .NET ZipFile 解压
-    # （pwsh 7 的 Expand-Archive -Force 曾因三参数 ExtractToDirectory 重载解析失败）
-    powershell -NoProfile -NonInteractive -Command \
-      "Add-Type -AssemblyName System.IO.Compression.ZipFile; [System.IO.Compression.ZipFile]::ExtractToDirectory('$(cygpath -w "$TMP/$ASSET")', '$(cygpath -w "$TMP/extract")')"
+    python3 -m zipfile -e "$TMP/$ASSET" "$TMP/extract"
   fi
 else
   tar -xzf "$TMP/$ASSET" -C "$TMP/extract"
